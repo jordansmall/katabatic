@@ -817,6 +817,95 @@ def test_an_open_event_row_and_a_focused_link_survive_a_live_update(harness):
     assert focused == ["a", href, True], focused
 
 
+def hold_list_requests(page):
+    """Holds each request for the Events list until released; returns the held routes, oldest first."""
+    held = []
+    page.route("**/api/v0/events*", lambda route: held.append(route))
+    return held
+
+
+def wait_for_held(page, held, count):
+    for _ in range(100):
+        if len(held) >= count:
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"{len(held)} list requests held, wanted {count}")
+
+
+def event_stamps(page):
+    return page.evaluate(
+        "[...document.querySelectorAll('section[data-part=\"events\"] li.event time')]"
+        ".map((el) => el.getAttribute('datetime'))"
+    )
+
+
+def test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_reload(harness):
+    root = harness.state_root("events-moves")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    box_built(root, child_id(3), "2026-01-02T12:00:00Z")
+    box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    page.evaluate("window.__marker = 'same document'")
+    assert event_stamps(page) == ["2026-01-02T13:00:00Z", "2026-01-02T12:00:00Z"]
+    filters = page.locator('main nav[aria-label="Filter events"]')
+    held = hold_list_requests(page)
+
+    filters.get_by_role("link", name="demo", exact=True).click()
+    wait_for_held(page, held, 1)
+    # The page being left stays drawn, and its address stays, until the next is ready.
+    page.wait_for_timeout(200)
+    assert event_stamps(page) == ["2026-01-02T13:00:00Z", "2026-01-02T12:00:00Z"]
+    assert page.url == url + "/events?size=2", page.url
+    held.pop().continue_()
+    page.unroute("**/api/v0/events*")
+
+    expect(rows.first.locator("time")).to_have_attribute("datetime", "2026-01-02T12:00:00Z")
+    assert event_stamps(page) == ["2026-01-02T12:00:00Z", "2026-01-02T11:00:00Z"]
+    assert page.url == url + "/events?size=2&project=demo", page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+    expect(filters.get_by_role("link", name="demo", exact=True)).to_have_attribute("aria-current", "true")
+
+    page.get_by_role("link", name="Older", exact=True).click()
+    expect(rows.first.locator("time")).to_have_attribute("datetime", "2026-01-02T10:00:00Z")
+    assert event_stamps(page) == ["2026-01-02T10:00:00Z"]
+    assert page.url.startswith(url + "/events?size=2&project=demo&before="), page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+    expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
+
+
+def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole(harness):
+    root = harness.state_root("events-left-to-the-browser")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    page.evaluate("window.__marker = 'same document'")
+    link = page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True)
+
+    for click in ({"modifiers": ["Control"]}, {"modifiers": ["Shift"]}, {"button": "middle"}):
+        with page.context.expect_page() as opened:
+            link.click(**click)
+        other = opened.value
+        other.wait_for_load_state()
+        assert other.url == url + "/events?project=demo", (click, other.url)
+        other.close()
+        assert page.url == url + "/events", (click, page.url)
+        assert page.evaluate("window.__marker") == "same document", (click, "the page reloaded")
+
+    # The other pages are not the app's to move to yet: the link loads them whole.
+    page.get_by_role("link", name="Projects", exact=True).click()
+    page.wait_for_url(url + "/projects")
+    assert page.evaluate("window.__marker") is None, "the page was not loaded again"
+
+
 def test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown(harness):
     root = harness.state_root("events-hidden")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
@@ -3501,6 +3590,8 @@ TESTS = [
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,
+    test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_reload,
+    test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
     test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,
     test_a_new_build_on_the_api_shows_the_updated_mark_and_freezes_the_figures,

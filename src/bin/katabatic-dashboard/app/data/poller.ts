@@ -38,6 +38,8 @@ export function createPoller(deps: PollerDeps) {
   let listHeard = !(deps.list?.kind === 'refused' && deps.list.why === 'failed');
   // Set once, never cleared: the page reloads to be rid of it.
   let updated = deps.list?.kind === 'refused' && deps.list.why === 'unreadable';
+  // The address the list on show is of; the list is asked for at this one.
+  let query = deps.query;
   let snapshot: Snapshot = { live: deps.live, list: deps.list, current: listHeard, updated };
   let told = snapshot;
   let liveEtag: string | null = null;
@@ -120,8 +122,11 @@ export function createPoller(deps: PollerDeps) {
   /** Asks for the list when `wanted`, the version the server now names, is not the one the list on show is of. */
   async function syncList(wanted: string): Promise<void> {
     if (updated || wanted === listVersion || wanted === sameFor) return;
-    const answer = await loadEvents(deps.query, listVersion ?? undefined, get);
+    const asked = query;
+    const answer = await loadEvents(asked, listVersion ?? undefined, get);
     if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;
+    // The page moved to another address meanwhile: this answer is of the one it left.
+    if (asked !== query) return;
     const failed = answer.kind === 'refused' && answer.why === 'failed';
     listHeard = !failed;
     if (answer.kind === 'same') sameFor = wanted;
@@ -134,6 +139,19 @@ export function createPoller(deps: PollerDeps) {
     // A list the server gave no version for, or none at all, is not asked for again until the version moves.
     listVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
     update({ list: answer });
+  }
+
+  function show(answer: FeedAnswer & { build?: string | null }): void {
+    if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
+      announce();
+      return;
+    }
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    sameFor = null;
+    listVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.events ?? null);
+    update({ list: answer });
+    announce();
   }
 
   return {
@@ -166,16 +184,16 @@ export function createPoller(deps: PollerDeps) {
     /** The page's own first answer for the list, if it arrives after the poller started; ignored if the poller got there first. */
     seedList(answer: FeedAnswer & { build?: string | null }): void {
       if (snapshot.list !== null) return;
-      if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
-        announce();
-        return;
-      }
-      const failed = answer.kind === 'refused' && answer.why === 'failed';
-      listHeard = !failed;
-      sameFor = null;
-      listVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.events ?? null);
-      update({ list: answer });
-      announce();
+      show(answer);
+    },
+    /**
+     * The page moved to the Events page at `next`, whose list `answer` is. Taken at once, not behind the request in
+     * flight: that one is of the old address and is dropped when it lands. No ETag of the old address is ever sent
+     * for the new one, since the server's version of the list ignores the query.
+     */
+    navigate(next: PageQuery, answer: FeedAnswer & { build?: string | null }): void {
+      query = next;
+      show(answer);
     },
     /** Settles once every request asked for so far has been answered. */
     idle: (): Promise<void> => chain,

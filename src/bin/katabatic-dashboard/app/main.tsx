@@ -4,6 +4,7 @@ import { freezable } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
+import { createRouter, movedSearch } from './data/router.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
@@ -151,6 +152,34 @@ poller.subscribe(() => {
   }
 });
 draw();
+
+const router = createRouter();
+
+// The page drawn stays usable until the next is whole; then both appear in one draw.
+async function moveTo(href: string, search: string): Promise<void> {
+  const arrival = await router.navigate(search);
+  if (arrival === null) return;
+  // A list that could not be read is the browser's to try as an ordinary load.
+  if (arrival.list.kind === 'refused') {
+    location.assign(href);
+    return;
+  }
+  history.pushState(null, '', href);
+  query = arrival.query;
+  poller.navigate(arrival.query, arrival.list);
+  scrollTo(0, 0);
+}
+
+// A plain click is the page's; a modified one still follows the link as the browser would.
+root?.addEventListener('click', (event) => {
+  if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+  const anchor = event.target instanceof Element ? event.target.closest('a[href]') : null;
+  if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return;
+  const search = movedSearch(anchor.getAttribute('href') ?? '', document.baseURI);
+  if (search === null) return;
+  event.preventDefault();
+  void moveTo(`/events${search}`, search);
+});
 
 // Ages and day headings move with the clock, not with answers; nothing is drawn while the page is hidden.
 function tick(): void {

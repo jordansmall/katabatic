@@ -455,3 +455,48 @@ test('a round whose list the page cannot read is not its own build answering, th
   assert.equal(context.poller.snapshot().updated, true);
   assert.equal(answered, 0);
 });
+
+test('after a navigation the list is asked for at the new address, naming only the version of the list now on show', async () => {
+  const context = setup({ list: seeded('"list-1"'), live: decodeLive(fixture('live')) });
+  context.poller.start();
+  await tick(context);
+  context.server.listVersion = 2;
+  const told = context.notified.length;
+  context.poller.navigate(parseQuery('?project=demo'), seeded('"list-2"'));
+  assert.equal(context.notified.length, told + 1);
+  assert.equal((context.poller.snapshot().list as { etag: string }).etag, '"list-2"');
+
+  // Live names the version the new list is already of: nothing to ask.
+  await tick(context);
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
+
+  context.server.listVersion = 3;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(2), [
+    { url: '/api/v0/live', ifNoneMatch: '"live-1-2"' },
+    { url: '/api/v0/events?project=demo', ifNoneMatch: '"list-2"' },
+  ]);
+});
+
+test('an answer for the address the page has left, still in flight when it moved, is dropped', async () => {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const slowList = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url === '/api/v0/live') return get(url, init);
+      await held;
+      return get(url, init);
+    }) as Fetch;
+  const context = setup({ list: seeded('"list-1"'), live: decodeLive(fixture('live')), through: slowList });
+  context.poller.start();
+  await tick(context);
+  context.server.listVersion = 2;
+  context.timers.fire();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(urls(context.server).at(-1), '/api/v0/live');
+
+  context.poller.navigate(parseQuery('?project=demo'), seeded('"list-9"'));
+  release();
+  await context.poller.idle();
+  assert.equal((context.poller.snapshot().list as { etag: string }).etag, '"list-9"');
+});
