@@ -78,7 +78,7 @@ enum Why {
     NotJson,
 }
 
-fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
+pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
     let read = status_reader::read_tolerant_or_why(state_root);
     let model = read_model::open(state_root);
     let held = match (&read, &model) {

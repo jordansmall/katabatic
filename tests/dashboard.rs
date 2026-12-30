@@ -270,6 +270,178 @@ fn root_answers_with_html_over_loopback() {
     assert!(response.contains("<title>Katabatic"), "{response}");
 }
 
+/// Every `<script ...>` start tag in `page`, whole.
+fn script_tags(page: &str) -> Vec<&str> {
+    page.match_indices("<script")
+        .map(|(at, _)| &page[at..at + page[at..].find('>').unwrap() + 1])
+        .collect()
+}
+
+/// The value of `name` in the first tag of `page` that starts with `tag_start`.
+fn attribute<'a>(page: &'a str, tag_start: &str, name: &str) -> Option<&'a str> {
+    let at = page.find(tag_start)?;
+    let tag = &page[at..at + page[at..].find('>')?];
+    let from = tag.find(&format!(" {name}=\""))? + name.len() + 3;
+    Some(&tag[from..from + tag[from..].find('"')?])
+}
+
+#[test]
+fn events_answers_the_apps_page_with_a_strict_policy_linking_its_files_and_no_inline_script() {
+    let root = scratch("app-events");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/events");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("Content-Type: text/html; charset=utf-8\r\n"),
+        "{response}"
+    );
+    assert!(
+        response.contains(concat!(
+            "Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; ",
+            "connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; ",
+            "frame-ancestors 'none'\r\n"
+        )),
+        "{response}"
+    );
+    let page = body_of(&response);
+    assert!(!page.contains("<style"), "{page}");
+    assert!(!page.contains(" style="), "{page}");
+    let scripts = script_tags(page);
+    assert_eq!(scripts.len(), 2, "{page}");
+    assert!(
+        scripts[0].starts_with("<script type=\"module\" src=\"/assets/app-"),
+        "{page}"
+    );
+    assert_eq!(
+        scripts[1], "<script type=\"application/json\" id=\"live\">",
+        "{page}"
+    );
+    for (tag, name) in [("<script", "src"), ("<link", "href")] {
+        let path = attribute(page, tag, name).unwrap_or_else(|| panic!("no {tag}: {page}"));
+        let asset = dashboard.get(path);
+        assert!(asset.starts_with("HTTP/1.1 200"), "{path}: {asset}");
+    }
+}
+
+/// The text of the app page's inert Live block, as the page has it.
+fn live_block(page: &str) -> &str {
+    let open = "<script type=\"application/json\" id=\"live\">";
+    let from = page.find(open).unwrap() + open.len();
+    &page[from..from + page[from..].find("</script>").unwrap()]
+}
+
+#[test]
+fn the_apps_page_inlines_exactly_what_the_live_resource_answers() {
+    let root = scratch("app-live");
+    status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
+    seed_events(
+        &root,
+        &[(
+            "2026-01-02T05:00:00Z",
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        )],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    // The age and the usage's half hours come from the clock, which a spawned Dashboard does not
+    // let a test fix; a pair of resource reads that agree brackets a page read in the same second.
+    for _ in 0..50 {
+        let before = body_of(&dashboard.get("/api/v0/live")).to_string();
+        let page = dashboard.get("/events");
+        let after = body_of(&dashboard.get("/api/v0/live")).to_string();
+        if before != after {
+            continue;
+        }
+        let inlined = live_block(body_of(&page));
+        // No escape outside what the page must make, so the bytes are the resource's own.
+        assert_eq!(inlined, before);
+        return;
+    }
+    panic!("the clock moved on every attempt");
+}
+
+#[test]
+fn a_script_end_inside_the_live_view_cannot_end_the_inert_block() {
+    let root = scratch("app-live-escape");
+    let hostile = "x</script><script>alert(1)</script>\u{2028}\u{2029}<!--";
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![project_status(hostile)]),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/events");
+    let page = body_of(&response);
+    assert_eq!(script_tags(page).len(), 2, "{page}");
+    let block = live_block(page);
+    assert!(!block.contains('<'), "{block}");
+    assert!(!block.contains('\u{2028}') && !block.contains('\u{2029}'));
+    let live: serde_json::Value = serde_json::from_str(block).unwrap();
+    assert_eq!(live["projects"][0]["name"], hostile, "{block}");
+}
+
+#[test]
+fn the_apps_page_carries_the_look_the_theme_and_the_default_look_on_its_root_element() {
+    let root = scratch("app-root");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let root_element = |target: &str| {
+        let response = dashboard.get(target);
+        let page = body_of(&response);
+        let from = page.find("<html").unwrap();
+        page[from..from + page[from..].find('>').unwrap() + 1].to_string()
+    };
+    let plain = root_element("/events");
+    assert_eq!(
+        plain, "<html lang=\"en\" data-default-look=\"ledger\">",
+        "{plain}"
+    );
+    let chosen = root_element("/events?look=gruvbox&theme=dark");
+    assert_eq!(
+        chosen,
+        "<html lang=\"en\" data-theme=\"dark\" data-look=\"gruvbox\" data-default-look=\"ledger\">",
+    );
+    let response = dashboard.get("/events?theme=light");
+    assert!(
+        body_of(&response).contains("<meta name=\"color-scheme\" content=\"light\">"),
+        "{response}"
+    );
+    assert!(
+        body_of(&dashboard.get("/events"))
+            .contains("<meta name=\"color-scheme\" content=\"light dark\">")
+    );
+
+    let description = description_with_look("app-root-look", Some("dracula"));
+    let described = Dashboard::start(
+        &scratch("app-root-described"),
+        &[
+            "--listen",
+            "127.0.0.1:0",
+            "--description",
+            description.to_str().unwrap(),
+        ],
+    );
+    let response = described.get("/events");
+    let page = body_of(&response);
+    assert!(
+        page.contains("<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\">"),
+        "{page}"
+    );
+}
+
+#[test]
+fn every_other_path_answers_todays_page_without_the_apps_policy() {
+    let root = scratch("app-only-events");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/", "/projects", "/nowhere"] {
+        let response = dashboard.get(path);
+        assert!(!response.contains("Content-Security-Policy"), "{response}");
+        assert!(response.contains("<style>"), "{path}: {response}");
+        assert!(!response.contains("id=\"live\""), "{path}: {response}");
+    }
+}
+
 #[test]
 fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
     let root = scratch("ledger-script");
@@ -277,7 +449,6 @@ fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
     for (path, status, scripted) in [
         ("/", "HTTP/1.1 200", true),
         ("/projects", "HTTP/1.1 200", true),
-        ("/events", "HTTP/1.1 200", true),
         ("/nowhere", "HTTP/1.1 404", false),
     ] {
         let response = dashboard.get(path);
@@ -360,7 +531,6 @@ fn the_ledger_script_finds_its_parts_by_hook_not_by_accessible_name() {
         "running",
         "history",
         "child",
-        "events",
         "open-child",
     ] {
         assert!(
@@ -2201,10 +2371,6 @@ fn the_nav_marks_the_current_page() {
             "/projects",
             "<a href=\"/projects\" aria-current=\"page\">Projects</a>",
         ),
-        (
-            "/events",
-            "<a href=\"/events\" aria-current=\"page\">Events</a>",
-        ),
     ] {
         let nav = nav_at(path);
         assert!(nav.contains(current), "{path}: {nav}");
@@ -3458,87 +3624,8 @@ fn seed_torn_row(root: &Path, id: &str, at: &str, text: &str) {
         .unwrap();
 }
 
-/// A State root whose Events database holds `files`' lines (see `seed_event_lines`), served;
-/// returns the `/events` page.
-fn events_page_for(files: &[(String, String)]) -> String {
-    let root = scratch("events");
-    seed_event_lines(&root, files);
-    events_page_of(&root)
-}
-
-/// The `/events` page of the Dashboard serving `root`.
-fn events_page_of(root: &PathBuf) -> String {
-    events_page_at(root, "/events")
-}
-
-/// The page at `path`, an `/events` URL with whatever query, of the Dashboard serving `root`.
-fn events_page_at(root: &PathBuf, path: &str) -> String {
-    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get(path);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
-}
-
-const EVENT_ROW: &str = "<li class=\"event\"";
-const RAW_ROW: &str = "<li class=\"raw\">";
-
 fn event_line(at: &str, event: &str) -> String {
     format!("{{\"schema\":1,\"at\":\"{at}\",\"event\":\"{event}\"}}\n")
-}
-
-#[test]
-fn events_are_newest_first_across_day_files_and_only_the_latest_are_shown() {
-    const LIMIT: usize = 100;
-    let older: String = (0..LIMIT)
-        .map(|n| {
-            event_line(
-                &format!("2026-01-01T00:00:{:02}Z", n % 60),
-                &format!("old-{n}"),
-            )
-        })
-        .collect();
-    let newer: String = (0..5)
-        .map(|n| event_line(&format!("2026-01-02T00:00:0{n}Z"), &format!("new-{n}")))
-        .collect();
-    let page = events_page_for(&[
-        ("2026-01-02.jsonl".into(), newer),
-        ("2026-01-01.jsonl".into(), older),
-    ]);
-    assert_eq!(page.matches(EVENT_ROW).count(), LIMIT, "{page}");
-    let position = |name: &str| {
-        page.find(&format!(">{name}<"))
-            .unwrap_or_else(|| panic!("{name}"))
-    };
-    assert!(position("new-4") < position("new-0"));
-    assert!(position("new-0") < position("old-99"));
-    assert!(position("old-99") < position("old-5"));
-    assert!(!page.contains(">old-4<"), "{page}");
-    assert!(position("new-0") > page.find("<h3>Friday 2 January</h3>").unwrap());
-    assert!(
-        page.find("<h3>Friday 2 January</h3>").unwrap()
-            < page.find("<h3>Thursday 1 January</h3>").unwrap()
-    );
-    assert!(page.find("<h3>Thursday 1 January</h3>").unwrap() < position("old-99"));
-    assert_eq!(page.matches("<h3>").count(), 2, "{page}");
-}
-
-/// One day's file of `count` events named `n-0`, `n-1`, ... in write order.
-fn numbered_events(count: usize) -> Vec<(String, String)> {
-    let lines: String = (0..count)
-        .map(|n| event_line("2026-01-02T00:00:00Z", &format!("n-{n}")))
-        .collect();
-    vec![("2026-01-02.jsonl".into(), lines)]
-}
-
-/// The numbers of the `n-<number>` events a page shows, in the order shown.
-fn shown_numbers(page: &str) -> Vec<usize> {
-    page.split(EVENT_ROW)
-        .skip(1)
-        .map(|row| {
-            let name = row.split(">n-").nth(1).unwrap_or_else(|| panic!("{row}"));
-            name.split('<').next().unwrap().parse().unwrap()
-        })
-        .collect()
 }
 
 /// The `href` of the page's Older link, HTML-unescaped, if it has one.
@@ -3549,501 +3636,6 @@ fn older_href(page: &str) -> Option<String> {
         text.starts_with("Older")
             .then(|| href.replace("&amp;", "&"))
     })
-}
-
-#[test]
-fn events_show_a_hundred_rows_and_an_older_link_to_the_next_hundred() {
-    let root = scratch("events-older");
-    seed_event_lines(&root, &numbered_events(250));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = body_of(&dashboard.get("/events")).to_string();
-    assert_eq!(shown_numbers(&page), (150..250).rev().collect::<Vec<_>>());
-    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
-    assert_eq!(href, "/events?before=01945f2c-0000-7000-8000-000000000097");
-    let second = body_of(&dashboard.get(&href)).to_string();
-    assert_eq!(shown_numbers(&second), (50..150).rev().collect::<Vec<_>>());
-    let third = body_of(&dashboard.get(&older_href(&second).unwrap())).to_string();
-    assert_eq!(shown_numbers(&third), (0..50).rev().collect::<Vec<_>>());
-    assert_eq!(older_href(&third), None, "{third}");
-}
-
-#[test]
-fn a_cursor_with_nothing_older_says_so_and_links_to_the_newest_page() {
-    let root = scratch("events-no-older");
-    seed_event_lines(&root, &numbered_events(3));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page =
-        body_of(&dashboard.get("/events?before=01945f2c-0000-7000-8000-000000000001&theme=dark"))
-            .to_string();
-    assert!(!page.contains("No events yet"), "{page}");
-    assert!(page.contains("No older events."), "{page}");
-    assert!(
-        page.contains("href=\"/events?theme=dark\">Newest</a>"),
-        "{page}"
-    );
-}
-
-#[test]
-fn the_page_size_is_held_to_a_thousand_and_a_bad_one_means_a_hundred() {
-    let root = scratch("events-size");
-    seed_event_lines(&root, &numbered_events(1100));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let shown = |query: &str| {
-        let page = body_of(&dashboard.get(&format!("/events{query}"))).to_string();
-        shown_numbers(&page).len()
-    };
-    assert_eq!(shown("?size=5000"), 1000);
-    assert_eq!(shown("?size=99999999999999999999999"), 1000);
-    assert_eq!(shown("?size=1000"), 1000);
-    assert_eq!(shown("?size=7"), 7);
-    for bad in ["0", "", "-5", "ten", "1e3", "+7", "7.5"] {
-        assert_eq!(shown(&format!("?size={bad}")), 100, "size={bad}");
-    }
-}
-
-#[test]
-fn a_malformed_or_unknown_before_is_ignored_and_the_first_page_shows() {
-    let root = scratch("events-before-bad");
-    seed_event_lines(&root, &numbered_events(250));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let first = shown_numbers(body_of(&dashboard.get("/events")));
-    assert_eq!(first.len(), 100);
-    for bad in [
-        "",
-        "junk",
-        "0000000000",
-        "01945f2c-0000-7000-8000-00000000009",
-        "01945f2c-0000-7000-8000-00000000009g",
-        "01945F2C-0000-7000-8000-000000000097",
-        "01945f2c-0000-4000-8000-000000000097",
-        "01945f2c-0000-7000-c000-000000000097",
-        // Well formed, but names no row.
-        "01945f2c-0000-7000-8000-000000000fff",
-        "01945f2c-0000-7000-8000-000000000000",
-        "ffffffff-ffff-7fff-bfff-ffffffffffff",
-    ] {
-        let page = body_of(&dashboard.get(&format!("/events?before={bad}"))).to_string();
-        let numbers = shown_numbers(&page);
-        assert_eq!(numbers, first, "before={bad}");
-    }
-}
-
-/// One file of events `n-0`, `n-1`, ...: those below `split` of Project `old`, the rest `new`.
-fn two_projects(split: usize, total: usize, old: &str, new: &str) -> Vec<(String, String)> {
-    let lines: String = (0..total)
-        .map(|n| {
-            let project = if n < split { old } else { new };
-            format!(
-                "{{\"schema\":1,\"at\":\"2026-01-02T00:00:00Z\",\"event\":\"n-{n}\",\"project\":\"{project}\"}}\n"
-            )
-        })
-        .collect();
-    vec![("2026-01-02.jsonl".into(), lines)]
-}
-
-#[test]
-fn the_older_link_keeps_every_other_parameter_and_the_last_page_has_none() {
-    let root = scratch("events-older-params");
-    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let query = "?project=a&look=ledger&theme=dark&tz=60&size=10&junk";
-    let page = body_of(&dashboard.get(&format!("/events{query}"))).to_string();
-    assert_eq!(shown_numbers(&page), (50..60).rev().collect::<Vec<_>>());
-    let href = older_href(&page).unwrap_or_else(|| panic!("{page}"));
-    // Last row shown is n-50, the 51st row.
-    assert_eq!(
-        href,
-        format!("/events{query}&before=01945f2c-0000-7000-8000-{:012x}", 51)
-    );
-    // A filter chosen on the older page starts that feed over.
-    let second = body_of(&dashboard.get(&href)).to_string();
-    assert_eq!(shown_numbers(&second), (40..50).rev().collect::<Vec<_>>());
-    let nav = second
-        .split("<nav aria-label=\"Filter events\">")
-        .nth(1)
-        .unwrap();
-    let nav = nav.split("</nav>").next().unwrap();
-    assert!(nav.contains("size=10") && !nav.contains("before="), "{nav}");
-    // Page four is the last one, and a page that fills exactly has no link either.
-    let last = format!("{query}&before=01945f2c-0000-7000-8000-{:012x}", 41);
-    let last = body_of(&dashboard.get(&format!("/events{last}"))).to_string();
-    assert_eq!(shown_numbers(&last), (30..40).rev().collect::<Vec<_>>());
-    assert_eq!(older_href(&last), None, "{last}");
-    let exact = body_of(&dashboard.get("/events?project=a&size=30")).to_string();
-    assert_eq!(shown_numbers(&exact).len(), 30);
-    assert_eq!(older_href(&exact), None, "{exact}");
-}
-
-#[test]
-fn a_kind_link_in_a_row_starts_the_filtered_feed_from_the_newest_row() {
-    let root = scratch("events-older-kind-link");
-    seed_event_lines(&root, &numbered_events(60));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let before = format!("01945f2c-0000-7000-8000-{:012x}", 51);
-    let page = body_of(&dashboard.get(&format!("/events?size=10&before={before}"))).to_string();
-    let links: Vec<String> = page
-        .split("<a href=\"/events?")
-        .skip(1)
-        .filter_map(|tag| tag.split('"').next())
-        .filter(|href| href.contains("kind=n-"))
-        .map(|href| href.replace("&amp;", "&"))
-        .collect();
-    assert!(!links.is_empty(), "{page}");
-    for href in links {
-        assert!(
-            href.contains("size=10") && !href.contains("before="),
-            "{href}"
-        );
-    }
-}
-
-#[test]
-fn the_older_link_is_a_plain_link_the_refresh_script_leaves_alone() {
-    let root = scratch("events-older-plain");
-    seed_event_lines(&root, &numbered_events(150));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let page = body_of(&dashboard.get("/events?theme=dark&size=20")).to_string();
-    let link = "<a href=\"/events?theme=dark&amp;size=20&amp;before=01945f2c-0000-7000-8000-000000000083\">Older</a>";
-    // Inside the section the script refreshes, below the list, so a refresh swaps it with the rows.
-    let section = section_html(&page, "Events");
-    assert!(
-        section
-            .trim_end()
-            .ends_with(&format!("</ul>\n<p>{link}</p>")),
-        "{section}"
-    );
-    // The script does not take over clicks on the list pages, and a refresh keeps `before`.
-    let script = dashboard.get("/");
-    assert!(
-        script.contains("location.pathname === '/events'"),
-        "{script}"
-    );
-    assert!(
-        script.contains("location.search.slice(1).split('&')"),
-        "{script}"
-    );
-    // A plain GET of the link, as a browser with the script off sends it, serves the older page.
-    let href = older_href(&page).unwrap();
-    let older = body_of(&dashboard.get(&href)).to_string();
-    assert_eq!(shown_numbers(&older), (110..130).rev().collect::<Vec<_>>());
-}
-
-#[test]
-fn a_project_with_nothing_older_is_still_a_known_project_on_an_older_page() {
-    let root = scratch("events-older-known");
-    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let before = format!("01945f2c-0000-7000-8000-{:012x}", 31);
-    let page = body_of(&dashboard.get(&format!("/events?project=a&before={before}"))).to_string();
-    // Project `a` is kept, not ignored: ignoring it would show `b`'s older rows.
-    assert!(page.contains("No older events."), "{page}");
-    assert!(
-        page.contains("href=\"/events?project=a\">Newest</a>"),
-        "{page}"
-    );
-    assert!(shown_numbers(&page).is_empty(), "{page}");
-}
-
-/// Lines no typed `Writer` builds: an unknown field, an unknown kind, a field of any shape.
-fn unknown_field_events() -> Vec<(String, String)> {
-    let lines = [
-        r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","kind":"work","futureEventField":"ignored-by-nobody","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log"}"#,
-        r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"sleeping-on-it","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","depth":{"layers":3},"note":"a <b>future</b> event"}"#,
-        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"child-ended","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","outcome":"complete","futureEventField":["a","b"]}"#,
-    ];
-    vec![("2026-01-03.jsonl".into(), lines.join("\n"))]
-}
-
-/// Lines whose schema marker is another number, absent, or of the wrong type.
-fn unknown_marker_events() -> Vec<(String, String)> {
-    let lines = [
-        r#"{"schema":2,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","note":"<b>raw & unescaped</b>"}"#,
-        r#"{"at":"2026-01-03T01:00:01Z","event":"no-marker-at-all"}"#,
-        r#"{"schema":"1","at":"2026-01-03T01:00:02Z","event":"marker-of-the-wrong-type"}"#,
-    ];
-    vec![("2026-01-03.jsonl".into(), lines.join("\n"))]
-}
-
-#[test]
-fn events_with_unknown_fields_and_kinds_render_normally() {
-    let page = events_page_for(&unknown_field_events());
-    assert_eq!(page.matches(EVENT_ROW).count(), 3, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
-    assert!(page.contains(">sleeping-on-it<"), "{page}");
-    assert!(!page.contains(NOT_BUILT_FOR), "{page}");
-}
-
-#[test]
-fn an_event_row_has_its_columns_and_lists_the_other_fields_escaped() {
-    let page = events_page_for(&unknown_field_events());
-    let row = page
-        .split(EVENT_ROW)
-        .find(|row| row.contains(">sleeping-on-it<"))
-        .unwrap();
-    let row = row.split("</li>").next().unwrap();
-    assert!(
-        row.contains("Child <a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a>"),
-        "{row}"
-    );
-    assert!(row.contains("<span>Slot 1</span>"), "{row}");
-    assert!(row.contains("depth: {&quot;layers&quot;:3}"), "{row}");
-    assert!(
-        row.contains("note: a &lt;b&gt;future&lt;/b&gt; event"),
-        "{row}"
-    );
-    assert!(!page.contains("<b>future"), "{page}");
-    let first = page
-        .split(EVENT_ROW)
-        .find(|row| row.contains("started as a work Child"))
-        .unwrap();
-    assert!(
-        first.contains("futureEventField: ignored-by-nobody"),
-        "{first}"
-    );
-    assert!(
-        first.contains(
-            "Child <a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a> started as a work Child"
-        ),
-        "{first}"
-    );
-    assert!(first.contains("kind: work"), "{first}");
-}
-
-// config-reloaded is not a kind the writer writes.
-#[test]
-fn an_event_shows_its_project_by_name_in_its_colour_and_a_hostless_one_says_host() {
-    let page = events_page_for(&[(
-        "2026-01-03.jsonl".into(),
-        concat!(
-            r#"{"schema":1,"at":"2026-01-03T01:00:03Z","event":"sweep-failed","project":"demo"}"#,
-            "\n",
-            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"config-reloaded"}"#,
-            "\n",
-            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"probe-failed","project":"demo"}"#,
-            "\n",
-        )
-        .into(),
-    )]);
-    let rows: Vec<&str> = section_html(&page, "Events").lines().collect();
-    let row = |kind: &str| *rows.iter().find(|row| row.contains(kind)).unwrap();
-    let colours = colours_of(&page, "Events");
-    assert_eq!(colours.len(), 3, "{page}");
-    assert!(colours[0].is_some(), "{page}");
-    assert_eq!(colours[0], colours[2], "{page}");
-    assert_eq!(colours[1], None, "{page}");
-    let dot = format!(
-        "<span data-colour=\"{}\"></span>demo",
-        colours[0].as_ref().unwrap()
-    );
-    assert!(row("sweep-failed").contains(&dot), "{page}");
-    assert!(
-        row("config-reloaded").contains("<span>host</span>"),
-        "{page}"
-    );
-    assert!(!row("config-reloaded").contains("data-colour"), "{page}");
-}
-
-#[test]
-fn day_headings_shift_with_tz_and_are_utc_days_without_it() {
-    let root = scratch("events-tz");
-    seed_events(&root, &[("2026-01-02T23:30:00Z", Event::Stopping)]);
-    let utc = events_page_at(&root, "/events");
-    assert!(utc.contains("<h3>Friday 2 January</h3>"), "{utc}");
-    assert!(utc.contains(">23:30</time>"), "{utc}");
-    let east = events_page_at(&root, "/events?tz=60");
-    assert!(east.contains("<h3>Saturday 3 January</h3>"), "{east}");
-    assert!(east.contains(">00:30</time>"), "{east}");
-    assert!(east.contains("title=\"2026-01-02T23:30:00Z\""), "{east}");
-}
-
-#[test]
-fn an_event_row_shows_the_clock_time_with_the_full_at_on_hover() {
-    let page = events_page_for(&[(
-        "2026-01-03.jsonl".into(),
-        concat!(
-            r#"{"schema":1,"at":"2026-01-03T13:45:09Z","event":"one"}"#,
-            "\n",
-            r#"{"schema":1,"at":"yesterday <b>","event":"two"}"#,
-            "\n",
-        )
-        .into(),
-    )]);
-    let section = section_html(&page, "Events");
-    assert!(
-        section.contains(
-            "<time datetime=\"2026-01-03T13:45:09Z\" title=\"2026-01-03T13:45:09Z\">13:45</time>"
-        ),
-        "{section}"
-    );
-    assert!(
-        section.contains("<time title=\"yesterday &lt;b&gt;\">yesterday &lt;b&gt;</time>"),
-        "{section}"
-    );
-}
-
-#[test]
-fn an_event_whose_at_is_not_a_time_gets_its_own_unknown_day_heading() {
-    let page = events_page_for(&[(
-        "2026-01-03.jsonl".into(),
-        concat!(
-            r#"{"schema":1,"at":"2026-01-03T13:45:09Z","event":"one"}"#,
-            "\n",
-            r#"{"schema":1,"at":"yesterday <b>","event":"two"}"#,
-            "\n",
-        )
-        .into(),
-    )]);
-    let section = section_html(&page, "Events");
-    assert_eq!(section.matches("<h3>").count(), 2, "{section}");
-    let (unknown, dated) = section.split_once("<h3>Saturday 3 January</h3>").unwrap();
-    assert!(unknown.contains("<h3>Unknown day</h3>"), "{section}");
-    assert!(
-        unknown.contains(">two<") && !unknown.contains(">one<"),
-        "{section}"
-    );
-    assert!(
-        dated.contains(">one<") && !dated.contains(">two<"),
-        "{section}"
-    );
-}
-
-#[test]
-fn every_other_field_sits_in_the_rows_disclosure_escaped_keys_too() {
-    let page = events_page_for(&[(
-        "2026-01-03.jsonl".into(),
-        concat!(
-            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"bare","project":"demo"}"#,
-            "\n",
-            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"full","project":"demo","slot":1,"child":7,"<i>key</i>":"a & b","n":3}"#,
-            "\n",
-        )
-        .into(),
-    )]);
-    let section = section_html(&page, "Events");
-    let full = section.lines().find(|row| row.contains(">full<")).unwrap();
-    let disclosure = full.split("<details>").nth(1).unwrap();
-    assert!(
-        disclosure.contains("&lt;i&gt;key&lt;/i&gt;: a &amp; b"),
-        "{full}"
-    );
-    assert!(disclosure.contains("n: 3"), "{full}");
-    assert!(
-        !disclosure.contains("project") && !disclosure.contains("slot"),
-        "{full}"
-    );
-    assert!(!section.contains("<i>key"), "{section}");
-    let bare = section.lines().find(|row| row.contains(">bare<")).unwrap();
-    let bare = bare.split("<details>").nth(1).unwrap();
-    assert!(
-        bare.contains("<p>event: <a href=\"/events?kind=bare\">bare</a></p>"),
-        "{bare}"
-    );
-}
-
-#[test]
-fn events_with_another_marker_are_shown_raw_and_not_interpreted() {
-    let page = events_page_for(&unknown_marker_events());
-    assert_eq!(page.matches(RAW_ROW).count(), 3, "{page}");
-    assert_eq!(page.matches(EVENT_ROW).count(), 0, "{page}");
-    assert!(page.contains(NOT_BUILT_FOR), "{page}");
-    assert!(
-        page.contains("&lt;b&gt;raw &amp; unescaped&lt;/b&gt;"),
-        "{page}"
-    );
-    assert!(!page.contains("<b>raw"), "{page}");
-    assert!(!page.contains(">child-started<"), "{page}");
-}
-
-#[test]
-fn a_torn_last_line_is_shown_raw_while_the_others_render() {
-    let root = scratch("torn-row");
-    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
-    seed_event_lines(
-        &root,
-        &[("2026-01-02.jsonl".into(), format!("{whole}{whole}"))],
-    );
-    let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:01Z\",\"event\":\"chi";
-    seed_torn_row(
-        &root,
-        "01945f2c-0000-7000-8000-000000000003",
-        "2026-01-02T00:00:01Z",
-        torn,
-    );
-    let page = events_page_of(&root);
-    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 1, "{page}");
-    assert!(page.contains("not valid JSON"), "{page}");
-    assert!(
-        page.contains("&quot;event&quot;:&quot;chi</code>"),
-        "{page}"
-    );
-    assert!(
-        page.contains(&format!("<h3>Friday 2 January</h3>\n<ul>\n{RAW_ROW}")),
-        "{page}"
-    );
-}
-
-// Events files (removed with them): an events directory that cannot be listed.
-#[test]
-fn an_events_directory_that_cannot_be_listed_beside_the_database_is_not_named() {
-    let root = scratch("unlistable-events");
-    seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
-    // A file cannot be listed as a directory, whoever runs the test.
-    fs::write(root.join("events"), "").unwrap();
-    let page = events_page_of(&root);
-    assert_eq!(page.matches(EVENT_ROW).count(), 1, "{page}");
-    assert_eq!(page.matches(RAW_ROW).count(), 0, "{page}");
-    assert!(!page.contains("could not be listed"), "{page}");
-}
-
-#[test]
-fn an_empty_events_database_says_no_events_yet_with_a_200() {
-    let root = scratch("empty-events-database");
-    seed_event_lines(&root, &[]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard.get("/events");
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    assert!(response.contains("No events yet"), "{response}");
-    assert!(!response.contains("<table>"), "{response}");
-}
-
-#[test]
-fn the_events_page_reads_the_database_not_the_events_files() {
-    let root = scratch("events-from-database");
-    seed_events(
-        &root,
-        &[
-            ("2026-01-02T03:00:00Z", Event::Stopping),
-            ("2026-01-03T04:00:00Z", Event::Stopping),
-        ],
-    );
-    plant_events_file(&root);
-    let page = events_page_at(&root, "/events");
-    assert_eq!(page.matches(EVENT_ROW).count(), 2, "{page}");
-    assert!(!page.contains(BOGUS_EVENT), "{page}");
-    assert!(page.contains("Katabatic is stopping"), "{page}");
-    assert!(page.contains("<h3>Saturday 3 January</h3>"), "{page}");
-    assert!(page.contains("<h3>Friday 2 January</h3>"), "{page}");
-}
-
-#[test]
-fn event_fields_are_escaped() {
-    let line = "{\"schema\":1,\"at\":\"<i>t</i>\",\"event\":\"<script>x</script>\",\
-                \"project\":\"<u>p</u>\",\"why\":\"<img src=x>\"}\n";
-    let page = events_page_for(&[("2026-01-02.jsonl".into(), line.into())]);
-    assert!(page.contains("&lt;script&gt;x&lt;/script&gt;"), "{page}");
-    for tag in ["<script>", "<i>", "<u>", "<img"] {
-        assert!(!page.contains(tag), "{tag}: {page}");
-    }
-}
-
-/// The page at `path` of a Dashboard serving a State root whose Events database holds `lines`
-/// (see `seed_event_lines`) as one day's.
-fn drill_in_page(lines: &str, path: &str) -> String {
-    let root = scratch("drill-in");
-    seed_event_lines(&root, &[("2026-01-02.jsonl".into(), lines.into())]);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    dashboard.get(path)
 }
 
 /// The page at `path` of a Dashboard serving a State root seeded with `events`.
@@ -4384,8 +3976,8 @@ fn every_page_works_with_no_events_directory_and_ignores_one() {
     let paths = [
         "/".to_string(),
         "/projects".to_string(),
-        "/events".to_string(),
-        "/events?routine=1".to_string(),
+        "/api/v0/events".to_string(),
+        "/api/v0/events?routine=1".to_string(),
         format!("/child/{}", child_id_of(1)),
         format!("/log{}", child_log.display()),
     ];
@@ -5412,134 +5004,6 @@ fn a_leftover_closed_child_whose_events_are_removed_keeps_the_row_it_has() {
 }
 
 #[test]
-fn the_history_links_a_childs_row_to_its_drill_in() {
-    let response = fixture_history_page("/events");
-    let body = body_of(&response);
-    assert!(
-        body.contains("<a href=\"/child/01945f2c-0000-7000-8000-000000000007\">7</a>"),
-        "{body}"
-    );
-}
-
-#[test]
-fn a_row_of_a_child_that_never_started_is_not_linked() {
-    let response = fixture_history_page("/events");
-    let body = body_of(&response);
-    assert!(
-        body.contains("<span data-sentence>Child 8 not started: ")
-            && body.contains("</span> <span>Slot 2</span>"),
-        "{body}"
-    );
-    assert!(!body.contains("/child/demo/8/"), "{body}");
-}
-
-#[test]
-fn a_row_links_to_its_own_childs_identity_when_the_number_starts_again() {
-    let new_id = "01945f2c-0000-7000-8000-0000000000a0";
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 0, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T03:01:00Z",
-            child_ended_event("demo", 0, "/logs/a.log", None, &[]),
-        ),
-        (
-            "2026-01-02T04:00:00Z",
-            with_child_id(child_started_with_log("demo", 0, "/logs/b.log"), new_id),
-        ),
-        (
-            "2026-01-02T04:01:00Z",
-            with_child_id(
-                child_ended_event("demo", 0, "/logs/b.log", None, &[]),
-                new_id,
-            ),
-        ),
-    ];
-    let body = body_of(&seeded_page(&events, "/events")).to_string();
-    let row = |at: &str| {
-        body.lines()
-            .find(|line| line.contains(&format!("<time datetime=\"{at}\"")))
-            .unwrap()
-            .to_string()
-    };
-    assert!(row("2026-01-02T03:01:00Z").contains(&format!("/child/{}\"", child_id_of(0))));
-    assert!(row("2026-01-02T04:01:00Z").contains(&format!("/child/{new_id}\"")));
-}
-
-#[test]
-fn a_child_not_started_row_is_not_linked_to_an_earlier_runs_child_of_the_same_id() {
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 8, "/logs/a.log"),
-        ),
-        ("2026-01-03T03:00:00Z", child_not_started_event("demo", 8)),
-    ];
-    let body = body_of(&seeded_page(&events, "/events")).to_string();
-    let row = body
-        .lines()
-        .find(|line| line.contains("Child 8 not started"))
-        .unwrap();
-    assert!(!row.contains("/child/"), "{row}");
-}
-
-#[test]
-fn a_leftover_row_links_to_the_identity_it_names() {
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 3, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T04:00:00Z",
-            with_child_id(
-                child_started_with_log("demo", 3, "/logs/b.log"),
-                "01945f2c-0000-7000-8000-0000000000a3",
-            ),
-        ),
-        (
-            "2026-01-02T05:00:00Z",
-            Event::LeftoverChildEnded {
-                project: "demo".into(),
-                slot: 1,
-                child: 3,
-                child_id: Some(child_id_of(3)),
-                child_log: "/logs/a.log".into(),
-                issue: None,
-            },
-        ),
-    ];
-    let body = body_of(&seeded_page(&events, "/events")).to_string();
-    let row = body
-        .lines()
-        .find(|line| line.contains(" from an earlier Katabatic ended"))
-        .unwrap();
-    assert!(
-        row.contains(&format!("/child/{}\"", child_id_of(3))),
-        "{row}"
-    );
-}
-
-// A leftover-child-gone with no child log.
-#[test]
-fn a_leftover_row_without_a_child_log_is_not_linked() {
-    let lines = concat!(
-        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
-        "\n",
-        r#"{"schema":1,"at":"2026-01-02T05:00:00Z","event":"leftover-child-gone","project":"demo","child":3}"#,
-        "\n",
-    );
-    let body = body_of(&drill_in_page(lines, "/events")).to_string();
-    let row = body
-        .lines()
-        .find(|line| line.contains("Child 3 from an earlier Katabatic had already gone"))
-        .unwrap();
-    assert!(!row.contains("/child/"), "{row}");
-}
-
-#[test]
 fn a_leftover_child_gone_inside_the_range_ends_the_child() {
     let events = [
         (
@@ -6258,9 +5722,9 @@ fn an_unknown_or_absent_look_is_the_ledgers_own() {
     }
 }
 
-/// The reply to each page that is not the Ledger, as `(path, response)`, over a State root with
-/// a status file and the committed events fixture: `/projects`, `/events`, a Child's drill-in
-/// and a path with no page. `query` is `""` or a query such as `"?look=nord"`.
+/// The reply to each page that is not the Ledger or the app's, as `(path, response)`, over a State
+/// root with a status file and the committed events fixture: `/projects`, a Child's drill-in and
+/// a path with no page. `query` is `""` or a query such as `"?look=nord"`.
 fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let root = scratch("other-pages");
     status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
@@ -6268,7 +5732,6 @@ fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     [
         "/projects",
-        "/events",
         "/child/01945f2c-0000-7000-8000-000000000007",
         "/nowhere",
     ]
@@ -6415,7 +5878,6 @@ fn the_nav_on_other_pages_carries_only_the_settings() {
         };
         match path.as_str() {
             "/projects" => assert!(nav.contains(&current("/projects")), "{path}: {nav}"),
-            "/events" => assert!(nav.contains(&current("/events")), "{path}: {nav}"),
             _ => assert!(!nav.contains("aria-current"), "{path}: {nav}"),
         }
     }
@@ -6438,7 +5900,7 @@ fn the_method_not_allowed_page_carries_the_header_too() {
 #[test]
 fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
     let dashboard = Dashboard::start(&scratch("no-status-header"), &["--listen", "127.0.0.1:0"]);
-    for path in ["/projects", "/events", "/nowhere"] {
+    for path in ["/projects", "/nowhere"] {
         let response = dashboard.get(path);
         // The refresh script names the selector, so look only at the markup after it.
         let response = without_script(&response);
@@ -7525,49 +6987,6 @@ fn a_running_card_links_no_url_that_is_not_http() {
         run_only.contains("<a href=\"https://x.test/run\""),
         "{run_only}"
     );
-}
-
-#[test]
-fn the_events_feed_gives_a_ci_wait_a_line_of_its_own() {
-    let events = [
-        (
-            "2026-01-02T03:00:00Z",
-            child_started_with_log("demo", 1, "/logs/a.log"),
-        ),
-        (
-            "2026-01-02T03:05:00Z",
-            waiting_on_ci_in(1, "https://forge.test/pull/7", None),
-        ),
-        (
-            "2026-01-02T03:06:00Z",
-            waiting_on_ci_in(
-                1,
-                "https://forge.test/pull/7",
-                Some("https://forge.test/runs/9"),
-            ),
-        ),
-    ];
-    let body = body_of(&seeded_page(&events, "/events")).to_string();
-    let row = |at: &str| {
-        body.lines()
-            .find(|line| line.contains(&format!("<time datetime=\"{at}\"")))
-            .unwrap()
-            .to_string()
-    };
-    let began = row("2026-01-02T03:05:00Z");
-    assert!(
-        began.contains(&format!(
-            "Child <a href=\"/child/{}\">1</a> (#10) began waiting on CI for <a href=\"https://forge.test/pull/7\" target=\"_blank\" rel=\"noopener noreferrer\">its PR<",
-            child_id_of(1)
-        )),
-        "{began}"
-    );
-    let run = row("2026-01-02T03:06:00Z");
-    assert!(
-        run.contains("(#10) is waiting on CI run <a href=\"https://forge.test/runs/9\""),
-        "{run}"
-    );
-    assert!(run.contains(">its PR<"), "{run}");
 }
 
 /// The Child page of Child 1 of `demo`, which started and then reported `waiting_on_ci_in`.
@@ -11195,18 +10614,11 @@ fn root_with_a_project_and_an_event() -> PathBuf {
 #[test]
 fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
     let root = root_with_a_project_and_an_event();
-    for (path, part, selector) in [
-        (
-            "/projects",
-            " data-part=\"project\" data-colour=\"",
-            "'[data-part=\"project\"]'",
-        ),
-        (
-            "/events",
-            "<section aria-labelledby=\"events-heading\" data-part=\"events\">",
-            "'[data-part=\"events\"]'",
-        ),
-    ] {
+    for (path, part, selector) in [(
+        "/projects",
+        " data-part=\"project\" data-colour=\"",
+        "'[data-part=\"project\"]'",
+    )] {
         let page = root_page_of_root_at(&root, path);
         assert!(page.contains("<script type=\"module\">"), "{path}: {page}");
         assert!(page.contains(part), "{path}: {page}");
@@ -11237,13 +10649,11 @@ fn the_list_pages_carry_the_parts_the_script_swaps_and_only_ordinary_links() {
 #[test]
 fn the_list_pages_header_age_carries_the_instant_it_is_measured_from() {
     let root = root_with_a_project_and_an_event();
-    for path in ["/projects", "/events"] {
-        let page = root_page_of_root_at(&root, path);
-        assert!(
-            page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
-            "{path}: {page}"
-        );
-    }
+    let page = root_page_of_root_at(&root, "/projects");
+    assert!(
+        page.contains("<p data-part=\"status-age\" data-ago=\"1767323045\">Status written "),
+        "{page}"
+    );
 }
 
 /// The page after its script, which names selectors the markup checks must not mistake for markup.
@@ -11269,49 +10679,6 @@ fn the_list_pages_script_leaves_their_links_to_the_browser() {
     );
 }
 
-/// The `<li>` of the first row of `page` that contains `needle`.
-fn event_row_with<'a>(page: &'a str, needle: &str) -> &'a str {
-    let row = page
-        .split(EVENT_ROW)
-        .find(|row| row.contains(needle))
-        .unwrap_or_else(|| panic!("no row has {needle}: {page}"));
-    row.split("</li>").next().unwrap()
-}
-
-#[test]
-fn a_known_kinds_row_reads_its_sentence_naming_the_child_and_the_issue() {
-    let root = scratch("events");
-    let claimed = Event::ChildClaimed {
-        project: "demo".into(),
-        slot: 1,
-        child: 4,
-        child_id: Some(child_id_of(4)),
-        issue: "152".into(),
-        record_id: None,
-    };
-    seed_events(
-        &root,
-        &[
-            (
-                "2026-01-02T03:00:00Z",
-                child_started_with_log("demo", 4, "/logs/a.log"),
-            ),
-            ("2026-01-02T03:00:05Z", claimed),
-        ],
-    );
-    // `child-claimed` is routine, hidden without `routine=1`.
-    let page = events_page_at(&root, "/events?routine=1");
-    let row = event_row_with(&page, "claimed");
-    assert!(
-        row.contains(
-            "<span data-sentence>Child <a href=\"/child/01945f2c-0000-7000-8000-000000000004\">4</a> claimed #152</span>"
-        ),
-        "{row}"
-    );
-    assert!(!row.contains("<span>child-claimed</span>"), "{row}");
-    assert!(row.contains("<span>Slot 1</span>"), "{row}");
-}
-
 /// A Child's own image build event of slot 1, with no issue.
 fn image_build_event(started: bool, project: &str, child: u64) -> Event {
     let (project, child_id) = (project.to_string(), Some(child_id_of(child)));
@@ -11329,31 +10696,6 @@ fn image_build_event(started: bool, project: &str, child: u64) -> Event {
             child,
             child_id,
         }
-    }
-}
-
-#[test]
-fn a_childs_own_image_build_reads_apart_from_the_box_build_and_links_the_child() {
-    let root = scratch("image-build-feed");
-    seed_events(
-        &root,
-        &[
-            ("2026-01-02T03:00:00Z", image_build_event(true, "demo", 4)),
-            ("2026-01-02T03:00:05Z", image_build_event(false, "demo", 4)),
-        ],
-    );
-    let page = events_page_at(&root, "/events");
-    let child = "Child <a href=\"/child/01945f2c-0000-7000-8000-000000000004\">4</a>";
-    for said in [
-        "began building its Box image",
-        "finished building its Box image",
-    ] {
-        let row = event_row_with(&page, said);
-        assert!(
-            row.contains(&format!("<span data-sentence>{child} {said}</span>")),
-            "{row}"
-        );
-        assert!(!row.contains("Box build"), "{row}");
     }
 }
 
@@ -11416,330 +10758,6 @@ fn a_childs_page_whose_image_build_events_cannot_be_read_has_no_such_list() {
     assert!(body.contains("<dt>Pull request</dt>"), "{body}");
     assert!(!body.contains("Box image"), "{body}");
     assert!(!body.contains("data-image-build"), "{body}");
-}
-
-#[test]
-fn the_disclosure_lists_the_kind_and_the_child_the_sentence_replaced() {
-    let page = events_page_for(&unknown_field_events());
-    let row = event_row_with(&page, "sleeping-on-it");
-    let disclosure = row.split("<details>").nth(1).unwrap();
-    assert!(disclosure.contains(">sleeping-on-it</a>"), "{row}");
-    assert!(disclosure.contains("child: 7"), "{row}");
-    // The time, Project and Slot are still shown as columns of the row, not repeated.
-    assert!(!disclosure.contains("project:"), "{row}");
-    assert!(!disclosure.contains("slot:"), "{row}");
-}
-
-#[test]
-fn child_ended_rows_carry_the_success_neutral_and_failure_tones_by_historys_rule() {
-    let ended = |child: u64, outcome: Option<&str>, recover: Option<&str>, reason: Option<&str>| {
-        let log = format!("/logs/demo-{child}.log");
-        let mut event = child_ended_event("demo", child, &log, outcome, &[]);
-        let Event::ChildEnded {
-            code,
-            recover: slot_recover,
-            reason: slot_reason,
-            ..
-        } = &mut event
-        else {
-            unreachable!("not a ChildEnded event")
-        };
-        *code = None;
-        *slot_recover = recover.map(Into::into);
-        *slot_reason = reason.map(Into::into);
-        (format!("2026-01-02T03:0{child}:00Z"), event)
-    };
-    let timed = [
-        ended(1, Some("complete"), None, None),
-        ended(2, None, Some("landed"), None),
-        ended(3, None, None, Some("nothing-to-do")),
-        ended(4, None, None, Some("none-dispatchable")),
-        ended(5, Some("failed"), None, None),
-        ended(6, None, None, Some("box-absent")),
-        ended(7, None, None, None),
-        (
-            "2026-01-02T03:08:00Z".to_string(),
-            child_started("demo", 1, 8, "work"),
-        ),
-    ];
-    let root = scratch("events");
-    seed_events(&root, &timed);
-    let page = events_page_of(&root);
-    for (child, tone) in [
-        (1, "success"),
-        (2, "success"),
-        (3, "neutral"),
-        (4, "neutral"),
-        (5, "failure"),
-        (6, "failure"),
-        (7, "failure"),
-    ] {
-        let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
-        assert!(
-            row.contains(&format!("<span data-sentence data-tone=\"{tone}\">")),
-            "child {child} should be {tone}: {row}"
-        );
-    }
-    let started = event_row_with(&page, "03:08:00Z");
-    assert!(!started.contains("data-tone"), "{started}");
-}
-
-#[test]
-fn a_pull_request_in_a_sentence_is_linked_only_for_http_and_https() {
-    let ended = |child: u64, url: &str| {
-        let log = format!("/logs/demo-{child}.log");
-        let mut event = child_ended_event("demo", child, &log, Some("complete"), &[]);
-        let Event::ChildEnded { issue, pr_url, .. } = &mut event else {
-            unreachable!("not a ChildEnded event")
-        };
-        *issue = Some("5".into());
-        *pr_url = Some(url.into());
-        (format!("2026-01-02T03:0{child}:00Z"), event)
-    };
-    let merged = |child: u64, url: &str| {
-        let event = Event::PrMerged {
-            project: "demo".into(),
-            slot: None,
-            child: Some(child),
-            child_id: None,
-            issue: "5".into(),
-            pr_url: Some(url.into()),
-            late: false,
-        };
-        (format!("2026-01-02T03:0{child}:00Z"), event)
-    };
-    let timed = [
-        ended(1, "https://example.test/pull/1"),
-        ended(2, "http://example.test/pull/2"),
-        ended(3, "javascript:alert(\"<b>\")"),
-        ended(4, "ftp://example.test/pull/4"),
-        merged(5, "https://example.test/pull/5"),
-        merged(6, "javascript:alert(6)"),
-    ];
-    let root = scratch("events");
-    seed_events(&root, &timed);
-    let page = events_page_of(&root);
-    let sentence_of = |child: u32| {
-        let row = event_row_with(&page, &format!("datetime=\"2026-01-02T03:0{child}:00Z\""));
-        let start = row.find("<span data-sentence").unwrap();
-        // The link's hidden span would end the sentence early at the first `</span>`.
-        let rest = row[start..].replacen(HIDDEN_NEW_TAB, "[new tab]", 1);
-        rest.split("</span>").next().unwrap().to_string()
-    };
-    const HIDDEN_NEW_TAB: &str = "<span class=\"visually-hidden\"> (opens in a new tab)</span>";
-    for (child, url) in [
-        (1, "https://example.test/pull/1"),
-        (2, "http://example.test/pull/2"),
-        (5, "https://example.test/pull/5"),
-    ] {
-        let sentence = sentence_of(child);
-        assert!(
-            sentence.contains(&format!(
-                "<a href=\"{url}\" target=\"_blank\" rel=\"noopener noreferrer\">{url}[new tab]</a>"
-            )),
-            "{sentence}"
-        );
-    }
-    for (child, url) in [
-        (3, "javascript:alert(&quot;&lt;b&gt;&quot;)"),
-        (4, "ftp://example.test/pull/4"),
-        (6, "javascript:alert(6)"),
-    ] {
-        let sentence = sentence_of(child);
-        assert!(sentence.contains(url), "{sentence}");
-        assert!(!sentence.contains("<a href=\"javascript"), "{sentence}");
-        assert!(!sentence.contains("<a href=\"ftp"), "{sentence}");
-    }
-    assert!(!page.contains("<b>"), "{page}");
-    // The disclosure still lists it.
-    assert!(
-        event_row_with(&page, "03:04:00Z").contains("prUrl: ftp://example.test/pull/4"),
-        "{page}"
-    );
-}
-
-/// A State root with a status file naming `projects` and a `child-started` for each of
-/// `started_in`, served; returns the page at `path`.
-fn feed_page(projects: &[&str], started_in: &[&str], path: &str) -> String {
-    let root = scratch("feed");
-    let status = Status {
-        projects: projects.iter().map(|name| project_status(name)).collect(),
-        ..status_with(1, Vec::new())
-    };
-    status::write(&root, fixed_status_time(), &status).unwrap();
-    let events: Vec<(&str, Event)> = (1..)
-        .zip(started_in)
-        .map(|(child, project)| {
-            (
-                "2026-01-02T10:00:00Z",
-                child_started(project, 1, child, "work"),
-            )
-        })
-        .collect();
-    if events.is_empty() {
-        seed_event_lines(&root, &[]);
-    } else {
-        seed_events(&root, &events);
-    }
-    events_page_at(&root, path)
-}
-
-/// The feed's `Filter events` nav, up to its `</nav>`.
-fn feed_filters(page: &str) -> &str {
-    let start = page.find("<nav aria-label=\"Filter events\">").unwrap();
-    let end = page[start..].find("</nav>").unwrap();
-    &page[start..start + end]
-}
-
-#[test]
-fn the_feed_heading_links_all_and_each_project_from_the_status_file_and_the_events() {
-    let page = feed_page(
-        &["alpha", "beta"],
-        &["beta", "gamma"],
-        "/events?look=nord&theme=dark&tz=60",
-    );
-    let filters = feed_filters(&page);
-    for href in [
-        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60\" aria-current=\"true\">All</a>",
-        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=alpha\">alpha</a>",
-        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=beta\">beta</a>",
-        "href=\"/events?look=nord&amp;theme=dark&amp;tz=60&amp;project=gamma\">gamma</a>",
-    ] {
-        assert!(filters.contains(href), "{href} in {filters}");
-    }
-    assert_eq!(filters.matches("project=").count(), 3, "{filters}");
-}
-
-#[test]
-fn filtering_by_a_project_keeps_every_other_project_linked_and_marks_the_current_one() {
-    let page = feed_page(&["alpha"], &["beta", "gamma"], "/events?project=beta");
-    let filters = feed_filters(&page);
-    for href in [
-        "href=\"/events\">All</a>",
-        "href=\"/events?project=alpha\">alpha</a>",
-        "href=\"/events?project=beta\" aria-current=\"true\">beta</a>",
-        "href=\"/events?project=gamma\">gamma</a>",
-    ] {
-        assert!(filters.contains(href), "{href} in {filters}");
-    }
-}
-
-#[test]
-fn the_current_kind_is_shown_with_a_link_that_clears_only_it() {
-    let page = feed_page(
-        &[],
-        &["beta"],
-        "/events?look=nord&theme=dark&kind=child-started&project=beta&routine=1",
-    );
-    let filters = feed_filters(&page);
-    assert!(
-        filters.contains(
-            "<span>Kind child-started</span> \
-             <a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;routine=1\">clear kind</a>"
-        ),
-        "{filters}"
-    );
-    let unfiltered = feed_page(&[], &["beta"], "/events");
-    let none = feed_filters(&unfiltered);
-    assert!(!none.contains("clear kind"), "{none}");
-}
-
-#[test]
-fn the_feed_heading_toggles_routine_events_keeping_the_other_parameters() {
-    let events = ["beta"];
-    let hidden = feed_page(&[], &events, "/events?look=nord&theme=dark&project=beta");
-    assert!(
-        feed_filters(&hidden).contains(
-            "<a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;routine=1\">show routine</a>"
-        ),
-        "{hidden}"
-    );
-    let shown = feed_page(
-        &[],
-        &events,
-        "/events?look=nord&theme=dark&routine=1&project=beta",
-    );
-    assert!(
-        feed_filters(&shown).contains(
-            "<a href=\"/events?look=nord&amp;theme=dark&amp;project=beta\">hide routine</a>"
-        ),
-        "{shown}"
-    );
-}
-
-#[test]
-fn each_row_links_its_kind_keeping_the_other_parameters() {
-    let page = feed_page(
-        &[],
-        &["beta"],
-        "/events?look=nord&theme=dark&project=beta&tz=60",
-    );
-    let row = &page[page.find(EVENT_ROW).unwrap()..];
-    assert!(
-        row.contains(
-            "event: <a href=\"/events?look=nord&amp;theme=dark&amp;project=beta&amp;tz=60&amp;kind=child-started\">\
-             child-started</a>"
-        ),
-        "{row}"
-    );
-}
-
-#[test]
-fn the_clear_the_filters_link_keeps_paused_live_updates() {
-    let page = feed_page(
-        &["alpha"],
-        &["beta"],
-        "/events?live=off&project=alpha&kind=x",
-    );
-    assert!(
-        page.contains("<a href=\"/events?live=off\">Clear the filters</a>"),
-        "{page}"
-    );
-}
-
-#[test]
-fn an_empty_filtered_feed_says_so_and_links_to_the_unfiltered_page() {
-    let page = feed_page(
-        &["alpha"],
-        &["beta"],
-        "/events?look=nord&theme=dark&tz=60&project=alpha&kind=x&routine=1",
-    );
-    assert!(!page.contains("No events yet"), "{page}");
-    assert!(
-        page.contains(
-            "<p>No events match. \
-             <a href=\"/events?look=nord&amp;theme=dark&amp;tz=60\">Clear the filters</a></p>"
-        ),
-        "{page}"
-    );
-    assert!(
-        feed_filters(&page).contains("project=alpha"),
-        "the heading stays: {page}"
-    );
-    let bare = feed_page(&["alpha"], &[], "/events");
-    assert!(
-        bare.contains("<p>No events yet in this State root.</p>"),
-        "{bare}"
-    );
-}
-
-#[test]
-fn the_routine_toggle_alone_does_not_make_an_empty_root_a_filtered_feed() {
-    let page = feed_page(&["alpha"], &[], "/events?routine=1");
-    assert!(
-        page.contains("<p>No events yet in this State root.</p>"),
-        "{page}"
-    );
-    assert!(!page.contains("No events match"), "{page}");
-}
-
-#[test]
-fn a_project_name_that_is_not_plain_gets_no_link() {
-    let page = feed_page(&["a b", "<i>", "ok"], &["ok"], "/events");
-    let filters = feed_filters(&page);
-    assert!(filters.contains("project=ok\">ok</a>"), "{filters}");
-    assert_eq!(filters.matches("project=").count(), 1, "{filters}");
-    assert!(!filters.contains("<i>"), "{filters}");
 }
 
 #[test]
@@ -11861,7 +10879,7 @@ fn the_default_look_is_the_look_of_every_page() {
             description.to_str().unwrap(),
         ],
     );
-    for path in ["/projects", "/events", "/nowhere"] {
+    for path in ["/projects", "/nowhere"] {
         let response = dashboard.get(path);
         assert!(
             response.contains("<html lang=\"en\" data-look=\"dracula\">"),
@@ -11944,40 +10962,6 @@ fn page_over(label: &str, path: &str, prepare: impl FnOnce(&Path)) -> String {
 /// The drill-in of Child 7 over a State root `prepare` has set up.
 fn drill_in_over(label: &str, prepare: impl FnOnce(&Path)) -> String {
     page_over(label, &format!("/child/{}", child_id_of(7)), prepare)
-}
-
-#[test]
-fn the_events_page_with_no_events_database_says_so() {
-    let body = page_over("events-no-database", "/events", |_| {});
-    assert!(body.contains("No Events database"), "{body}");
-}
-
-#[test]
-fn the_events_page_over_a_database_without_its_views_names_them() {
-    let body = page_over("events-no-views", "/events", |root| {
-        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
-        db.execute_batch("CREATE TABLE unrelated (x)").unwrap();
-    });
-    assert!(
-        body.contains("lacks the <code>events_v1</code> and <code>children_v1</code> views"),
-        "{body}"
-    );
-}
-
-#[test]
-fn the_events_page_over_a_database_that_fails_a_read_says_it_cannot_be_read() {
-    let body = page_over("events-unreadable", "/events", |root| {
-        let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
-        db.execute_batch(
-            "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
-        )
-        .unwrap();
-    });
-    assert!(
-        body.contains("The Events database cannot be read: "),
-        "{body}"
-    );
-    assert!(!body.contains("cannot be opened"), "{body}");
 }
 
 #[test]
@@ -12109,20 +11093,12 @@ fn links_open_the_child_they_were_made_for_when_two_share_a_number() {
             "{drill_in}"
         );
     }
-    let events = body_of(&dashboard.get("/events")).to_string();
-    let rows: Vec<&str> = events.split(EVENT_ROW).skip(1).collect();
-    assert_eq!(rows.len(), 4, "{events}");
+    let events = api_json(&dashboard, "/api/v0/events");
+    let events = events["events"].as_array().unwrap();
+    assert_eq!(events.len(), 4, "{events:?}");
     for id in [first_id.as_str(), second_id] {
-        let linked = rows
-            .iter()
-            .filter(|row| {
-                row.split("</li>")
-                    .next()
-                    .unwrap()
-                    .contains(&format!("href=\"/child/{id}\""))
-            })
-            .count();
-        assert_eq!(linked, 2, "{id}: {events}");
+        let of_child = events.iter().filter(|event| event["childId"] == id).count();
+        assert_eq!(of_child, 2, "{id}: {events:?}");
     }
 }
 
@@ -14040,39 +13016,6 @@ fn a_projects_history_has_no_day_heading_for_an_event_it_cannot_read() {
     assert_eq!(history.matches("<h3>").count(), 1, "{history}");
 }
 
-#[test]
-fn the_events_page_filtered_to_a_project_lists_the_requests_aimed_at_it() {
-    use katabatic::requests::Kind;
-    let root = root_with_events(&[
-        // A Project the feed has an event of its own for is one the filter knows.
-        (
-            ago(400),
-            Event::Resumed {
-                project: "demo".into(),
-            },
-        ),
-        (
-            ago(300),
-            answered_project_request(true, Kind::CheckNow, "demo"),
-        ),
-        (
-            ago(200),
-            answered_project_request(true, Kind::CheckNow, "other"),
-        ),
-        (
-            ago(100),
-            answered_project_request(true, Kind::Abort, "demo-1"),
-        ),
-    ]);
-    let page = root_page_of_root_at(&root, "/events?project=demo");
-    assert!(
-        page.contains("Request to check demo now accepted"),
-        "{page}"
-    );
-    assert!(!page.contains("Request to check other now"), "{page}");
-    assert!(!page.contains("Request to abort"), "{page}");
-}
-
 /// The Running section's markup with the one Child (number 1) open.
 fn open_running_card(tracker: Option<&str>) -> String {
     running_card(tracker, &format!("/?open={}", child_id_of(1)))
@@ -14252,7 +13195,6 @@ fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
     for (path, status) in [
         ("/", "HTTP/1.1 200"),
         ("/projects", "HTTP/1.1 200"),
-        ("/events", "HTTP/1.1 200"),
         (child.as_str(), "HTTP/1.1 200"),
         ("/nowhere", "HTTP/1.1 404"),
     ] {
@@ -14368,11 +13310,6 @@ fn each_ledger_section_is_labelled_by_its_own_second_level_heading() {
     for (title, part) in [("Last 24 hours", "last-24-hours"), ("History", "history")] {
         assert_section_headed(&with_database, title, part);
     }
-    let events = events_page_for(&[(
-        "2026-01-03.jsonl".into(),
-        "{\"schema\":1,\"at\":\"2026-01-03T13:45:09Z\",\"event\":\"one\"}\n".into(),
-    )]);
-    assert_section_headed(&events, "Events", "events");
 }
 
 fn assert_section_headed(page: &str, title: &str, part: &str) {
@@ -14418,25 +13355,13 @@ fn heading_levels(html: &str) -> Vec<char> {
 }
 
 #[test]
-fn history_and_events_day_headings_sit_one_level_below_their_sections_heading() {
+fn history_day_headings_sit_one_level_below_their_sections_heading() {
     let root = root_with_events(&demo_children(3));
     let history_page = root_page_of_root(&root);
-    let events_page = events_page_for(&[
-        (
-            "2026-01-02.jsonl".into(),
-            event_line("2026-01-02T00:00:00Z", "new"),
-        ),
-        (
-            "2026-01-01.jsonl".into(),
-            event_line("2026-01-01T00:00:00Z", "old"),
-        ),
-    ]);
-    for (page, title) in [(&history_page, "History"), (&events_page, "Events")] {
-        let levels = heading_levels(section_with_heading(page, title));
-        assert!(levels.len() >= 2, "{title} has no day headings: {page}");
-        assert_eq!(levels[0], '2', "{title}: {levels:?}");
-        assert!(levels[1..].iter().all(|&l| l == '3'), "{title}: {levels:?}");
-    }
+    let levels = heading_levels(section_with_heading(&history_page, "History"));
+    assert!(levels.len() >= 2, "no day headings: {history_page}");
+    assert_eq!(levels[0], '2', "{levels:?}");
+    assert!(levels[1..].iter().all(|&l| l == '3'), "{levels:?}");
 }
 
 #[test]
@@ -14447,7 +13372,6 @@ fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows
     for (path, heading) in [
         ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
         ("/projects", "<h1 class=\"visually-hidden\">Projects</h1>"),
-        ("/events", "<h1 class=\"visually-hidden\">Events</h1>"),
         (child.as_str(), "<h1>Child 1 of "),
         ("/nowhere", "<h1 class=\"visually-hidden\">Not found</h1>"),
     ] {
@@ -15099,7 +14023,7 @@ mod hand_written_status {
 const ROUTINE_LINE: &str = r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-claimed","project":"demo","slot":1,"child":7,"childId":"c-7","issue":"212","recordId":"rec-1"}"#;
 
 #[test]
-fn the_events_resource_hides_routine_events_as_the_page_does_unless_routine_is_one() {
+fn the_events_resource_hides_routine_events_unless_routine_is_one() {
     let root = scratch("api-routine");
     seed_event_lines(
         &root,
@@ -15127,7 +14051,7 @@ fn the_events_resource_hides_routine_events_as_the_page_does_unless_routine_is_o
 }
 
 #[test]
-fn the_events_resource_echoes_the_filter_size_and_cursor_the_page_applied() {
+fn the_events_resource_echoes_the_filter_size_and_cursor_it_applied() {
     let root = scratch("api-applied");
     seed_event_lines(
         &root,
@@ -15240,31 +14164,7 @@ fn an_events_database_that_cannot_be_read_is_answered_as_a_typed_fact_never_pros
 }
 
 #[test]
-fn the_events_resource_keeps_a_project_only_the_status_file_names_as_the_page_does() {
-    let root = scratch("api-status-project");
-    status::write(
-        &root,
-        fixed_status_time(),
-        &status_of_projects(vec![project_status("quiet")]),
-    )
-    .unwrap();
-    seed_event_lines(
-        &root,
-        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
-    );
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-
-    let page = api_json(&dashboard, "/api/v0/events?project=quiet");
-    let html = page_of(&dashboard, "/events?project=quiet");
-
-    assert_eq!(page["filter"]["project"], "quiet");
-    assert!(html.contains("aria-current=\"true\">quiet</a>"), "{html}");
-    let page = api_json(&dashboard, "/api/v0/events?project=ghost");
-    assert_eq!(page["filter"]["project"], serde_json::Value::Null);
-}
-
-#[test]
-fn the_events_resource_names_the_projects_the_page_knew_and_whether_any_row_was_read() {
+fn the_events_resource_names_the_projects_it_knew_and_whether_any_row_was_read() {
     let root = scratch("api-projects-read-any");
     status::write(
         &root,
@@ -15304,7 +14204,7 @@ fn the_events_resource_names_the_projects_the_page_knew_and_whether_any_row_was_
 }
 
 /// Thirty events on two Projects: every fifth a routine `child-claimed`, the rest of kinds this
-/// build does not know, named `n-<number>` so the page's rows can be told apart.
+/// build does not know, named `n-<number>` so the events can be told apart.
 fn parity_lines() -> String {
     (0..30)
         .map(|n| {
@@ -15322,78 +14222,622 @@ fn parity_lines() -> String {
         .join("\n")
 }
 
-/// The `event` each row of an Events page names, in the order shown.
-fn shown_event_names(page: &str) -> Vec<String> {
-    page.split(EVENT_ROW)
-        .skip(1)
-        .map(|row| {
-            let name = row
-                .split("event: ")
-                .nth(1)
-                .unwrap_or_else(|| panic!("{row}"));
-            let name = name
-                .strip_prefix("<a ")
-                .map_or(name, |link| link.split_once('>').unwrap().1);
-            name.split('<').next().unwrap().to_string()
-        })
+/// Where in write order the event that `seed_event_lines` gave `id` came: its first is 0.
+fn written_position(id: &str) -> usize {
+    usize::from_str_radix(id.rsplit('-').next().unwrap(), 16).unwrap() - 1
+}
+
+/// The identity `seed_event_lines` gave the event written `position`th, from 0.
+fn written_id(position: usize) -> String {
+    format!("01945f2c-0000-7000-8000-{:012x}", position + 1)
+}
+
+/// The write positions of the events an events answer lists, in the order listed.
+fn listed(page: &serde_json::Value) -> Vec<usize> {
+    let events = page["events"].as_array().unwrap();
+    events
+        .iter()
+        .map(|event| written_position(event["id"].as_str().unwrap()))
+        .collect()
+}
+
+/// The write position of the event an events answer offers older events after, if it offers any.
+fn older_position(page: &serde_json::Value) -> Option<usize> {
+    page["older"].as_str().map(written_position)
+}
+
+/// The `event` each unknown event an events answer lists names, in the order listed.
+fn listed_names(page: &serde_json::Value) -> Vec<String> {
+    let events = page["events"].as_array().unwrap();
+    events
+        .iter()
+        .map(|event| event["event"].as_str().unwrap().to_string())
         .collect()
 }
 
 #[test]
-fn the_events_resource_selects_what_the_events_page_selects() {
-    let root = scratch("api-parity");
+fn the_events_resource_selects_by_project_kind_routine_size_and_cursor() {
+    let root = scratch("api-selection");
     seed_event_lines(&root, &[("2026-01-03.jsonl".into(), parity_lines())]);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let id = |n: usize| format!("01945f2c-0000-7000-8000-{n:012x}");
-    let queries = [
-        String::new(),
-        "?routine=1".into(),
-        "?project=a".into(),
-        "?project=b&routine=1".into(),
-        "?kind=n-3".into(),
-        "?kind=child-claimed".into(),
-        "?project=a&kind=n-2".into(),
-        "?project=nowhere&kind=nothing".into(),
-        "?size=7".into(),
-        "?size=7&routine=1".into(),
-        // Exactly the rows there are, so nothing older follows.
-        "?size=24".into(),
-        "?size=23".into(),
-        "?size=0".into(),
-        "?size=junk".into(),
-        "?size=1000".into(),
-        format!("?size=5&before={}", id(20)),
-        format!("?size=5&project=a&before={}", id(20)),
-        format!("?size=500&before={}", id(3)),
-        format!("?size=5&before={}", id(1)),
-        // A cursor naming no event, and one that is not an identity.
-        format!("?size=5&before={}", id(99)),
-        "?size=5&before=nonsense".into(),
+    // Written `n`th: of Project `a` unless `n % 3 == 1`, routine when `n % 5 == 4`, else the
+    // unknown kind `n-<n>`.
+    let newest_first = |below: usize, keep: &dyn Fn(usize) -> bool| -> Vec<usize> {
+        (0..below).rev().filter(|&n| keep(n)).collect()
+    };
+    let (unfiltered, everything) = (
+        newest_first(30, &|n| n % 5 != 4),
+        newest_first(30, &|_| true),
+    );
+    let cases: Vec<(String, Vec<usize>, Option<usize>)> = vec![
+        // Routine events stay hidden unless asked for, or unless their own kind is.
+        ("".into(), unfiltered.clone(), None),
+        ("?routine=1".into(), everything, None),
+        (
+            "?project=a".into(),
+            newest_first(30, &|n| n % 3 != 1 && n % 5 != 4),
+            None,
+        ),
+        (
+            "?project=b&routine=1".into(),
+            newest_first(30, &|n| n % 3 == 1),
+            None,
+        ),
+        ("?kind=n-3".into(), vec![3], None),
+        (
+            "?kind=child-claimed".into(),
+            newest_first(30, &|n| n % 5 == 4),
+            None,
+        ),
+        ("?project=a&kind=n-2".into(), vec![2], None),
+        // What names no Project and no kind is dropped, so nothing is filtered.
+        (
+            "?project=nowhere&kind=nothing".into(),
+            unfiltered.clone(),
+            None,
+        ),
+        ("?size=7".into(), vec![28, 27, 26, 25, 23, 22, 21], Some(21)),
+        (
+            "?size=7&routine=1".into(),
+            vec![29, 28, 27, 26, 25, 24, 23],
+            Some(23),
+        ),
+        // Exactly the 24 events there are, so nothing older follows the last one.
+        ("?size=24".into(), unfiltered.clone(), None),
+        ("?size=23".into(), unfiltered[..23].to_vec(), Some(1)),
+        ("?size=0".into(), unfiltered.clone(), None),
+        ("?size=junk".into(), unfiltered.clone(), None),
+        ("?size=1000".into(), unfiltered.clone(), None),
+        // The cursor is the 20th event written, the 19th from 0, which is routine and hidden.
+        (
+            format!("?size=5&before={}", written_id(19)),
+            vec![18, 17, 16, 15, 13],
+            Some(13),
+        ),
+        (
+            format!("?size=5&project=a&before={}", written_id(19)),
+            vec![18, 17, 15, 12, 11],
+            Some(11),
+        ),
+        (
+            format!("?size=500&before={}", written_id(2)),
+            vec![1, 0],
+            None,
+        ),
+        (format!("?size=5&before={}", written_id(0)), vec![], None),
+        // A cursor naming no event, and one that is not an identity: the first page.
+        (
+            format!("?size=5&before={}", written_id(98)),
+            vec![28, 27, 26, 25, 23],
+            Some(23),
+        ),
+        (
+            "?size=5&before=nonsense".into(),
+            vec![28, 27, 26, 25, 23],
+            Some(23),
+        ),
     ];
-    for query in queries {
+    for (query, shown, older) in cases {
         let page = api_json(&dashboard, &format!("/api/v0/events{query}"));
-        let html = page_of(&dashboard, &format!("/events{query}"));
 
-        let names: Vec<&str> = page["events"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|event| event["event"].as_str().or(event["kind"].as_str()).unwrap())
-            .collect();
-        assert_eq!(names, shown_event_names(&html), "{query}");
-        assert_eq!(
-            page["events"].as_array().unwrap().len(),
-            html.matches(EVENT_ROW).count() + html.matches(RAW_ROW).count(),
-            "{query}"
-        );
-        let offered =
-            older_href(&html).map(|href| href.split("before=").last().unwrap().to_string());
-        assert_eq!(
-            page["older"].as_str().map(str::to_string),
-            offered,
-            "{query}"
-        );
+        assert_eq!(listed(&page), shown, "{query}");
+        assert_eq!(older_position(&page), older, "{query}");
     }
+}
+
+#[test]
+fn the_events_resource_names_each_event_of_a_kind_it_lists_by_that_kind() {
+    let root = scratch("api-selection-names");
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), parity_lines())]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events?project=a&size=3");
+
+    assert_eq!(listed_names(&page), ["n-27", "n-26", "n-23"]);
+}
+
+#[test]
+fn the_events_resource_lists_the_newest_first_across_day_files_and_only_the_latest() {
+    const LIMIT: usize = 100;
+    let older: String = (0..LIMIT)
+        .map(|n| {
+            event_line(
+                &format!("2026-01-01T00:00:{:02}Z", n % 60),
+                &format!("old-{n}"),
+            )
+        })
+        .collect();
+    let newer: String = (0..5)
+        .map(|n| event_line(&format!("2026-01-02T00:00:0{n}Z"), &format!("new-{n}")))
+        .collect();
+    let root = scratch("api-day-files");
+    seed_event_lines(
+        &root,
+        &[
+            ("2026-01-02.jsonl".into(), newer),
+            ("2026-01-01.jsonl".into(), older),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    let expected: Vec<String> = (0..5)
+        .rev()
+        .map(|n| format!("new-{n}"))
+        .chain((5..LIMIT).rev().map(|n| format!("old-{n}")))
+        .collect();
+    assert_eq!(listed_names(&page), expected);
+    // `old-5` is the 6th written, and `old-4` is not listed.
+    assert_eq!(older_position(&page), Some(5));
+}
+
+/// One day's file of `count` events named `n-0`, `n-1`, ... in write order.
+fn numbered_events(count: usize) -> Vec<(String, String)> {
+    let lines: String = (0..count)
+        .map(|n| event_line("2026-01-02T00:00:00Z", &format!("n-{n}")))
+        .collect();
+    vec![("2026-01-02.jsonl".into(), lines)]
+}
+
+#[test]
+fn the_events_resource_pages_a_hundred_at_a_time_to_the_oldest() {
+    let root = scratch("api-hundreds");
+    seed_event_lines(&root, &numbered_events(250));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let first = api_json(&dashboard, "/api/v0/events");
+    assert_eq!(listed(&first), (150..250).rev().collect::<Vec<_>>());
+    assert_eq!(first["older"], "01945f2c-0000-7000-8000-000000000097");
+
+    let before = first["older"].as_str().unwrap();
+    let second = api_json(&dashboard, &format!("/api/v0/events?before={before}"));
+    assert_eq!(listed(&second), (50..150).rev().collect::<Vec<_>>());
+    assert_eq!(second["before"], before);
+
+    let before = second["older"].as_str().unwrap();
+    let third = api_json(&dashboard, &format!("/api/v0/events?before={before}"));
+    assert_eq!(listed(&third), (0..50).rev().collect::<Vec<_>>());
+    assert_eq!(third["older"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_cursor_on_the_oldest_event_has_nothing_older_and_is_kept() {
+    let root = scratch("api-no-older");
+    seed_event_lines(&root, &numbered_events(3));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(
+        &dashboard,
+        "/api/v0/events?before=01945f2c-0000-7000-8000-000000000001",
+    );
+
+    assert_eq!(page["events"], serde_json::json!([]));
+    assert_eq!(page["before"], "01945f2c-0000-7000-8000-000000000001");
+    assert_eq!(page["older"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_events_resource_holds_the_size_to_a_thousand_and_a_bad_one_to_a_hundred() {
+    let root = scratch("api-size");
+    seed_event_lines(&root, &numbered_events(1100));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let answer = |query: &str| {
+        let page = api_json(&dashboard, &format!("/api/v0/events{query}"));
+        (
+            page["events"].as_array().unwrap().len(),
+            page["size"].clone(),
+        )
+    };
+
+    assert_eq!(answer("?size=5000"), (1000, 1000.into()));
+    assert_eq!(answer("?size=99999999999999999999999"), (1000, 1000.into()));
+    assert_eq!(answer("?size=1000"), (1000, 1000.into()));
+    assert_eq!(answer("?size=7"), (7, 7.into()));
+    for bad in ["0", "", "-5", "ten", "1e3", "+7", "7.5"] {
+        assert_eq!(answer(&format!("?size={bad}")), (100, 100.into()), "{bad}");
+    }
+}
+
+#[test]
+fn a_malformed_or_unknown_before_is_ignored_and_the_first_page_answers() {
+    let root = scratch("api-before-bad");
+    seed_event_lines(&root, &numbered_events(250));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let first = listed(&api_json(&dashboard, "/api/v0/events"));
+    assert_eq!(first.len(), 100);
+
+    for bad in [
+        "",
+        "junk",
+        "0000000000",
+        "01945f2c-0000-7000-8000-00000000009",
+        "01945f2c-0000-7000-8000-00000000009g",
+        "01945F2C-0000-7000-8000-000000000097",
+        "01945f2c-0000-4000-8000-000000000097",
+        "01945f2c-0000-7000-c000-000000000097",
+        // Well formed, but names no row.
+        "01945f2c-0000-7000-8000-000000000fff",
+        "01945f2c-0000-7000-8000-000000000000",
+        "ffffffff-ffff-7fff-bfff-ffffffffffff",
+    ] {
+        let page = api_json(&dashboard, &format!("/api/v0/events?before={bad}"));
+
+        assert_eq!(listed(&page), first, "before={bad}");
+        assert_eq!(page["before"], serde_json::Value::Null, "before={bad}");
+    }
+}
+
+/// One file of events `n-0`, `n-1`, ...: those below `split` of Project `old`, the rest `new`.
+fn two_projects(split: usize, total: usize, old: &str, new: &str) -> Vec<(String, String)> {
+    let lines: String = (0..total)
+        .map(|n| {
+            let project = if n < split { old } else { new };
+            format!(
+                "{{\"schema\":1,\"at\":\"2026-01-02T00:00:00Z\",\"event\":\"n-{n}\",\"project\":\"{project}\"}}\n"
+            )
+        })
+        .collect();
+    vec![("2026-01-02.jsonl".into(), lines)]
+}
+
+#[test]
+fn a_project_filter_pages_to_the_last_page_and_a_page_that_fills_exactly_offers_no_more() {
+    let root = scratch("api-project-pages");
+    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let query = "project=a&size=10";
+
+    let first = api_json(&dashboard, &format!("/api/v0/events?{query}"));
+    assert_eq!(listed(&first), (50..60).rev().collect::<Vec<_>>());
+    // The last event listed is written 51st.
+    assert_eq!(first["older"], written_id(50));
+    let second = api_json(
+        &dashboard,
+        &format!("/api/v0/events?{query}&before={}", written_id(50)),
+    );
+    assert_eq!(listed(&second), (40..50).rev().collect::<Vec<_>>());
+    assert_eq!(second["filter"]["project"], "a");
+    assert_eq!(second["size"], 10);
+    // Page four is the last one.
+    let last = api_json(
+        &dashboard,
+        &format!("/api/v0/events?{query}&before={}", written_id(40)),
+    );
+    assert_eq!(listed(&last), (30..40).rev().collect::<Vec<_>>());
+    assert_eq!(last["older"], serde_json::Value::Null);
+    let exact = api_json(&dashboard, "/api/v0/events?project=a&size=30");
+    assert_eq!(listed(&exact).len(), 30);
+    assert_eq!(exact["older"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_project_with_nothing_older_is_still_the_filter_on_an_older_page() {
+    let root = scratch("api-older-known");
+    seed_event_lines(&root, &two_projects(30, 60, "b", "a"));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(
+        &dashboard,
+        &format!("/api/v0/events?project=a&before={}", written_id(30)),
+    );
+
+    // Project `a` is kept, not dropped: dropping it would list `b`'s older events.
+    assert_eq!(page["filter"]["project"], "a");
+    assert_eq!(page["events"], serde_json::json!([]));
+    assert_eq!(page["older"], serde_json::Value::Null);
+    assert_eq!(page["before"], written_id(30));
+}
+
+/// Lines no typed `Writer` builds: an unknown field, an unknown kind, a field of any shape.
+fn unknown_field_events() -> Vec<(String, String)> {
+    let lines = [
+        r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","kind":"work","futureEventField":"ignored-by-nobody","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log"}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"sleeping-on-it","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","depth":{"layers":3},"note":"a <b>future</b> event"}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"child-ended","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","outcome":"complete","futureEventField":["a","b"]}"#,
+    ];
+    vec![("2026-01-03.jsonl".into(), lines.join("\n"))]
+}
+
+#[test]
+fn events_with_unknown_fields_and_kinds_are_listed_as_events_not_as_raw_lines() {
+    let root = scratch("api-unknown-fields");
+    seed_event_lines(&root, &unknown_field_events());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    let kinds: Vec<&str> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    // The last of them lacks what a `child-ended` needs, so it is read as nothing this build knows.
+    assert_eq!(kinds, ["unreadable", "unknown", "child-started"]);
+    assert_eq!(page["events"][1]["event"], "sleeping-on-it");
+    // The field this build has no use for is not an obstacle to the event it is on.
+    assert_eq!(page["events"][2]["project"], "demo");
+    assert_eq!(page["events"][2]["child"], 7);
+}
+
+#[test]
+fn a_line_whose_schema_marker_is_another_number_absent_or_of_the_wrong_type_arrives_as_its_line() {
+    let lines = [
+        r#"{"schema":2,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","note":"<b>raw & unescaped</b>"}"#,
+        r#"{"at":"2026-01-03T01:00:01Z","event":"no-marker-at-all"}"#,
+        r#"{"schema":"1","at":"2026-01-03T01:00:02Z","event":"marker-of-the-wrong-type"}"#,
+    ];
+    let root = scratch("api-markers");
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    let arrived: Vec<(&str, &str)> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            (
+                event["kind"].as_str().unwrap(),
+                event["line"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        arrived,
+        [
+            ("not-built-for", lines[2]),
+            ("not-built-for", lines[1]),
+            ("not-built-for", lines[0]),
+        ]
+    );
+}
+
+#[test]
+fn a_torn_last_line_arrives_as_its_line_while_the_others_arrive_as_events() {
+    let root = scratch("api-torn");
+    let whole = event_line("2026-01-02T00:00:00Z", "stopping");
+    seed_event_lines(
+        &root,
+        &[("2026-01-02.jsonl".into(), format!("{whole}{whole}"))],
+    );
+    let torn = "{\"schema\":1,\"at\":\"2026-01-02T00:00:01Z\",\"event\":\"chi";
+    seed_torn_row(
+        &root,
+        "01945f2c-0000-7000-8000-000000000003",
+        "2026-01-02T00:00:01Z",
+        torn,
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    let kinds: Vec<&str> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["not-json", "stopping", "stopping"]);
+    assert_eq!(page["events"][0]["line"], torn);
+}
+
+#[test]
+fn an_events_directory_that_cannot_be_listed_beside_the_database_changes_nothing() {
+    let root = scratch("api-unlistable-events");
+    seed_events(&root, &[("2026-01-03T00:00:00Z", Event::Stopping)]);
+    // A file cannot be listed as a directory, whoever runs the test.
+    fs::write(root.join("events"), "").unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    assert_eq!(page["events"].as_array().unwrap().len(), 1, "{page}");
+    assert_eq!(page["events"][0]["kind"], "stopping");
+    assert_eq!(page["readAny"], true);
+}
+
+#[test]
+fn the_events_resource_reads_the_database_not_the_events_files() {
+    let root = scratch("api-from-database");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-02T03:00:00Z", Event::Stopping),
+            ("2026-01-03T04:00:00Z", Event::Stopping),
+        ],
+    );
+    plant_events_file(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events?routine=1");
+
+    let kinds: Vec<&str> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(kinds, ["stopping", "stopping"]);
+    assert_eq!(page["events"][0]["at"], 1_767_412_800_i64);
+    assert_eq!(page["projects"], serde_json::json!([]));
+    assert!(!page.to_string().contains(BOGUS_EVENT), "{page}");
+}
+
+#[test]
+fn the_events_resource_filtered_to_a_project_lists_the_requests_aimed_at_it() {
+    use katabatic::requests::Kind;
+    let root = root_with_events(&[
+        // A Project the feed has an event of its own for is one the filter knows.
+        (
+            ago(400),
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        ),
+        (
+            ago(300),
+            answered_project_request(true, Kind::CheckNow, "demo"),
+        ),
+        (
+            ago(200),
+            answered_project_request(true, Kind::CheckNow, "other"),
+        ),
+        (
+            ago(100),
+            answered_project_request(true, Kind::Abort, "demo-1"),
+        ),
+    ]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events?project=demo");
+
+    assert_eq!(page["filter"]["project"], "demo");
+    let aimed: Vec<(&str, &str)> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| {
+            (
+                event["kind"].as_str().unwrap(),
+                event["target"].as_str().unwrap_or(""),
+            )
+        })
+        .collect();
+    assert_eq!(aimed, [("request-accepted", "demo"), ("resumed", "")]);
+}
+
+#[test]
+fn an_event_of_a_child_arrives_with_the_identity_it_was_written_with() {
+    let new_id = "01945f2c-0000-7000-8000-0000000000a0";
+    let root = scratch("api-child-identity");
+    seed_events(
+        &root,
+        &[
+            (
+                "2026-01-02T03:00:00Z",
+                child_started_with_log("demo", 0, "/logs/a.log"),
+            ),
+            (
+                "2026-01-02T03:01:00Z",
+                child_ended_event("demo", 0, "/logs/a.log", None, &[]),
+            ),
+            // The number starts again, as another Child.
+            (
+                "2026-01-02T04:00:00Z",
+                with_child_id(child_started_with_log("demo", 0, "/logs/b.log"), new_id),
+            ),
+            (
+                "2026-01-02T04:01:00Z",
+                with_child_id(
+                    child_ended_event("demo", 0, "/logs/b.log", None, &[]),
+                    new_id,
+                ),
+            ),
+            ("2026-01-03T03:00:00Z", child_not_started_event("demo", 8)),
+            (
+                "2026-01-03T05:00:00Z",
+                Event::LeftoverChildEnded {
+                    project: "demo".into(),
+                    slot: 1,
+                    child: 3,
+                    child_id: Some(child_id_of(3)),
+                    child_log: "/logs/a.log".into(),
+                    issue: None,
+                },
+            ),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    let named: Vec<(&str, serde_json::Value)> = page["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| (event["kind"].as_str().unwrap(), event["childId"].clone()))
+        .collect();
+    assert_eq!(
+        named,
+        [
+            ("leftover-child-ended", child_id_of(3).into()),
+            // The identity is given; that this Child has no page is for the reader to know.
+            ("child-not-started", child_id_of(8).into()),
+            ("child-ended", new_id.into()),
+            ("child-started", new_id.into()),
+            ("child-ended", child_id_of(0).into()),
+            ("child-started", child_id_of(0).into()),
+        ]
+    );
+}
+
+#[test]
+fn an_event_written_with_no_child_identity_arrives_with_none() {
+    let lines = concat!(
+        r#"{"schema":1,"at":"2026-01-02T03:00:00Z","event":"child-started","project":"demo","child":3,"childLog":"/logs/a.log"}"#,
+        "\n",
+        r#"{"schema":1,"at":"2026-01-02T05:00:00Z","event":"leftover-child-gone","project":"demo","child":3}"#,
+        "\n",
+    );
+    let root = scratch("api-no-child-identity");
+    seed_event_lines(&root, &[("2026-01-02.jsonl".into(), lines.into())]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    // A line this build does not read as an event is an `unknown` one and names no identity.
+    for event in page["events"].as_array().unwrap() {
+        assert!(event["childId"].is_null(), "{event}");
+    }
+    assert_eq!(page["events"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn the_events_resource_keeps_a_project_only_the_status_file_names() {
+    let root = scratch("api-status-project");
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![project_status("quiet")]),
+    )
+    .unwrap();
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    // A Project with no event is still one the filter knows, and lists none.
+    let page = api_json(&dashboard, "/api/v0/events?project=quiet");
+    assert_eq!(page["filter"]["project"], "quiet");
+    assert_eq!(page["events"], serde_json::json!([]));
+    // One neither names is dropped, so every event is listed.
+    let page = api_json(&dashboard, "/api/v0/events?project=ghost");
+    assert_eq!(page["filter"]["project"], serde_json::Value::Null);
+    assert_eq!(listed(&page), [1, 0]);
 }
 
 #[test]
