@@ -1912,7 +1912,180 @@ fn produce_api(root: &PathBuf) -> PathBuf {
         let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
         fs::write(produced.join(file), text).unwrap();
     }
+    produce_actions(&produced);
     produced
+}
+
+/// What every Request id is made to read in a fixture: the real ones are fresh UUIDs.
+const FIXTURE_REQUEST_ID: &str = "01945f2c-0000-7000-8000-0000000000aa";
+
+/// An answer of the Dashboard to an action, checked for its status and the build header and
+/// read as JSON.
+fn action_answer(response: &str, status: &str) -> serde_json::Value {
+    assert!(
+        response.starts_with(&format!("HTTP/1.1 {status}")),
+        "{response}"
+    );
+    assert!(
+        header_of(response, "X-Katabatic-Build").is_some(),
+        "{response}"
+    );
+    serde_json::from_str(body_of(response)).unwrap_or_else(|e| panic!("{e}: {response}"))
+}
+
+/// The fixtures of the actions and of what becomes of a Request, each made by really asking a
+/// Dashboard, with the one id and the clock-dependent times of a pause fixed.
+fn produce_actions(produced: &Path) {
+    let write = |name: &str, answer: &serde_json::Value| {
+        let text = serde_json::to_string_pretty(answer).unwrap() + "\n";
+        fs::write(produced.join(format!("{name}.json")), text).unwrap();
+    };
+    let refusal = |name: &str, response: &str, status: &str, word: &str| {
+        let answer = action_answer(response, status);
+        assert_eq!(answer["error"], word, "{response}");
+        write(&format!("actionError.{name}"), &answer);
+    };
+
+    let root = scratch("api-actions-golden");
+    let lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = app_page_token(&dashboard).expect("no katabatic-token meta element");
+    let headers = json_headers(&dashboard, &token);
+    let child = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    for (action, body) in [
+        ("abort", child.as_str()),
+        ("check-now", "{\"project\":\"demo\"}"),
+        ("try-again", "{\"project\":\"demo\"}"),
+    ] {
+        let path = format!("/api/v0/{action}");
+        let mut answer = action_answer(&post_json(&dashboard, &path, &headers, body), "202");
+        assert!(answer["id"].is_string(), "{answer}");
+        answer["id"] = FIXTURE_REQUEST_ID.into();
+        write(&format!("accepted.{action}"), &answer);
+    }
+    let abort = |headers: &str, body: &str| post_json(&dashboard, "/api/v0/abort", headers, body);
+    let foreign = format!("Origin: http://evil.example\r\nX-Katabatic-Token: {token}\r\n");
+    refusal(
+        "other-origin",
+        &abort(&foreign, &child),
+        "403",
+        "other-origin",
+    );
+    let no_token = same_origin(&dashboard);
+    refusal("no-token", &abort(&no_token, &child), "403", "no-token");
+    let stale = json_headers(&dashboard, &format!("{token}0"));
+    refusal("stale-page", &abort(&stale, &child), "403", "stale-page");
+    refusal("bad-body", &abort(&headers, "[1]"), "400", "bad-body");
+    let big = format!("{{\"child\":\"{}\"}}", "x".repeat(5000));
+    refusal("too-large", &abort(&headers, &big), "413", "too-large");
+    let form = post_to(&dashboard, "/api/v0/abort", &headers, "child=x");
+    refusal("not-json", &form, "415", "not-json");
+    let unsized_body = dashboard.request(&format!(
+        "POST /api/v0/abort HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/json\r\nConnection: close\r\n\r\n",
+        dashboard.serving
+    ));
+    refusal("no-length", &unsized_body, "400", "no-length");
+    drop(lock);
+
+    // Katabatic is not running, so it cannot be asked to abort.
+    let root = scratch("api-actions-golden-stopped");
+    let stopped = dashboard_with_a_running_child(&root, true);
+    let token = app_page_token(&stopped).unwrap();
+    let response = post_json(
+        &stopped,
+        "/api/v0/abort",
+        &json_headers(&stopped, &token),
+        &child,
+    );
+    refusal("not-running", &response, "409", "not-running");
+
+    let root = scratch("api-actions-golden-untold");
+    make_the_lock_unopenable(&root);
+    let untold = dashboard_with_a_running_child(&root, true);
+    let token = app_page_token(&untold).unwrap();
+    let response = post_json(
+        &untold,
+        "/api/v0/abort",
+        &json_headers(&untold, &token),
+        &child,
+    );
+    refusal("cannot-tell", &response, "500", "cannot-tell");
+
+    let root = scratch("api-actions-golden-off");
+    let off = dashboard_with_a_running_child(&root, false);
+    let headers = format!("{}X-Katabatic-Token: anything\r\n", same_origin(&off));
+    let response = post_json(&off, "/api/v0/abort", &headers, &child);
+    refusal("actions-off", &response, "403", "actions-off");
+
+    let (root, dashboard) = dashboard_with_an_applied_build("api-actions-golden-pause", true);
+    let token = app_page_token(&dashboard).unwrap();
+    let headers = json_headers(&dashboard, &token);
+    let demo = "{\"project\":\"demo\"}";
+    let mut paused = action_answer(
+        &post_json(&dashboard, "/api/v0/pause", &headers, demo),
+        "200",
+    );
+    let made = paused["pause"]["made"].as_u64().expect("no made time");
+    assert_eq!(paused["pause"]["ends"], made + LONGEST, "{paused}");
+    let made = 1_767_225_600_u64;
+    paused["pause"]["made"] = made.into();
+    paused["pause"]["ends"] = (made + LONGEST).into();
+    write("projectState.pause", &paused);
+    let resumed = action_answer(
+        &post_json(&dashboard, "/api/v0/resume", &headers, demo),
+        "200",
+    );
+    write("projectState.resume", &resumed);
+    let undeclared = post_json(
+        &dashboard,
+        "/api/v0/pause",
+        &headers,
+        "{\"project\":\"nobody\"}",
+    );
+    let refused = action_answer(&undeclared, "400");
+    assert_eq!(refused["refused"], "undeclared", "{undeclared}");
+    write("pauseRefused.undeclared", &refused);
+    // A file where the Projects' directory should be, so nothing under it can be written.
+    let projects = root.join("projects");
+    let _ = fs::remove_dir_all(&projects);
+    fs::write(&projects, "not a directory").unwrap();
+    let unwritable = post_json(&dashboard, "/api/v0/pause", &headers, demo);
+    refusal("cannot-write", &unwritable, "500", "cannot-write");
+
+    let root = scratch("api-actions-golden-unapplied");
+    let unapplied = dashboard_with_projects_at(
+        &root,
+        "api-actions-golden-unapplied",
+        project_actions_projects(),
+        true,
+    );
+    let token = app_page_token(&unapplied).unwrap();
+    let response = post_json(
+        &unapplied,
+        "/api/v0/pause",
+        &json_headers(&unapplied, &token),
+        demo,
+    );
+    refusal("no-description", &response, "409", "no-description");
+
+    let root = request_answer_root(
+        "api-actions-golden-answers",
+        &[
+            r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"request-accepted","request":"req-1","kind":"check-now","target":"demo","origin":{"via":"cli","user":"sam"}}"#,
+            r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"request-refused","request":"req-2","kind":"abort","target":"c-9","origin":{"via":"dashboard"},"reason":"no-such-child"}"#,
+            r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"request-refused","request":"req-3","kind":"check-now","target":"demo","origin":{"via":"cli","user":"sam"},"reason":"too-sunny"}"#,
+        ],
+    );
+    let answers = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for (name, id) in [
+        ("pending", "req-0"),
+        ("accepted", "req-1"),
+        ("refused", "req-2"),
+        ("unknown", "req-3"),
+    ] {
+        let answer = api_json(&answers, &format!("/api/v0/requests/{id}"));
+        write(&format!("requestAnswer.{name}"), &answer);
+    }
 }
 
 #[test]
@@ -2059,6 +2232,143 @@ fn the_openapi_document_describes_the_events_query_and_the_errors() {
     let error = &document["components"]["schemas"]["Error"];
     assert_eq!(error["additionalProperties"], false, "{error}");
     assert_eq!(error["properties"]["error"]["const"], "not-found");
+}
+
+#[test]
+fn the_openapi_document_describes_each_action_and_the_token_it_needs() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    let build = "#/components/headers/XKatabaticBuild";
+    let schema = |name: &str| format!("#/components/schemas/{name}");
+    for (path, body, status, answer) in [
+        ("/api/v0/abort", "AbortBody", "202", "Accepted"),
+        ("/api/v0/check-now", "ProjectBody", "202", "Accepted"),
+        ("/api/v0/try-again", "ProjectBody", "202", "Accepted"),
+        ("/api/v0/pause", "ProjectBody", "200", "ProjectState"),
+        ("/api/v0/resume", "ProjectBody", "200", "ProjectState"),
+    ] {
+        let post = &document["paths"][path]["post"];
+        let token: Vec<_> = post["parameters"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{path}: {post}"))
+            .iter()
+            .filter(|parameter| parameter["$ref"] == "#/components/parameters/XKatabaticToken")
+            .collect();
+        assert_eq!(token.len(), 1, "{path}: {post}");
+        assert_eq!(post["requestBody"]["required"], true, "{path}");
+        assert_eq!(
+            post["requestBody"]["content"]["application/json"]["schema"]["$ref"],
+            schema(body),
+            "{path}"
+        );
+        let success = &post["responses"][status];
+        assert_eq!(
+            success["content"]["application/json"]["schema"]["$ref"],
+            schema(answer),
+            "{path}"
+        );
+        assert_eq!(
+            success["headers"]["X-Katabatic-Build"]["$ref"], build,
+            "{path}"
+        );
+        for failure in ["400", "403", "409", "413", "415", "500"] {
+            assert!(post["responses"][failure].is_object(), "{path} {failure}");
+        }
+        assert!(document["paths"][path].get("get").is_none(), "{path}");
+    }
+    let token = &document["components"]["parameters"]["XKatabaticToken"];
+    assert_eq!(token["name"], "X-Katabatic-Token", "{token}");
+    assert_eq!(token["in"], "header", "{token}");
+    assert_eq!(token["required"], true, "{token}");
+
+    for name in [
+        "ActionError",
+        "PauseRefused",
+        "AbortBody",
+        "ProjectBody",
+        "Accepted",
+    ] {
+        let closed = &document["components"]["schemas"][name];
+        assert_eq!(closed["additionalProperties"], false, "{name}: {closed}");
+    }
+    let words = &document["components"]["schemas"]["ActionError"]["properties"]["error"]["enum"];
+    for word in [
+        "actions-off",
+        "other-origin",
+        "not-json",
+        "no-token",
+        "stale-page",
+        "no-length",
+        "too-large",
+        "bad-body",
+        "not-running",
+        "cannot-tell",
+        "cannot-write",
+        "no-description",
+    ] {
+        assert!(
+            words.as_array().unwrap().iter().any(|w| w == word),
+            "{word}"
+        );
+    }
+    let state = &document["components"]["schemas"]["ProjectState"];
+    assert_eq!(
+        state["properties"]["pause"]["oneOf"][0]["$ref"],
+        schema("Pause")
+    );
+}
+
+#[test]
+fn the_openapi_document_describes_a_requests_answer() {
+    let root = api_golden_root();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let document = api_json(&dashboard, "/api/v0/openapi.json");
+    let _ = fs::remove_dir_all(&root);
+
+    let get = &document["paths"]["/api/v0/requests/{id}"]["get"];
+    let parameters = get["parameters"].as_array().expect("the parameters");
+    let id = parameters
+        .iter()
+        .find(|parameter| parameter["in"] == "path")
+        .expect("the path parameter");
+    assert_eq!(id["name"], "id", "{id}");
+    assert_eq!(id["required"], true, "{id}");
+    assert!(
+        parameters
+            .iter()
+            .any(|parameter| parameter["name"] == "If-None-Match" && parameter["in"] == "header"),
+        "{parameters:?}"
+    );
+    let build = "#/components/headers/XKatabaticBuild";
+    for status in ["200", "304"] {
+        let headers = &get["responses"][status]["headers"];
+        assert_eq!(
+            headers["ETag"]["$ref"], "#/components/headers/ETag",
+            "{status}"
+        );
+        assert_eq!(headers["X-Katabatic-Build"]["$ref"], build, "{status}");
+    }
+    assert_eq!(
+        get["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/RequestAnswer"
+    );
+    assert!(get["responses"]["304"].get("content").is_none());
+    assert_eq!(
+        get["responses"]["503"]["content"]["application/json"]["schema"]["$ref"],
+        "#/components/schemas/NotAvailable"
+    );
+    assert_eq!(
+        get["responses"]["404"]["$ref"],
+        "#/components/responses/NotFound"
+    );
+    let answer = &document["components"]["schemas"]["RequestAnswer"];
+    assert_eq!(answer["oneOf"].as_array().unwrap().len(), 4, "{answer}");
+    for variant in answer["oneOf"].as_array().unwrap() {
+        assert_eq!(variant["additionalProperties"], false, "{variant}");
+    }
 }
 
 #[test]
@@ -11864,6 +12174,39 @@ fn behind_an_authenticating_proxy_a_json_abort_may_name_any_host() {
     assert_eq!(taken.requests.len(), 1, "{taken:?}");
     assert_eq!(taken.requests[0].id, answer["id"].as_str().unwrap());
     assert_eq!(taken.requests[0].target, child_id_of(7));
+}
+
+/// A lock file that loops back on itself, so opening it fails with ELOOP rather than NotFound.
+fn make_the_lock_unopenable(root: &Path) {
+    let lock = root.join(katabatic::lock::FILE);
+    std::os::unix::fs::symlink(&lock, &lock).unwrap();
+}
+
+#[test]
+fn a_json_request_when_katabatic_cannot_be_told_running_answers_500_cannot_tell() {
+    let root = scratch("api-request-cannot-tell");
+    make_the_lock_unopenable(&root);
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    let child = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    for (path, body) in [
+        ("abort", child.as_str()),
+        ("check-now", "{\"project\":\"demo\"}"),
+        ("try-again", "{\"project\":\"demo\"}"),
+    ] {
+        let response = post_json(
+            &dashboard,
+            &format!("/api/v0/{path}"),
+            &json_headers(&dashboard, &token),
+            body,
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("500 Internal Server Error".into(), "cannot-tell".into()),
+            "{path}: {response}"
+        );
+    }
+    nothing_requested(&root);
 }
 
 #[test]

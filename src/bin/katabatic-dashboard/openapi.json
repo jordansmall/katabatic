@@ -3,7 +3,7 @@
   "info": {
     "title": "Katabatic Dashboard private API",
     "version": "v0",
-    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes. Any other path under /api/v0 answers 404 with the NotFound response, and any method but GET or HEAD answers 405 with the MethodNotAllowed response; each is described once because it belongs to no path of its own."
+    "description": "The API the Dashboard's single-page app reads. It is private to that app and is v0: it is not a Published surface, so none of a Published surface's promises apply, and its shape may change in any release. This document is written by hand and no code is generated from it, so change it in the same change as any resource it describes. Any other path under /api/v0 answers 404 with the NotFound response, and any method but GET or HEAD answers 405 with the MethodNotAllowed response, except POST to the five action paths; each is described once because it belongs to no path of its own. The actions work only while the Dashboard's actions setting is on, and then the app's page (/events) carries the token they need in <meta name=\"katabatic-token\">."
   },
   "paths": {
     "/api/v0/live": {
@@ -115,6 +115,224 @@
         }
       }
     },
+    "/api/v0/abort": {
+      "post": {
+        "summary": "Ask the Pool to abort a running Child.",
+        "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/AbortBody" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The Request was written; its id is the one to ask /api/v0/requests/{id} about.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Accepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ActionBadRequest" },
+          "403": { "$ref": "#/components/responses/ActionForbidden" },
+          "409": { "$ref": "#/components/responses/ActionConflict" },
+          "413": { "$ref": "#/components/responses/ActionTooLarge" },
+          "415": { "$ref": "#/components/responses/ActionNotJson" },
+          "500": { "$ref": "#/components/responses/ActionFailed" }
+        }
+      }
+    },
+    "/api/v0/check-now": {
+      "post": {
+        "summary": "Ask for a Project to be checked now.",
+        "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectBody" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The Request was written; its id is the one to ask /api/v0/requests/{id} about.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Accepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ActionBadRequest" },
+          "403": { "$ref": "#/components/responses/ActionForbidden" },
+          "409": { "$ref": "#/components/responses/ActionConflict" },
+          "413": { "$ref": "#/components/responses/ActionTooLarge" },
+          "415": { "$ref": "#/components/responses/ActionNotJson" },
+          "500": { "$ref": "#/components/responses/ActionFailed" }
+        }
+      }
+    },
+    "/api/v0/try-again": {
+      "post": {
+        "summary": "Ask for a backing-off Project to try again.",
+        "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectBody" }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "The Request was written; its id is the one to ask /api/v0/requests/{id} about.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/Accepted" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/ActionBadRequest" },
+          "403": { "$ref": "#/components/responses/ActionForbidden" },
+          "409": { "$ref": "#/components/responses/ActionConflict" },
+          "413": { "$ref": "#/components/responses/ActionTooLarge" },
+          "415": { "$ref": "#/components/responses/ActionNotJson" },
+          "500": { "$ref": "#/components/responses/ActionFailed" }
+        }
+      }
+    },
+    "/api/v0/pause": {
+      "post": {
+        "summary": "Pause a Project for the longest pause its description allows.",
+        "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Project's pause now.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectState" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/PauseBadRequest" },
+          "403": { "$ref": "#/components/responses/ActionForbidden" },
+          "409": { "$ref": "#/components/responses/ActionConflict" },
+          "413": { "$ref": "#/components/responses/ActionTooLarge" },
+          "415": { "$ref": "#/components/responses/ActionNotJson" },
+          "500": { "$ref": "#/components/responses/ActionFailed" }
+        }
+      }
+    },
+    "/api/v0/resume": {
+      "post": {
+        "summary": "Resume a Project.",
+        "parameters": [{ "$ref": "#/components/parameters/XKatabaticToken" }],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": { "$ref": "#/components/schemas/ProjectBody" }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "The Project's pause now: null once resumed.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/ProjectState" }
+              }
+            }
+          },
+          "400": { "$ref": "#/components/responses/PauseBadRequest" },
+          "403": { "$ref": "#/components/responses/ActionForbidden" },
+          "409": { "$ref": "#/components/responses/ActionConflict" },
+          "413": { "$ref": "#/components/responses/ActionTooLarge" },
+          "415": { "$ref": "#/components/responses/ActionNotJson" },
+          "500": { "$ref": "#/components/responses/ActionFailed" }
+        }
+      }
+    },
+    "/api/v0/requests/{id}": {
+      "get": {
+        "summary": "What became of a Request.",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "description": "The id of the Request, as an action answered it. Exactly one path segment, compared as received.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "The answer so far: pending until the Pool accepts or refuses the Request.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/RequestAnswer" }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            }
+          },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "503": {
+            "description": "The Events database cannot be read. It has no ETag.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotAvailable" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/openapi.json": {
       "get": {
         "summary": "This document.",
@@ -135,6 +353,15 @@
     }
   },
   "components": {
+    "parameters": {
+      "XKatabaticToken": {
+        "name": "X-Katabatic-Token",
+        "in": "header",
+        "required": true,
+        "description": "The token the app's page carries in <meta name=\"katabatic-token\">, which is there only while actions are on. An action also needs Content-Type: application/json and an Origin or Referer that is the Dashboard's own. A request with neither is refused (other-origin), as is one whose Host is not a loopback address unless behindAuthenticatingProxy is on.",
+        "schema": { "type": "string" }
+      }
+    },
     "headers": {
       "ETag": {
         "description": "A strong entity tag built from the inputs the resource is read from (the build, and the state of the files it reads), not from its body: the same tag means the same body apart from the ages, which the client counts itself, and it changes whenever an input does. Quoted, as an ETag is. Send it back as If-None-Match.",
@@ -146,6 +373,88 @@
       }
     },
     "responses": {
+      "ActionForbidden": {
+        "description": "The action is refused before it is read: actions-off, other-origin, no-token or stale-page.",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
+      "ActionNotJson": {
+        "description": "The Content-Type is not application/json (not-json).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
+      "ActionBadRequest": {
+        "description": "No Content-Length (no-length), or a body that is not the one this action takes (bad-body).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
+      "PauseBadRequest": {
+        "description": "No Content-Length (no-length), a body that is not the one this action takes (bad-body), or a pause the description does not allow (refused, with the reason).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": {
+              "oneOf": [
+                { "$ref": "#/components/schemas/ActionError" },
+                { "$ref": "#/components/schemas/PauseRefused" }
+              ]
+            }
+          }
+        }
+      },
+      "ActionTooLarge": {
+        "description": "The body is longer than an action's body can be (too-large).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
+      "ActionConflict": {
+        "description": "Katabatic is not running (not-running), or the Applied build has no description to read the pause rules from (no-description).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
+      "ActionFailed": {
+        "description": "The Dashboard could not tell (cannot-tell) or could not write (cannot-write).",
+        "headers": {
+          "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+        },
+        "content": {
+          "application/json": {
+            "schema": { "$ref": "#/components/schemas/ActionError" }
+          }
+        }
+      },
       "NotFound": {
         "description": "A path under /api/v0 that this API does not have.",
         "headers": {
@@ -158,7 +467,7 @@
         }
       },
       "MethodNotAllowed": {
-        "description": "A method other than GET or HEAD, on any path under /api/v0.",
+        "description": "A method other than GET or HEAD, on any path under /api/v0 but the five action paths, which take POST.",
         "headers": {
           "Allow": {
             "description": "The methods this API takes.",
@@ -174,6 +483,112 @@
       }
     },
     "schemas": {
+      "AbortBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["child"],
+        "properties": { "child": { "description": "The Child's durable id.", "type": "string" } }
+      },
+      "ProjectBody": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project"],
+        "properties": { "project": { "type": "string" } }
+      },
+      "Accepted": {
+        "description": "A Request was written for the Pool to take up.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id"],
+        "properties": { "id": { "type": "string" } }
+      },
+      "ProjectState": {
+        "description": "A Project's pause after the action.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["project", "pause"],
+        "properties": {
+          "project": { "type": "string" },
+          "pause": {
+            "description": "Null when the Project is not paused.",
+            "oneOf": [{ "$ref": "#/components/schemas/Pause" }, { "type": "null" }]
+          }
+        }
+      },
+      "ActionError": {
+        "description": "Why an action was not done.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error"],
+        "properties": {
+          "error": {
+            "enum": [
+              "actions-off", "other-origin", "not-json", "no-token", "stale-page", "no-length",
+              "too-large", "bad-body", "not-running", "cannot-tell", "cannot-write",
+              "no-description"
+            ]
+          }
+        }
+      },
+      "PauseRefused": {
+        "description": "A pause or resume the description's rules refuse.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["error", "refused"],
+        "properties": {
+          "error": { "const": "refused" },
+          "refused": { "enum": ["undeclared", "disabled", "too-long", "ends-too-far"] }
+        }
+      },
+      "RequestAnswer": {
+        "description": "What became of a Request, read from the Events feed.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["answer"],
+            "properties": { "answer": { "const": "pending" } }
+          },
+          {
+            "description": "at, kind and target are null when the event does not carry them.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["answer", "at", "kind", "target"],
+            "properties": {
+              "answer": { "const": "accepted" },
+              "at": { "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }] },
+              "kind": { "oneOf": [{ "$ref": "#/components/schemas/RequestKind" }, { "type": "null" }] },
+              "target": { "type": ["string", "null"] }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["answer", "at", "kind", "target", "reason"],
+            "properties": {
+              "answer": { "const": "refused" },
+              "at": { "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }] },
+              "kind": { "oneOf": [{ "$ref": "#/components/schemas/RequestKind" }, { "type": "null" }] },
+              "target": { "type": ["string", "null"] },
+              "reason": { "$ref": "#/components/schemas/Refusal" }
+            }
+          },
+          {
+            "description": "A refusal this build has no word for. written is the word the event carries, only when it is a plain word.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["answer", "at", "kind", "target", "reason", "written"],
+            "properties": {
+              "answer": { "const": "refused" },
+              "at": { "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }] },
+              "kind": { "oneOf": [{ "$ref": "#/components/schemas/RequestKind" }, { "type": "null" }] },
+              "target": { "type": ["string", "null"] },
+              "reason": { "const": "unknown" },
+              "written": { "type": ["string", "null"] }
+            }
+          }
+        ]
+      },
       "MethodNotAllowedError": {
         "type": "object",
         "additionalProperties": false,
