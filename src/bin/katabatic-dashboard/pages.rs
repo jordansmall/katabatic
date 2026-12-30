@@ -38,8 +38,9 @@ pub fn route(
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
-        "/api/v0" => api::route(state_root, path, &query),
-        _ if path.starts_with("/api/v0/") => api::route(state_root, path, &query),
+        _ if path == "/api/v0" || path.starts_with("/api/v0/") => {
+            api::route(state_root, path, &query, actions, now)
+        }
         "/" => root(state_root, &query, actions, now),
         "/projects" => {
             let offset = Offset::from_query(&query);
@@ -331,7 +332,7 @@ fn shown(reading: Reading) -> Result<Box<Status>, String> {
 }
 
 /// Whole epoch seconds of the instant `status.at` names, when it parses and is not before the epoch.
-fn status_epoch(status: &Status) -> Option<u64> {
+pub(crate) fn status_epoch(status: &Status) -> Option<u64> {
     let written = parse_rfc3339(status.at.as_deref()?)?;
     Some(written.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
