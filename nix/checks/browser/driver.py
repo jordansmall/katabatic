@@ -1266,6 +1266,109 @@ def test_the_projects_page_has_one_top_level_heading_and_named_sections_at_320_p
     assert not refused, refused
 
 
+def running_child(root, id="demo-1", number=1, **columns):
+    root.insert_child(
+        id=id, number=number, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", **columns,
+    )
+
+
+def child_started(root, id, number, at):
+    line = json.dumps({
+        "schema": 1, "at": at, "event": "child-started", "project": "demo", "child": number,
+        "childId": id, "issue": "201", "slot": 0, "kind": "work", "childLog": "/nonexistent/child.log",
+        "pin": "0123456789abcdef", "spindriftVersion": "1.4.2",
+    })
+    root.insert_event(
+        id=f"started-{id}", at=at, kind="child-started", project="demo", slot=0,
+        child_id=id, child=number, event=line,
+    )
+
+
+def test_following_a_child_link_from_the_events_page_is_in_place_and_its_open_log_follows_appended_lines(harness):
+    root = harness.state_root("child-app-follow")
+    log = root.write_log("demo-1.log", "first line\n")
+    running_child(root, child_log=str(log))
+    child_started(root, "demo-1", 1, "2026-01-02T03:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    page.evaluate("window.__marker = 'same document'")
+
+    page.locator('section[data-part="events"] li.event a[href="/child/demo-1"]').click()
+    page.wait_for_url(url + "/child/demo-1")
+    expect(page.locator('section[data-part="child"]')).to_be_visible()
+    # The Child log is never read as rows, so the open log is the raw `pre`.
+    shown = page.locator('section[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+    assert page.evaluate("window.__marker") == "same document", "following the Child link reloaded the page"
+
+    with log.open("a") as appended:
+        appended.write("second line\nthird line\n")
+    expect(shown).to_contain_text("third line", timeout=10_000)
+    assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
+    assert page.evaluate("window.__marker") == "same document", "the log following reloaded the page"
+
+
+def test_a_childs_readable_pass_log_in_the_app_appends_a_row_as_the_log_grows(harness):
+    root = harness.state_root("child-app-readable")
+    def speech(text):
+        return json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": text}]}}) + "\n"
+    pass_log = root.write_log("demo-1-pass-1.log", speech("one"))
+    running_child(root, pass_logs=json.dumps([str(pass_log)]))
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/child/demo-1?tab=1")
+
+    rows = page.locator('section[data-part="open-child"] ol[data-readable] li[data-kind="speech"]')
+    expect(rows).to_have_count(1)
+    expect(rows).to_have_text(["one"])
+
+    with pass_log.open("a") as appended:
+        appended.write(speech("two"))
+    expect(rows).to_have_count(2, timeout=10_000)
+    expect(rows).to_have_text(["one", "two"])
+
+
+def test_a_childs_page_has_one_top_level_heading_and_named_sections_at_320_pixels(harness):
+    root = harness.state_root("child-outline")
+    log = root.write_log("demo-1.log", "a line\n")
+    running_child(root, child_log=str(log))
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/child/demo-1")
+    expect(page.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("a line")
+
+    snapshot = page.locator("body").aria_snapshot()
+    lines = [line.strip() for line in snapshot.splitlines()]
+    top_level = [line for line in lines if re.search(r"\bheading\b.*\[level=1\]", line)]
+    assert len(top_level) == 1 and "Child 1 of demo" in top_level[0], f"{top_level}\n{snapshot}"
+    for landmark in ('region "Child"', 'region "Open Child"', "banner", "main"):
+        assert any(line.startswith(f"- {landmark}") for line in lines), f"no {landmark}\n{snapshot}"
+
+    expect(page.get_by_role("heading", level=1)).to_have_count(1)
+    expect(page.get_by_role("region", name="Child", exact=True)).to_be_visible()
+    expect(page.get_by_role("region", name="Open Child", exact=True)).to_be_visible()
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
+    assert not refused, refused
+
+
+def test_a_child_the_dashboard_has_no_record_of_says_no_such_page_in_the_app(harness):
+    root = harness.state_root("child-no-such")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    response = page.goto(url + "/child/nobody-9")
+    assert response.status == 404, response.status
+    expect(page.locator("#app header")).to_be_visible()
+    expect(page.locator("#app main h1")).to_have_text("Not found")
+    expect(page.locator("#app main")).to_contain_text("No such page: /child/nobody-9")
+    expect(page.locator('#app section[data-part="child"]')).to_have_count(0)
+    expect(page.locator('#app section[data-part="open-child"]')).to_have_count(0)
+
+
 def test_a_settings_blocks_copy_button_puts_its_snippet_on_the_clipboard_and_says_so_for_a_moment(harness):
     root = harness.state_root("projects-copy")
     root.write_status(size=3, projects=[{"name": "demo", "enabled": True, "cap": 2}])
@@ -4633,6 +4736,10 @@ TESTS = [
     test_moving_between_events_and_projects_is_in_place_and_back_and_forward_follow,
     test_a_pause_written_to_a_project_shows_on_the_open_projects_page_without_a_reload,
     test_the_projects_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_following_a_child_link_from_the_events_page_is_in_place_and_its_open_log_follows_appended_lines,
+    test_a_childs_readable_pass_log_in_the_app_appends_a_row_as_the_log_grows,
+    test_a_childs_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_a_child_the_dashboard_has_no_record_of_says_no_such_page_in_the_app,
     test_a_settings_blocks_copy_button_puts_its_snippet_on_the_clipboard_and_says_so_for_a_moment,
     test_a_remembered_look_and_theme_are_on_the_root_element_at_the_first_frame,
     test_with_nothing_remembered_the_configured_look_applies_and_a_remembered_ledger_beats_it,
