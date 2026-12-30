@@ -840,6 +840,28 @@ pub(crate) fn projects_with_etag(state_root: &Path) -> (String, Vec<u8>) {
     (etag, projects(state_root).body)
 }
 
+/// What a Child's page carries of its resource.
+pub(crate) enum InlineChild {
+    /// No started Child has the id: the address has no page.
+    Unknown,
+    /// The Child could not be read: the page is the app's, which asks and says so.
+    Unread,
+    /// The resource as `route` answers it, and the `ETag` it gives.
+    Found(String, Vec<u8>),
+}
+
+/// The Child `id` as `route` answers it, for a page that carries it.
+pub(crate) fn child_with_etag(state_root: &Path, id: &str, now: SystemTime) -> InlineChild {
+    // The version first, for the reason `events_with_etag` gives.
+    let etag = version::child(state_root, id, now).tag();
+    let answer = child_facts(state_root, id, now);
+    match answer.status {
+        200 => InlineChild::Found(etag, answer.body),
+        404 => InlineChild::Unknown,
+        _ => InlineChild::Unread,
+    }
+}
+
 /// The Events list as `route` answers it and the `ETag` it gives, for a page that carries the
 /// list it asks for; `None` unless the answer is a 200, which is the only one that has an `ETag`.
 pub(crate) fn events_with_etag(state_root: &Path, query: &Query) -> Option<(String, Vec<u8>)> {

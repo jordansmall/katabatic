@@ -44,6 +44,13 @@ mod list {
         LAST_24_HOURS = "last-24-hours", refreshed: true;
         RUNNING = "running", refreshed: true;
         HISTORY = "history", refreshed: true;
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "no served page carries this part now the app draws the Child page; only the Ledger script's refresh list still names it"
+            )
+        )]
         CHILD = "child", refreshed: true;
         #[cfg_attr(
             not(test),
