@@ -7,7 +7,9 @@ use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, HeldCause, HoldEndedCause, Open, kinds};
+use katabatic::pauses;
 use katabatic::read_model::{Child, SlotChildren};
+use katabatic::requests;
 use katabatic::status_reader::{self, HoldCause, Status, Unread};
 use serde::Serialize;
 use serde_json::{Map, Value};
@@ -571,6 +573,45 @@ impl From<&status_reader::Pause> for LivePause {
             ends: unix_seconds(&pause.ends),
         }
     }
+}
+
+impl From<&pauses::Found> for LivePause {
+    fn from(found: &pauses::Found) -> Self {
+        let seconds = |at: SystemTime| {
+            at.duration_since(UNIX_EPOCH)
+                .ok()
+                .and_then(|since| i64::try_from(since.as_secs()).ok())
+        };
+        match found {
+            pauses::Found::Known(pause) => LivePause {
+                made: seconds(pause.made),
+                origin: Some(match &pause.origin {
+                    requests::Origin::Cli { user } => LiveOrigin {
+                        via: Via::Cli,
+                        user: Some(user.clone()),
+                    },
+                    requests::Origin::Dashboard => LiveOrigin {
+                        via: Via::Dashboard,
+                        user: None,
+                    },
+                }),
+                ends: seconds(pause.ends),
+            },
+            pauses::Found::Partial { ends } => LivePause {
+                made: None,
+                origin: None,
+                ends: seconds(*ends),
+            },
+        }
+    }
+}
+
+/// The answer to a pause or a resume: the Project and the pause it has now, if any.
+pub fn paused(project: &str, found: Option<&pauses::Found>) -> Response {
+    named_by_build(Response::json(
+        200,
+        &serde_json::json!({ "project": project, "pause": found.map(LivePause::from) }),
+    ))
 }
 
 /// A page of the feed, with the selection the Events page would have applied to the query.
