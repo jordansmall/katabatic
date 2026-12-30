@@ -2,26 +2,16 @@
 //! views. It names only the fields it shows and ignores the rest, so a writer that adds a field
 //! or an event kind does not break it.
 
-use std::collections::BTreeSet;
-#[cfg(test)]
-use std::fs;
-use std::time::SystemTime;
-
-use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open, parse_rfc3339};
-use katabatic::read_model::{ChildResult, FeedEntry, FeedFilter, FeedPage};
+use katabatic::events::{ClaimedIssue, Event, HeldCause, HoldEndedCause, Open};
+use katabatic::read_model::FeedFilter;
 use katabatic::requests::{Kind, Origin, Refusal};
 use serde_json::Value;
 
-use crate::history;
 use crate::markup::{escape, external_link, is_plain, is_web_url, palette_slot};
-use crate::parts;
-use crate::query::{Offset, Query, local};
-use crate::read_model::{Explanation, ReadModel, Reason};
-use crate::wording::{clock_time_text, date_time_text, day_number, heading};
+use crate::query::{Offset, Query};
+use crate::read_model::Reason;
+use crate::wording::{clock_time_text, date_time_text};
 pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading};
-
-/// What the query narrows the feed to. Values are compared as received.
-pub(crate) type Filter<'a> = FeedFilter<'a>;
 
 /// Reads the feed's filter from the query.
 pub(crate) trait FromQuery<'a> {
@@ -64,18 +54,6 @@ fn plain(value: &Value) -> String {
         other => other.to_string(),
     }
 }
-
-/// A line that is not interpreted, shown as written with why.
-fn raw_row(line: &str, why: &str) -> String {
-    format!(
-        "<li class=\"raw\">{why} <code>{}</code></li>\n",
-        escape(line)
-    )
-}
-
-/// The fields the row shows as they are written; the kind and the Child are read into the
-/// sentence, so the disclosure lists them.
-const COLUMNS: [&str; 3] = ["at", "project", "slot"];
 
 /// The drill-in link for the Child an event is about, from the event's own `childId`.
 /// `child-not-started` is never linked, as that Child has no drill-in. `None` when the event
@@ -686,318 +664,18 @@ pub(crate) fn child_event_row(event: &ProjectEvent, offset: Option<Offset>) -> O
     ))
 }
 
-fn event_row(reading: &Reading, fields: &Fields, offset: Option<Offset>, query: &Query) -> String {
-    let cell = |key: &str| escape(&fields.get(key).map(plain).unwrap_or_default());
-    let at = text(fields, "at").unwrap_or_default();
-    let time = clock_time_text(at, offset);
-    let (colour, project) = match fields.get("project").filter(|v| !v.is_null()).map(plain) {
-        Some(name) => {
-            let slot = palette_slot(&name);
-            (
-                format!(" data-colour=\"{slot}\""),
-                format!(
-                    "<span data-project><span data-colour=\"{slot}\"></span>{}</span>",
-                    escape(&name)
-                ),
-            )
-        }
-        None => (String::new(), "<span>host</span>".into()),
-    };
-    let slot = match fields.get("slot") {
-        Some(_) => format!("<span>Slot {}</span>", cell("slot")),
-        None => "<span></span>".into(),
-    };
-    let sentence = sentence(reading, fields, true);
-    let tone = match reading {
-        Reading::Known { event, .. } => match &**event {
-            Event::ChildEnded {
-                outcome,
-                recover,
-                reason,
-                ..
-            } => Some(history::Tone::of(ChildResult::of_words(
-                outcome.as_deref(),
-                recover.as_deref(),
-                reason.as_deref(),
-            ))),
-            _ => None,
-        },
-        _ if text(fields, "event") == Some("child-ended") => {
-            let word = |key: &str| fields.get(key).map(plain);
-            let (outcome, recover, reason) = (word("outcome"), word("recover"), word("reason"));
-            Some(history::Tone::of(ChildResult::of_words(
-                outcome.as_deref(),
-                recover.as_deref(),
-                reason.as_deref(),
-            )))
-        }
-        _ => None,
-    }
-    .map_or_else(String::new, |tone| {
-        format!(" data-tone=\"{}\"", tone.name())
-    });
-    let details: Vec<String> = fields
-        .iter()
-        .filter(|(key, _)| key.as_str() != "schema" && !COLUMNS.contains(&key.as_str()))
-        .map(|(key, value)| {
-            // The sentence took the kind's place in the row, so its filter link lives here.
-            let kind = (key == "event")
-                .then(|| value.as_str().filter(|kind| is_plain(kind)))
-                .flatten();
-            let shown = match kind {
-                Some(kind) => format!(
-                    "<a href=\"{}\">{}</a>",
-                    escape(&format!(
-                        "/events{}",
-                        query.without("before").with("kind", Some(kind))
-                    )),
-                    escape(kind)
-                ),
-                None => escape(&plain(value)),
-            };
-            format!("{}: {shown}", escape(key))
-        })
-        .collect();
-    let disclosure = if details.is_empty() {
-        String::new()
-    } else {
-        format!(
-            "<details><summary>details</summary><p>{}</p></details>",
-            details.join("<br>")
-        )
-    };
-    format!(
-        "<li class=\"event\"{colour}><div>{time} {project} <span data-sentence{tone}>{sentence}</span> {slot}</div>\
-         {disclosure}</li>\n"
-    )
-}
-
-/// The fields of a line this Dashboard shows as an event, or else its text and why it is shown raw.
-fn shown(reading: &Reading) -> Result<&Fields, (&str, &'static str)> {
-    match reading {
-        Reading::Known { fields, .. } | Reading::Unknown { fields, .. } => Ok(fields),
-        Reading::NotBuiltFor { line } => Err((
-            line,
-            "Shown raw, not interpreted: it carries a marker this Dashboard was not built for.",
-        )),
-        Reading::NotJson { line } => Err((
-            line,
-            "Shown raw, not interpreted: it is not valid JSON (a write may have been cut short).",
-        )),
-    }
-}
-
+/// The fields of a line this Dashboard shows as an event, `None` for one it does not interpret.
 pub(crate) fn shown_fields(reading: &Reading) -> Option<&Fields> {
-    shown(reading).ok()
-}
-
-/// Which heading the rows being written sit under.
-#[derive(Clone, PartialEq)]
-enum Group {
-    /// Nothing written yet.
-    Start,
-    Day(Option<u64>),
-}
-
-/// The heading, and the day it stands for, of a stored row's UTC date, whatever the offset.
-fn stored_day(date: &str, today: u64) -> (Option<u64>, String) {
-    let day = parse_rfc3339(&format!("{date}T00:00:00Z")).map(|time| day_number(time, None));
-    (day, heading(day, today, Some(date)))
-}
-
-/// One Events line as a row, and for an event the day it falls on at the offset.
-enum Row {
-    Event {
-        html: String,
-        day: Option<u64>,
-        heading: String,
-    },
-    Raw(String),
-}
-
-fn line_html(reading: &Reading, offset: Option<Offset>, query: &Query, today: u64) -> Row {
-    match shown(reading) {
-        Ok(fields) => {
-            let at = text(fields, "at");
-            let day = at
-                .and_then(parse_rfc3339)
-                .map(|time| day_number(time, offset));
-            Row::Event {
-                html: event_row(reading, fields, offset, query),
-                day,
-                heading: heading(day, today, at.map(|at| local(at, offset)).as_deref()),
-            }
-        }
-        Err((line, why)) => Row::Raw(raw_row(line, why)),
+    match reading {
+        Reading::Known { fields, .. } | Reading::Unknown { fields, .. } => Some(fields),
+        Reading::NotBuiltFor { .. } | Reading::NotJson { .. } => None,
     }
-}
-
-/// The filter links of the feed: All, a link per Project, the current kind with a link that
-/// clears it, and the routine toggle.
-fn filters(filter: &Filter<'_>, query: &Query, projects: &BTreeSet<String>) -> String {
-    let link = |label: &str, name: &str, value: Option<&str>, active: bool| {
-        // A changed filter starts the feed over from its newest row.
-        let href = format!("/events{}", query.without("before").with(name, value));
-        let current = if active { " aria-current=\"true\"" } else { "" };
-        format!(
-            "<a href=\"{}\"{current}>{}</a>",
-            escape(&href),
-            escape(label)
-        )
-    };
-    let mut links = vec![link("All", "project", None, filter.project.is_none())];
-    // A name that is not plain would have to be percent-encoded, which the query never undoes.
-    links.extend(projects.iter().filter(|name| is_plain(name)).map(|name| {
-        link(
-            name,
-            "project",
-            Some(name),
-            filter.project == Some(name.as_str()),
-        )
-    }));
-    if let Some(kind) = filter.kind {
-        links.push(format!(
-            "<span>Kind {}</span> {}",
-            escape(kind),
-            link("clear kind", "kind", None, false)
-        ));
-    }
-    links.push(if filter.routine {
-        link("hide routine", "routine", None, false)
-    } else {
-        link("show routine", "routine", Some("1"), false)
-    });
-    format!(
-        "<nav aria-label=\"Filter events\">{}</nav>\n",
-        links.join(" ")
-    )
-}
-
-/// `status_projects` are the names the status file lists; the feed adds those of its rows.
-pub fn render(
-    model: &ReadModel,
-    now: SystemTime,
-    offset: Option<Offset>,
-    query: &Query,
-    status_projects: &[String],
-) -> String {
-    let asked = Filter::from_query(query);
-    let size = query.page_size();
-    let FeedPage {
-        entries,
-        older,
-        filter,
-        before,
-        projects,
-        read_any,
-    } = match model.feed(asked, query.before(), size, status_projects) {
-        Ok(page) => page,
-        Err(unavailable) => return unavailable.explanation(),
-    };
-    // A link must not carry a value that was ignored.
-    let linked = match (filter.project != asked.project, filter.kind != asked.kind) {
-        (true, true) => Some(query.without("project").without("kind")),
-        (true, false) => Some(query.without("project")),
-        (false, true) => Some(query.without("kind")),
-        (false, false) => None,
-    };
-    let query = linked.as_ref().unwrap_or(query);
-    if entries.is_empty() {
-        if before.is_some() {
-            let newest = format!("/events{}", query.with("before", None));
-            return format!(
-                "{}<p>No older events. <a href=\"{}\">Newest</a></p>",
-                filters(&filter, query, &projects),
-                escape(&newest)
-            );
-        }
-        if !read_any && filter.project.is_none() && filter.kind.is_none() {
-            return "<p>No events yet in this State root.</p>".into();
-        }
-        let clear = format!("/events{}", query.settings());
-        return format!(
-            "{}<p>No events match. <a href=\"{}\">Clear the filters</a></p>",
-            filters(&filter, query, &projects),
-            escape(&clear)
-        );
-    }
-    let today = day_number(now, offset);
-    // A row with no day of its own (raw, or an event whose `at` does not parse) takes its
-    // neighbour's group, so placing it needs the rows after it: collect them all first.
-    let rows: Vec<(String, Row)> = entries
-        .into_iter()
-        .map(|FeedEntry { day, reading, .. }| (day, line_html(&reading, offset, query, today)))
-        .collect();
-    let mut placed: Vec<(Group, String)> = Vec::with_capacity(rows.len());
-    for (at, (stored_date, row)) in rows.iter().enumerate() {
-        if let Row::Event {
-            day: Some(day),
-            heading,
-            ..
-        } = row
-        {
-            placed.push((Group::Day(Some(*day)), heading.clone()));
-            continue;
-        }
-        // Rows are in write order, so a clock stepping back over UTC midnight can split one stored
-        // date into separate runs: only the run right after this row is searched.
-        let same_day = |(other, _): &&(String, Row)| other == stored_date;
-        let next_dated =
-            rows[at + 1..]
-                .iter()
-                .take_while(same_day)
-                .find_map(|(_, row)| match row {
-                    Row::Event {
-                        day: Some(day),
-                        heading,
-                        ..
-                    } => Some((Group::Day(Some(*day)), heading.clone())),
-                    _ => None,
-                });
-        let own = match placed.last() {
-            Some(previous) if at > 0 && rows[at - 1].0 == *stored_date => Some(previous.clone()),
-            _ => next_dated,
-        };
-        placed.push(own.unwrap_or_else(|| {
-            let (day, heading) = stored_day(stored_date, today);
-            (Group::Day(day), heading)
-        }));
-    }
-    let mut out = filters(&filter, query, &projects);
-    out.push_str(&format!(
-        "<section aria-labelledby=\"events-heading\" data-part=\"{}\"><h2 id=\"events-heading\">Events</h2>\n",
-        parts::EVENTS.name()
-    ));
-    let mut group = Group::Start;
-    for ((_, row), (wanted, heading)) in rows.into_iter().zip(placed) {
-        if group != wanted {
-            if group != Group::Start {
-                out.push_str("</ul>\n");
-            }
-            out.push_str(&format!("<h3>{heading}</h3>\n"));
-            out.push_str("<ul>\n");
-            group = wanted.clone();
-        }
-        out.push_str(match &row {
-            Row::Event { html, .. } | Row::Raw(html) => html,
-        });
-    }
-    out.push_str("</ul>\n");
-    // Inside the section the refresh script swaps, so the link follows the rows it was made for.
-    if let Some(id) = older {
-        out.push_str(&format!(
-            "<p><a href=\"/events{}\">Older</a></p>\n",
-            escape(&query.with("before", Some(&id)))
-        ));
-    }
-    out.push_str("</section>");
-    out
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+    use std::collections::BTreeSet;
 
     fn fields(json: &str) -> Fields {
         serde_json::from_str(json).unwrap()
@@ -1568,80 +1246,6 @@ mod tests {
         );
     }
 
-    /// A State root whose Events database holds `days`' lines, in day order and then line order,
-    /// through the database's own `insert`, so a later line is a newer row. There is no `events/`.
-    fn state_root_with(label: &str, days: &[(&str, &[&str])]) -> std::path::PathBuf {
-        let root = std::env::temp_dir().join(format!(
-            "katabatic-dashboard-events-{label}-{}",
-            std::process::id()
-        ));
-        let _ = fs::remove_dir_all(&root);
-        fs::create_dir_all(&root).unwrap();
-        let mut db =
-            katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
-                .unwrap();
-        let mut days: Vec<_> = days.iter().collect();
-        days.sort_by_key(|(day, _)| *day);
-        let tx = db.transaction().unwrap();
-        let mut id = 0;
-        for (_, lines) in days {
-            for line in *lines {
-                id += 1;
-                let id = format!("01945f2c-0000-7000-8000-{id:012x}");
-                katabatic::events_database::insert(&tx, &id, line).unwrap();
-            }
-        }
-        tx.commit().unwrap();
-        root
-    }
-
-    /// `render` over the database of `root`.
-    fn render_files(
-        root: &Path,
-        now: SystemTime,
-        offset: Option<Offset>,
-        query: &Query,
-        status_projects: &[String],
-    ) -> String {
-        let model = crate::read_model::open(root).unwrap_or_else(|_| panic!("no read model"));
-        render(&model, now, offset, query, status_projects)
-    }
-
-    #[test]
-    fn the_events_page_heads_its_days_relative_to_now() {
-        let root = state_root_with(
-            "events-headings",
-            &[
-                (
-                    "2026-12-22",
-                    &[r#"{"schema":1,"at":"2026-12-22T23:59:59Z","event":"a"}"#],
-                ),
-                (
-                    "2026-12-23",
-                    &[
-                        r#"{"schema":1,"at":"2026-12-23T00:00:00Z","event":"b"}"#,
-                        r#"{"schema":1,"at":"2026-12-23T00:00:20Z","event":"c"}"#,
-                    ],
-                ),
-                (
-                    "2026-12-21",
-                    &[r#"{"schema":1,"at":"2026-12-21T09:30:00Z","event":"d"}"#],
-                ),
-            ],
-        );
-        let now = parse_rfc3339("2026-12-23T00:00:30Z").unwrap();
-        let page = render_files(&root, now, None, &Query::parse(""), &[]);
-        let _ = fs::remove_dir_all(&root);
-
-        let headings: Vec<&str> = page
-            .split("<h3>")
-            .skip(1)
-            .map(|part| part.split("</h3>").next().unwrap())
-            .collect();
-        assert_eq!(headings, ["Today", "Yesterday", "Monday 21 December"]);
-        assert_eq!(page.matches("<ul>").count(), 3, "{page}");
-    }
-
     #[test]
     fn a_pull_request_is_a_link_only_for_http_and_https() {
         assert_eq!(
@@ -1656,135 +1260,25 @@ mod tests {
     }
 
     #[test]
-    fn a_project_that_is_not_a_string_shows_as_written_not_as_host() {
-        let root = state_root_with(
-            "numeric-project",
-            &[(
-                "2026-01-02",
-                &[r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":5}"#],
-            )],
-        );
-        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render_files(&root, now, None, &Query::parse(""), &[]);
-        let _ = fs::remove_dir_all(&root);
-
-        assert!(page.contains("</span>5</span>"), "{page}");
-        assert!(!page.contains("host"), "{page}");
-    }
-
-    #[test]
-    fn a_null_project_shows_as_host_like_an_absent_one() {
-        let root = state_root_with(
-            "null-project",
-            &[(
-                "2026-01-02",
-                &[r#"{"schema":1,"at":"2026-01-02T10:00:00Z","event":"a","project":null}"#],
-            )],
-        );
-        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let page = render_files(&root, now, None, &Query::parse(""), &[]);
-        let _ = fs::remove_dir_all(&root);
-
-        assert!(page.contains("host"), "{page}");
-        assert!(!page.contains("data-colour"), "{page}");
-    }
-
-    fn feed_of(label: &str, lines: &[&str], query: &str) -> String {
-        let root = state_root_with(label, &[("2026-01-02", lines)]);
-        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let query = Query::parse(query);
-        let page = render_files(&root, now, None, &query, &[]);
-        let _ = fs::remove_dir_all(&root);
-        page
-    }
-
-    fn event_line(event: &str, extra: &str) -> String {
-        format!(r#"{{"schema":1,"at":"2026-01-02T10:00:00Z","event":"{event}"{extra}}}"#)
-    }
-
-    #[test]
-    fn an_all_routine_root_says_no_events_match_not_none_yet() {
-        let lines = [
-            event_line("box-started", ""),
-            event_line("demand-changed", ""),
-        ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-
-        let page = feed_of("all-routine", &refs, "");
-
-        assert!(page.contains("No events match."), "{page}");
-        assert!(page.contains("show routine"), "{page}");
-        assert!(!page.contains("No events yet"), "{page}");
-    }
-
-    fn shown_events(page: &str) -> Vec<String> {
-        page.split("<li class=\"event\"")
-            .skip(1)
-            .map(|row| {
-                let link = row.split("event: <a href=\"/events").nth(1).unwrap();
-                let text = link.split_once("\">").unwrap().1;
-                text.split("</a>").next().unwrap().to_string()
-            })
-            .collect()
-    }
-
-    #[test]
-    fn an_ignored_value_is_dropped_from_every_link() {
-        let lines = [event_line("child-started", r#","project":"a""#)];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
-        for ignored in [
-            "project=nosuch",
-            "kind=nosuch",
-            "project=nosuch&kind=nosuch",
-        ] {
-            let page = feed_of("ignored-links", &refs, &format!("{ignored}&look=nord"));
-            assert!(!page.contains("nosuch"), "{ignored}: {page}");
-            assert!(
-                page.contains("href=\"/events?look=nord&amp;kind=child-started\""),
-                "{ignored}: {page}"
-            );
-        }
-    }
-
-    #[test]
     fn a_value_that_is_not_understood_is_ignored() {
-        let lines = [
-            event_line("box-started", r#","project":"a""#),
-            event_line("child-started", r#","project":"a""#),
-        ];
-        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
         for query in [
             "routine=yes",
             "routine=",
             "project=",
             "kind=",
             "routine=0&project=&kind=",
-            "project=nosuch",
-            "kind=nosuch",
-            "project=nosuch&kind=nosuch",
+            "project=&kind=&routine=yes",
         ] {
-            let shown = shown_events(&feed_of("ignored", &refs, query));
-            assert_eq!(shown, ["child-started"], "{query}");
+            assert_eq!(
+                FeedFilter::from_query(&Query::parse(query)),
+                FeedFilter::default(),
+                "{query}"
+            );
         }
+        let asked = FeedFilter::from_query(&Query::parse("project=a&kind=k&routine=1"));
         assert_eq!(
-            Filter::from_query(&Query::parse("project=&kind=&routine=yes")),
-            Filter::default()
+            (asked.project, asked.kind, asked.routine),
+            (Some("a"), Some("k"), true)
         );
-    }
-
-    #[test]
-    fn a_project_only_the_status_file_names_is_known() {
-        let lines = [event_line("child-started", r#","project":"busy""#)];
-        let root = state_root_with(
-            "status-only-project",
-            &[("2026-01-02", &[lines[0].as_str()])],
-        );
-        let now = parse_rfc3339("2026-01-02T12:00:00Z").unwrap();
-        let quiet = ["quiet".to_string()];
-        let page = render_files(&root, now, None, &Query::parse("project=quiet"), &quiet);
-        let _ = fs::remove_dir_all(&root);
-
-        assert!(page.contains("No events match."), "{page}");
-        assert!(shown_events(&page).is_empty(), "{page}");
     }
 }

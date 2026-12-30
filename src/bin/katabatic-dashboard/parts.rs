@@ -21,8 +21,9 @@ mod list {
     }
 
     macro_rules! parts {
-        ($($id:ident = $name:literal, refreshed: $refreshed:literal;)*) => {
+        ($($(#[$meta:meta])* $id:ident = $name:literal, refreshed: $refreshed:literal;)*) => {
             $(
+                $(#[$meta])*
                 pub(crate) const $id: Part = Part {
                     name: $name,
                     #[cfg(test)]
@@ -45,6 +46,13 @@ mod list {
         RUNNING = "running", refreshed: true;
         HISTORY = "history", refreshed: true;
         CHILD = "child", refreshed: true;
+        #[cfg_attr(
+            not(test),
+            expect(
+                dead_code,
+                reason = "the app draws this part; the stylesheet keys on it"
+            )
+        )]
         EVENTS = "events", refreshed: true;
         OPEN_CHILD = "open-child", refreshed: false;
         LOOK = "look", refreshed: false;

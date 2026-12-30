@@ -4,8 +4,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use katabatic::events::parse_rfc3339;
 
 use crate::api;
+use crate::assets;
 use crate::child;
-use crate::events;
 use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
@@ -75,28 +75,7 @@ pub fn route(
                 ),
             )
         }
-        "/events" => {
-            let projects = status_projects(state_root);
-            let body = match read_model::open(state_root) {
-                Ok(model) => {
-                    events::render(&model, now, Offset::from_query(&query), &query, &projects)
-                }
-                Err(unavailable) => unavailable.explanation(),
-            };
-            Response::html(
-                200,
-                page(
-                    state_root,
-                    path,
-                    &query,
-                    "Events",
-                    Some(NavEntry::Events),
-                    LEDGER_SCRIPT,
-                    &body,
-                    now,
-                ),
-            )
-        }
+        "/events" => app_page(state_root, &query, actions, now),
         _ => child_page(state_root, &query, path, now)
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
@@ -563,6 +542,66 @@ fn theme_icon(theme: Theme) -> &'static str {
     }
 }
 
+/// The pin the query puts on `<html>` and the `color-scheme` it declares.
+fn theme_attr(query: &Query) -> (&'static str, &'static str) {
+    // A one-sided look writes no pin: there is nothing to choose between.
+    match (Look::from_query(query).one_side(), Theme::from_query(query)) {
+        (Some(Side::Light), _) => ("", "light"),
+        (Some(Side::Dark), _) => ("", "dark"),
+        (None, Theme::Auto) => ("", "light dark"),
+        (None, Theme::Light) => (" data-theme=\"light\"", "light"),
+        (None, Theme::Dark) => (" data-theme=\"dark\"", "dark"),
+    }
+}
+
+/// The look the query names on `<html>`; none for the Ledger's own.
+fn look_attr(query: &Query) -> String {
+    Look::from_query(query)
+        .value()
+        .map_or(String::new(), |value| format!(" data-look=\"{value}\""))
+}
+
+/// What the app's page may load and do: only the Dashboard's own scripts, styles and
+/// connections. The stylesheet has no `url(`, so nothing wider is needed.
+const APP_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'; \
+    style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; \
+    frame-ancestors 'none'";
+
+/// The page the app draws: the Live view as an inert JSON block, the stylesheet and the bundle,
+/// with nothing inline that runs.
+fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
+    let live = api::live(state_root, actions, now).body;
+    let live = String::from_utf8(live).expect("JSON is UTF-8");
+    // `<` ends a script element's text if it begins `</script`; U+2028/2029 end a line in
+    // older JavaScript. All occur only inside JSON strings, where the escape reads back the same.
+    let live = live
+        .replace('<', "\\u003c")
+        .replace('\u{2028}', "\\u2028")
+        .replace('\u{2029}', "\\u2029");
+    let (html_attr, scheme) = theme_attr(query);
+    let default_look = query.default_look().query_value();
+    let mut response = Response::html(
+        200,
+        format!(
+            "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\">\
+             <head><meta charset=\"utf-8\">\n\
+             <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>Events</title>\n\
+             <link rel=\"stylesheet\" href=\"{}\">\n\
+             <script type=\"module\" src=\"{}\"></script></head>\n\
+             <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n\
+             <div id=\"app\"></div>\n</body></html>\n",
+            look_attr(query),
+            assets::STYLESHEET.path,
+            assets::APP.path,
+        ),
+    );
+    response.headers.push((
+        "Content-Security-Policy",
+        APP_CONTENT_SECURITY_POLICY.to_string(),
+    ));
+    response
+}
+
 /// `data_page` names the page on `<body>` for CSS to key on, or is empty for none.
 /// `script` is inline JavaScript for the head, or empty for a page that has none.
 /// A `body` holding its own `<h1>` is left to it; any other gets a hidden one naming the page.
@@ -575,19 +614,9 @@ fn layout(
     under_nav: &str,
     body: &str,
 ) -> String {
-    let (theme, look) = (Theme::from_query(query), Look::from_query(query));
     let nav = nav(query, current);
-    // A one-sided look writes no pin: there is nothing to choose between.
-    let (html_attr, scheme) = match (look.one_side(), theme) {
-        (Some(Side::Light), _) => ("", "light"),
-        (Some(Side::Dark), _) => ("", "dark"),
-        (None, Theme::Auto) => ("", "light dark"),
-        (None, Theme::Light) => (" data-theme=\"light\"", "light"),
-        (None, Theme::Dark) => (" data-theme=\"dark\"", "dark"),
-    };
-    let look_attr = look
-        .value()
-        .map_or(String::new(), |value| format!(" data-look=\"{value}\""));
+    let (html_attr, scheme) = theme_attr(query);
+    let look_attr = look_attr(query);
     let body_attr = if data_page.is_empty() {
         String::new()
     } else {
@@ -754,7 +783,7 @@ mod tests {
             String::from_utf8_lossy(&page.body).into_owned()
         };
         let child_path = format!("/child/{running_id}");
-        for path in ["/", "/projects", "/events", "/nowhere", child_path.as_str()] {
+        for path in ["/", "/projects", "/nowhere", child_path.as_str()] {
             let html = serve(path);
             assert!(
                 html.contains("Status written 2 minutes ago"),
@@ -771,13 +800,26 @@ mod tests {
             assert!(ledger.contains(wanted), "{wanted}: {ledger}");
         }
 
+        // The app's page inlines the Live view as of this same now, byte for byte.
+        let live = String::from_utf8(
+            api::route(
+                root,
+                "/api/v0/live",
+                &Query::parse(""),
+                &Actions::off(),
+                now,
+            )
+            .body,
+        )
+        .unwrap();
         let events = serve("/events");
-        let headings: Vec<&str> = events
-            .split("<h3>")
-            .skip(1)
-            .map(|part| part.split("</h3>").next().unwrap())
-            .collect();
-        assert_eq!(headings, ["Today", "Yesterday"], "{events}");
+        assert!(
+            events.contains(&format!(
+                "id=\"live\">{}</script>",
+                live.replace('<', "\\u003c")
+            )),
+            "{events}"
+        );
 
         // Its log is gone but only six minutes old, so a day's removal has not come for it yet.
         let child = serve(&child_path);
