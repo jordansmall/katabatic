@@ -15,7 +15,7 @@
     "child": {
       "address": "/log/l/child-11.log",
       "readable": false,
-      "state": "missing"
+      "state": "present"
     },
     "passes": []
   },

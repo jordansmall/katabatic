@@ -37,6 +37,8 @@ export type RunningCard = {
   ci: { text: string; href: string | null } | null;
   /** Waiting out a limit of the Model account. */
   waiting: string | null;
+  /** The last three lines of the Child log, as the lines they are; none when it has no log or the log is blank. */
+  peek: string | null;
   /** How long it has run, with the instant it started behind it; none when no start reads. */
   since: { text: string; moment: Moment } | null;
   /** The Child's page, when its id can be linked. */
@@ -174,6 +176,7 @@ function runningCard(live: Live, slot: LiveSlot, now: number, zone: string | und
     progress: progress(child),
     ci: child?.ciWait ? { text: WAITING_ON_CI, href: ciHref(repository, child.ciWait) } : null,
     waiting: child?.waiting ? waitingNote(child.waiting.reset, zone) : null,
+    peek: child?.peek ?? null,
     // A start in the future (a clock set back) is as recent as one can be.
     since: child?.startedAt === undefined || child.startedAt === null ? null : { text: compactDuration(Math.max(0, now - child.startedAt)), moment: clockMoment(child.startedAt, zone) },
     open: id !== null && isPlain(id) ? `/child/${id}` : null,

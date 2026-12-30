@@ -936,7 +936,7 @@
         "additionalProperties": false,
         "required": [
           "slot", "project", "child", "id", "issue", "leftover",
-          "kind", "startedAt", "phase", "building", "ciWait", "waiting"
+          "kind", "startedAt", "phase", "building", "ciWait", "waiting", "peek"
         ],
         "properties": {
           "slot": { "type": ["integer", "null"], "minimum": 0 },
@@ -965,6 +965,10 @@
           "waiting": {
             "description": "Null unless it is waiting out a limit of its Model account.",
             "oneOf": [{ "$ref": "#/components/schemas/Waiting" }, { "type": "null" }]
+          },
+          "peek": {
+            "description": "The last three lines of its Child log, from at most its last 4 KiB, as the Ledger's card peeks at them; null when it has no log that reads or the log is blank. Text an external tool wrote: show it as text, never read it as a fact.",
+            "type": ["string", "null"]
           }
         }
       },

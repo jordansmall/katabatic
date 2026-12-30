@@ -12,6 +12,7 @@ use katabatic::events_database::FILE_NAME;
 use katabatic::status_reader;
 use katabatic::{pauses, status};
 
+use crate::ledger;
 use crate::logs;
 use crate::read_model;
 use crate::usage;
@@ -147,6 +148,27 @@ fn pause_files(state_root: &Path, hasher: &mut DefaultHasher) {
     }
 }
 
+/// What each log a Live Child's peek is read from is, in the status's order of Slots. A log is
+/// appended to without the status or the events moving, so the peek would go stale without it.
+/// The cost is that every Live poll opens the read model and reads the status file a second time,
+/// and the version moves on every write to a running Child's log, so `304`s mostly stop then.
+fn peeked_logs(state_root: &Path, hasher: &mut DefaultHasher) {
+    let Ok(status) = status_reader::read_tolerant_or_why(state_root) else {
+        return;
+    };
+    let Ok(model) = read_model::open(state_root) else {
+        return;
+    };
+    let held = model.children_of_slots(&ledger::holders(&status));
+    for slot in status.pool.slots.iter().filter(|slot| slot.state == "busy") {
+        if let Some(path) =
+            ledger::matched(&held.children, slot).and_then(|child| child.child_log.as_deref())
+        {
+            stat_of(Path::new(path), hasher);
+        }
+    }
+}
+
 /// The version of the Projects resource: the build and the status file, which is all its body
 /// reads. An event or a pause file moves the Live view's version but not this one. The clock plays
 /// no part: the body holds no time.
@@ -160,7 +182,7 @@ pub fn projects(state_root: &Path) -> Version {
 
 /// The version of the Live view: the events list's inputs, whether actions are on (the body says
 /// so, and a restart can switch it on the same build), the pause file of each Project the
-/// status names, and the clock's part in the usage.
+/// status names, the log each running Child's peek is read from, and the clock's part in the usage.
 ///
 /// The usage's window moves with each half hour, and its current bucket is averaged over the
 /// part of it that has passed, so while any Child's span reaches that bucket the figures move
@@ -171,6 +193,7 @@ pub fn live(state_root: &Path, now: SystemTime, actions: bool) -> Version {
     let mut hasher = DefaultHasher::new();
     events(state_root).0.hash(&mut hasher);
     pause_files(state_root, &mut hasher);
+    peeked_logs(state_root, &mut hasher);
     actions.hash(&mut hasher);
     let now = now
         .duration_since(UNIX_EPOCH)
@@ -202,6 +225,16 @@ mod tests {
     /// A State root whose Events database holds a Child that started at `started` and, when
     /// `ended` says, ended; its `child-ended` event is `ended`.
     fn root_with(label: &str, started: &str, ended: Option<&str>) -> std::path::PathBuf {
+        root_with_log(label, started, ended, "/l/child-7.log")
+    }
+
+    /// `root_with`, the Child's log at `log`.
+    fn root_with_log(
+        label: &str,
+        started: &str,
+        ended: Option<&str>,
+        log: &str,
+    ) -> std::path::PathBuf {
         let root = std::env::temp_dir().join(format!(
             "katabatic-dashboard-version-{label}-{}",
             std::process::id()
@@ -216,7 +249,7 @@ mod tests {
             child: 7,
             child_id: id.clone(),
             kind: "work".into(),
-            child_log: "/l/child-7.log".into(),
+            child_log: log.into(),
             pin: "0123456789abcdef".into(),
             spindrift_version: "1.0.0".into(),
             configuration_revision: None,
@@ -240,7 +273,7 @@ mod tests {
                 outcome: None,
                 recover: None,
                 settle_reason: None,
-                child_log: "/l/child-7.log".into(),
+                child_log: log.into(),
                 pass_logs: Vec::new(),
                 stopped_on_request: false,
                 note: None,
@@ -273,6 +306,72 @@ mod tests {
         // The window slides by a bucket.
         assert_ne!(first, live(&root, at(HALF_HOUR + 1800), false).tag());
         fs::remove_dir_all(&root).unwrap();
+    }
+
+    /// A status naming slot 1 as held by `demo`'s running Child 7, as the writer wrote it.
+    fn write_running_status(root: &Path) {
+        use katabatic::status::{
+            Applied, ChildStatus, Katabatic, Pool, Slot, SlotState, Status, write,
+        };
+        let status = Status {
+            katabatic: Katabatic {
+                spindrift_version: "1.0.0".into(),
+                configuration_revision: None,
+                build: "/nix/store/x-katabatic".into(),
+                applied: Applied {
+                    build: "/nix/store/x-katabatic".into(),
+                    at: "2027-01-15T07:00:00Z".into(),
+                },
+                replacement: None,
+                log_removal: None,
+            },
+            pool: Pool {
+                size: 2,
+                slots: vec![Slot {
+                    slot: 1,
+                    state: SlotState::Busy,
+                    project: Some("demo".into()),
+                    child: Some(7),
+                }],
+                starting_turn: None,
+            },
+            children: vec![ChildStatus {
+                child: 7,
+                project: "demo".into(),
+                slot: 1,
+                kind: "work".into(),
+                issue: Some("10".into()),
+                started: "2027-01-15T07:00:00Z".into(),
+                claimed: None,
+                pin: "0123456789abcdef".into(),
+                spindrift_version: "1.0.0".into(),
+                configuration_revision: None,
+                waiting: None,
+            }],
+            leftovers: Vec::new(),
+            projects: Vec::new(),
+        };
+        write(root, at(HALF_HOUR), &status).unwrap();
+    }
+
+    #[test]
+    fn the_live_version_moves_when_a_running_childs_log_grows() {
+        let log =
+            std::env::temp_dir().join(format!("katabatic-version-log-{}", std::process::id()));
+        fs::write(&log, "one\n").unwrap();
+        let root = root_with_log(
+            "log-grows",
+            "2027-01-15T07:00:00Z",
+            None,
+            log.to_str().unwrap(),
+        );
+        write_running_status(&root);
+        let before = live(&root, at(HALF_HOUR + 10), false);
+        assert_eq!(before.tag(), live(&root, at(HALF_HOUR + 10), false).tag());
+        fs::write(&log, "one\ntwo\n").unwrap();
+        assert_ne!(before.tag(), live(&root, at(HALF_HOUR + 10), false).tag());
+        fs::remove_dir_all(&root).unwrap();
+        fs::remove_file(&log).unwrap();
     }
 
     #[test]

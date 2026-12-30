@@ -61,6 +61,8 @@ const child = object({
   building: boolean,
   ciWait: nullable(object({ pr: nullable(number), run: nullable(number) })),
   waiting: nullable(object({ reset: nullable(number) })),
+  /** The last three lines of its Child log, as text an external tool wrote. */
+  peek: nullable(string),
 });
 export type LiveChild = Decoded<typeof child>;
 
