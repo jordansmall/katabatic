@@ -106,6 +106,7 @@
               };
             in
             {
+              inherit preact;
               katabatic = import ./nix/configuration/package.nix { inherit pkgs crate; };
               katabatic-systemd-unit = plain.systemdUnit;
               katabatic-launchd-agent = plain.launchdAgent;

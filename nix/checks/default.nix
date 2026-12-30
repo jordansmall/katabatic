@@ -2531,6 +2531,24 @@ in
       || throw "the flake's katabatic package does not report MIT as its license";
     pkgs.runCommand "katabatic-license-is-mit" { } "touch $out";
 
+  # The preact-advisories workflow checks the flake's pinned version, so it
+  # must be the Preact the build and the dev shells actually use.
+  preact-version-is-what-builds =
+    let
+      preact = self.packages.${system}.preact;
+      pin = "${preact}";
+    in
+    assert
+      (builtins.isString preact.version && preact.version != "")
+      || throw "the flake's preact package carries no version";
+    assert
+      (
+        self.devShells.${system}.ci.KATABATIC_PREACT == pin
+        && self.packages.${system}.katabatic.KATABATIC_PREACT == pin
+      )
+      || throw "the flake's preact package is not the Preact the build uses";
+    pkgs.runCommand "preact-version-is-what-builds" { } "touch $out";
+
   ci-docs-only = pkgs.runCommand "ci-docs-only" { nativeBuildInputs = [ pkgs.git ]; } ''
     status=0
     expect() {
