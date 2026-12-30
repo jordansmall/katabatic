@@ -29,10 +29,25 @@ fn main() {
     let preact = preact_root();
 
     type_check(&out, &app, &preact);
-    let bundle = bundle(&out, &app, &preact);
+    let app_bundle = bundle(&out, &app, &preact, "main.tsx", "esm");
+    // A classic script, so the page can run it blocking in the head; nothing else is in it.
+    let first_frame = bundle(&out, &app, &preact, "first-frame.ts", "iife");
 
     let assets = [
-        ("APP", "app", "js", "text/javascript; charset=utf-8", bundle),
+        (
+            "APP",
+            "app",
+            "js",
+            "text/javascript; charset=utf-8",
+            app_bundle,
+        ),
+        (
+            "FIRST_FRAME",
+            "first-frame",
+            "js",
+            "text/javascript; charset=utf-8",
+            first_frame,
+        ),
         (
             "STYLESHEET",
             "style",
@@ -104,16 +119,16 @@ fn type_check(out: &Path, app: &Path, preact: &Path) {
     );
 }
 
-fn bundle(out: &Path, app: &Path, preact: &Path) -> Vec<u8> {
-    let metafile = out.join("bundle-inputs.json");
-    let outfile = out.join("bundle.js");
+fn bundle(out: &Path, app: &Path, preact: &Path, entry: &str, format: &str) -> Vec<u8> {
+    let metafile = out.join(format!("{entry}-inputs.json"));
+    let outfile = out.join(format!("{entry}.js"));
     run(
         "esbuild",
         Command::new("esbuild")
-            .arg(app.join("main.tsx"))
+            .arg(app.join(entry))
             .args([
                 "--bundle",
-                "--format=esm",
+                &format!("--format={format}"),
                 "--minify",
                 "--target=es2022",
                 "--legal-comments=none",
