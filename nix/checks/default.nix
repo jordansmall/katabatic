@@ -5691,6 +5691,59 @@ in
         touch $out
       '';
 
+  # The hand-written OpenAPI document of the Dashboard's private API against its golden
+  # fixtures: each tests/fixtures/dashboard-api/<name>.json must satisfy the component schema
+  # named for it (live.json: Live), and a document that falls behind fails the build.
+  dashboard-api-schema =
+    let
+      src = pkgs.lib.fileset.toSource {
+        root = ../..;
+        fileset = pkgs.lib.fileset.unions [
+          ../../src/bin/katabatic-dashboard/openapi.json
+          ../../tests/fixtures/dashboard-api
+        ];
+      };
+      # Fixtures whose schema is closed, so a field it does not list must be refused. Add each
+      # as its schema is closed; the placeholder `Events` still allows anything.
+      closed = [ "live" ];
+    in
+    pkgs.runCommand "dashboard-api-schema"
+      {
+        nativeBuildInputs = [
+          pkgs.check-jsonschema
+          pkgs.jq
+          pkgs.python3Packages.openapi-spec-validator
+        ];
+      }
+      ''
+        doc=${src}/src/bin/katabatic-dashboard/openapi.json
+        openapi-spec-validator "$doc"
+        for fixture in ${src}/tests/fixtures/dashboard-api/*.json; do
+          name=$(basename "$fixture" .json)
+          component=''${name^}
+          jq -e --arg c "$component" '.components.schemas | has($c)' "$doc" >/dev/null \
+            || { echo "$name.json has no schema $component in the document"; exit 1; }
+          # A root schema that refers into the document, so its own #/components refs resolve.
+          jq --arg c "$component" \
+            '. + {"$schema": "https://json-schema.org/draft/2020-12/schema", "$ref": "#/components/schemas/\($c)"}' \
+            "$doc" > "$name.schema.json"
+          check-jsonschema --schemafile "$name.schema.json" "$fixture"
+        done
+
+        for name in ${toString closed}; do
+          fixture=${src}/tests/fixtures/dashboard-api/$name.json
+          # Each object of the fixture, in turn, is given a field the schema does not list.
+          jq -c '[path(..|select(type == "object"))] | .[]' "$fixture" | while read -r path; do
+            jq --argjson p "$path" 'setpath($p + ["unlisted"]; true)' "$fixture" > mutant.json
+            if check-jsonschema --schemafile "$name.schema.json" mutant.json >/dev/null 2>&1; then
+              echo "$name.json is accepted with an extra field at $path"
+              exit 1
+            fi
+          done
+        done
+        touch $out
+      '';
+
   # What CI builds for a program-only change (see .github/ci/program-only).
   # A new check that runs the program or the Dashboard, or reads the crate's
   # sources, belongs in this list.
@@ -5704,6 +5757,7 @@ in
       "launcher-base-vars-in-step"
       "dashboard-in-a-browser"
       "dashboard-app-wording"
+      "dashboard-api-schema"
     ] (name: self.checks.${system}.${name})
   );
 }
