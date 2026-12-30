@@ -8,7 +8,7 @@ include!(concat!(env!("OUT_DIR"), "/assets.rs"));
 /// previous build's name is as unknown as any other. Range is not honoured: an asset is small
 /// and whole-body answers are always valid.
 pub fn serve(path: &str, accept_encoding: Option<&str>) -> Option<Response> {
-    let asset = [APP, STYLESHEET]
+    let asset = [APP, FIRST_FRAME, STYLESHEET]
         .into_iter()
         .find(|asset| asset.path == path)?;
     let gzip = accepts_gzip(accept_encoding);
@@ -92,6 +92,18 @@ mod tests {
         assert!(APP.path.starts_with("/assets/app-") && APP.path.ends_with(".js"));
         assert!(APP.raw.len() > 1000, "Preact is bundled in");
         assert_eq!(APP.gzip[..2], [0x1f, 0x8b]);
+    }
+
+    #[test]
+    fn the_first_frame_script_is_named_by_its_content_compressed_and_small() {
+        assert!(
+            FIRST_FRAME.path.starts_with("/assets/first-frame-")
+                && FIRST_FRAME.path.ends_with(".js")
+        );
+        assert!(FIRST_FRAME.raw.len() < 2000, "no Preact in it");
+        assert_eq!(FIRST_FRAME.gzip[..2], [0x1f, 0x8b]);
+        let served = serve(FIRST_FRAME.path, None).expect("the script is served");
+        assert_eq!(served.body, FIRST_FRAME.raw);
     }
 
     #[test]
