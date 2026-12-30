@@ -880,6 +880,12 @@ dev shells set. The Runtime check test likewise decodes
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
 
+Building the program, by cargo or by Nix, compiles the Dashboard's app, so it
+needs `tsc`, `esbuild` and `gzip` on `PATH` and `KATABATIC_PREACT` naming the
+unpacked Preact package. The flake's development shells and its package
+provide them; elsewhere the build fails naming the missing tool or
+`KATABATIC_PREACT`.
+
 Each Published surface has a directory of committed fixtures under
 `tests/fixtures/`; `tests/fixtures/events-database/` holds `events_v1.txt` and
 `children_v1.txt`, text dumps of what the Events database's `events_v1` and
@@ -3908,6 +3914,13 @@ instance to read what happened after a crash.
   with `Allow: GET, HEAD`; `404` is for a path that is not below. It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
+- `GET` and `HEAD` for `/assets/<name>` answer the app's bundle (JavaScript)
+  and the stylesheet the pages inline. `<name>` carries a hash of the asset's
+  bytes, so it changes with each build that changes the asset, and a name
+  from another build is answered `404`. No page links them yet. Each is sent
+  gzipped when `Accept-Encoding` accepts gzip (named, or by `*`, with a weight
+  above zero) and uncompressed otherwise, with `Vary: Accept-Encoding` and
+  `Cache-Control: public, max-age=31536000, immutable`.
 - A link that leaves the Dashboard (an event's pull request, a History row's
   `PR` and a GitHub issue) opens in a new tab and is announced to a screen
   reader as opening one; every link within the Dashboard opens in place.
@@ -5114,8 +5127,8 @@ The group, defined at the end of `nix/checks/default.nix`, holds
 `configuration-builds`,
 `result-holds-the-program`, `result-holds-the-dashboard`,
 `result-applies-and-reports-like-the-program`,
-`program-refuses-an-unreadable-description`, `launcher-base-vars-in-step` and
-`dashboard-in-a-browser`;
+`program-refuses-an-unreadable-description`, `launcher-base-vars-in-step`,
+`dashboard-in-a-browser` and `dashboard-app-wording`;
 building any of them builds the package, which catches a crate that builds
 under cargo but not under Nix. A new check that runs the build's program or
 Dashboard, or reads the crate's sources, belongs in that group.
