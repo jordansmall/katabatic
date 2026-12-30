@@ -41,6 +41,10 @@
         p.rustc
         p.clippy
         p.rustfmt
+        p.typescript
+        p.esbuild
+        p.nodejs
+        p.gzip
       ];
     in
     flake-parts.lib.mkFlake { inherit inputs; } {
@@ -75,6 +79,9 @@
           system,
           ...
         }:
+        let
+          preact = import ./nix/configuration/preact.nix { inherit pkgs; };
+        in
         {
           checks = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
             import ./nix/checks {
@@ -147,12 +154,14 @@
             ];
             # The producer-written report fixture the tests decode lives in the pinned source.
             KATABATIC_SPINDRIFT_SRC = "${spindrift}";
+            KATABATIC_PREACT = "${preact}";
           };
 
           devShells.default = pkgs.mkShell {
             inputsFrom = [ config.devShells.ci ];
             # inputsFrom does not carry plain environment attributes.
             KATABATIC_SPINDRIFT_SRC = "${spindrift}";
+            KATABATIC_PREACT = "${preact}";
             packages = [
               config.packages.spindrift
               pkgs.rust-analyzer
