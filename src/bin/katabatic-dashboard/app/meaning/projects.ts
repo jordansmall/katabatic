@@ -2,7 +2,7 @@
 // the page says of a Project, as plain values for the Presentation to draw. The fixture
 // tests/fixtures/dashboard-api/projects.json is written by the Rust tests from the same structs.
 
-import type { RequestKind } from './actions.ts';
+import type { PauseAction, RequestKind } from './actions.ts';
 import { array, decodeWith, nullable, object, record, string, type Decoded } from './decode.ts';
 import { paletteSlot } from './events-page.ts';
 import type { Hold, Live, LiveProject } from './live.ts';
@@ -245,6 +245,8 @@ export type ProjectCard = {
   colour: number;
   /** The Requests the card offers, in order. */
   requests: RequestKind[];
+  /** What pausing offers: resume while Paused, else pause; none for a disabled Project, which both refuse. */
+  pause: PauseAction | null;
   /** None for a disabled Project, which lists nothing of what else it holds. */
   facts: Fact[];
   settings: Settings | null;
@@ -293,6 +295,7 @@ export function projectsView(live: Live, more: Projects, query: PageQuery, now: 
       colour: paletteSlot(project.name),
       // Backing off is the fact, not the state word: a Held Project may be backing off too, and can be tried again.
       requests: project.backingOff === null ? ['check-now'] : ['check-now', 'try-again'],
+      pause: project.enabled === false ? null : project.pause !== null ? 'resume' : 'pause',
       facts: project.enabled === false ? [] : cardFacts(project, extra, now, zone),
       settings: projectSettings(project),
       links: plain

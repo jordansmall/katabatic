@@ -549,7 +549,9 @@ article.project .facts { display: block; margin: 0; padding: 0; list-style: none
 article.project .settings { margin: 0.75rem 0 0; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0;
   font-size: 0.8125rem; }
-.project-actions form { display: inline-flex; gap: 0.35rem; align-items: center; }
+.project-actions form { display: inline-flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; }
+.project-actions .hint { flex-basis: 100%; color: var(--muted); }
+.project-actions input { width: 5rem; font: inherit; }
 .project-actions .note { color: var(--warning); }
 /* Always in the card, empty or not, so that a screen reader hears what is put in it. */
 .request-mark { margin: 0.25rem 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
@@ -560,6 +562,8 @@ button.glyph { position: relative; display: inline-flex; align-items: center;
   color: var(--text); cursor: pointer; }
 /* Repeats the base colour so the per-Look 3:1 test also covers the disabled glyph. */
 button.glyph:disabled { color: var(--text); cursor: not-allowed; border-style: dashed; }
+/* A pending action's control stays in place for keyboard focus, so it is unavailable by name rather than disabled. */
+button.glyph[aria-disabled=\"true\"] { color: var(--text); cursor: progress; border-style: dashed; }
 /* A native title shows on hover only; this tip also shows for keyboard focus (WCAG 1.4.13). */
 button.glyph:hover::after, button.glyph:focus-visible::after { content: attr(aria-label);
   position: absolute; bottom: 100%; left: 0; z-index: 2; margin-bottom: 0.25rem;

@@ -67,10 +67,11 @@ class StateRoot:
         self.events = sqlite3.connect(self.path / "katabatic.db", isolation_level=None)
         self.events.executescript(EVENTS_SCHEMA)
 
-    def write_status(self, size, busy=(), children=(), projects=()):
-        """`busy` maps a Slot number to (project, child number); `children` are status.json
+    def write_status(self, size, busy=(), children=(), projects=(), at="2026-01-02T03:04:05Z"):
+        """`at` is when Katabatic wrote the file. `busy` maps a Slot number to (project, child number); `children` are status.json
         Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."};
-        `projects` are its Project entries, e.g. {"name": "demo", "pause": {"ends": "..."}}."""
+        `projects` are its Project entries, e.g. {"name": "demo", "pause": {"ends": "..."}}. The Live view does not read a pause
+        from here but from the pause file (`write_pause`); the Ledger still does."""
         slots = [
             {"slot": n, "state": "busy", "project": busy[n][0], "child": busy[n][1]}
             if n in busy
@@ -79,7 +80,7 @@ class StateRoot:
         ]
         document = {
             "schema": 1,
-            "at": "2026-01-02T03:04:05Z",
+            "at": at,
             "katabatic": {},
             "pool": {"size": size, "slots": slots},
             "children": list(children),
@@ -90,6 +91,30 @@ class StateRoot:
         temporary = self.path / "status.json.tmp"
         temporary.write_text(json.dumps(document))
         temporary.rename(self.path / "status.json")
+
+    def write_pause(self, name, ends):
+        """Pauses Project `name` until `ends` (a datetime) as the Dashboard and `katabatic pause` do: its pause file, which the
+        Live view reads itself, so no status write is needed."""
+
+        def stamp(time):
+            return time.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+        directory = self.path / "projects" / name
+        directory.mkdir(parents=True, exist_ok=True)
+        (directory / "pause.json").write_text(
+            json.dumps(
+                {
+                    "schema": 1,
+                    "made": stamp(datetime.now(timezone.utc)),
+                    "origin": {"via": "cli", "user": "someone"},
+                    "ends": stamp(ends),
+                }
+            )
+        )
+
+    def remove_pause(self, name):
+        """Resumes Project `name`, as `katabatic resume` does."""
+        (self.path / "projects" / name / "pause.json").unlink()
 
     def insert_child(self, **columns):
         """A row of the Events database's children table; `id` and `state` are required."""
@@ -776,8 +801,8 @@ def test_check_now_turns_into_a_pending_mark_at_once_then_shows_taken_up_without
 
     with page.expect_response("**/api/v0/check-now") as sent:
         check.click()
-    # At once: the control is gone and the mark in its place, which is announced as it is put there.
-    expect(check).to_have_count(0)
+    # At once: the mark is there, which is announced as it is put there, and the control stays where it is, unavailable.
+    expect(check).to_have_attribute("aria-disabled", "true")
     expect(mark).not_to_have_text("")
     expect(mark).to_have_text(re.compile(r"Waiting for Katabatic to take it up"))
     expect(state).to_have_text("idle")
@@ -785,8 +810,8 @@ def test_check_now_turns_into_a_pending_mark_at_once_then_shows_taken_up_without
     answer_request(root, sent.value.json()["id"], "request-accepted")
     expect(mark).to_have_text("Katabatic took up the request to check demo for work now.", timeout=5_000)
     expect(state).to_have_text("idle")
-    # Settled: the control returns beside the mark.
-    expect(check).to_have_count(1)
+    # Settled: the control is available again beside the mark.
+    expect(check).not_to_have_attribute("aria-disabled", "true")
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
     lock.close()
 
@@ -826,6 +851,235 @@ def test_a_refused_request_shows_its_reason_in_place_and_a_silent_one_goes_stale
     )
     expect(check).to_have_count(1)
     lock.close()
+
+
+def pause_card(harness, name, projects=None):
+    """The Projects page with actions on, no Katabatic running (pausing needs none); returns (root, url, page, card)."""
+    root = harness.state_root(name)
+    root.write_status(size=1, projects=projects or [{"name": "demo"}])
+    url = harness.serve(root, harness.applied_build(root))
+    page = harness.page(width=800)
+    page.goto(url + "/projects")
+    return root, url, page, page.locator("article#demo")
+
+
+def paused_until(card):
+    """Seconds from now to the time the card's "Paused until" fact names."""
+    stamp = card.locator("ul.facts li", has_text="Paused until").locator("time").get_attribute("datetime")
+    return datetime.fromisoformat(stamp.replace("Z", "+00:00")).timestamp() - time.time()
+
+
+def test_pause_with_a_typed_length_shows_paused_as_the_answer_arrives_and_resume_shows_not_paused(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-resume")
+    page.evaluate("window.__marker = 'same document'")
+    length = card.get_by_label("Pause for", exact=True)
+    pause = card.get_by_role("button", name="Pause", exact=True)
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+    length.fill("2h")
+    with page.expect_response("**/api/v0/pause"):
+        pause.click()
+    # As soon as the answer is in, not at the next poll: well under the poll's second.
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused", timeout=700)
+    assert 7000 < paused_until(card) <= 7200, paused_until(card)
+    resume = card.get_by_role("button", name="Resume", exact=True)
+    expect(resume).to_have_count(1)
+    expect(card.get_by_label("Pause for", exact=True)).to_have_count(0)
+    expect(card.get_by_role("status")).to_have_text("")
+
+    # The polls that follow read the pause file, so they agree with the answer.
+    page.wait_for_timeout(3_000)
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused")
+
+    with page.expect_response("**/api/v0/resume"):
+        resume.click()
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle", timeout=700)
+    expect(card.locator("ul.facts li", has_text="Paused until")).to_have_count(0)
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(1)
+    # The typed length went with the pause that used it.
+    expect(card.get_by_label("Pause for", exact=True)).to_have_value("")
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
+def hold_answers(page, url_pattern):
+    """Holds each POST to `url_pattern` at the browser until `release()`; returns the release."""
+    held = []
+    page.route(url_pattern, lambda route: held.append(route) if route.request.method == "POST" else route.continue_())
+
+    def release():
+        while held:
+            held.pop().continue_()
+
+    return release
+
+
+def test_a_half_typed_pause_length_and_its_focus_survive_several_updates(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-typing", [{"name": "demo"}, {"name": "other"}])
+    length = card.get_by_label("Pause for", exact=True)
+    length.click()
+    length.press_sequentially("9")
+    page.evaluate("window.__marker = 'same document'")
+    # Each write changes the Live view, and the card itself changes with the second: more than three polls in all.
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "other", "backingOff": {"failures": 1, "nextTrial": None}}])
+    page.wait_for_timeout(1_300)
+    root.write_status(size=1, projects=[{"name": "demo", "backingOff": {"failures": 2, "nextTrial": None}}, {"name": "other"}])
+    expect(card.get_by_role("button", name="Try again now", exact=True)).to_have_count(1, timeout=2_500)
+    page.wait_for_timeout(1_500)
+    length.press_sequentially("0m")
+    expect(length).to_have_value("90m")
+    assert page.evaluate("document.activeElement.closest('article')?.id + document.activeElement.tagName") == "demoINPUT"
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
+def test_a_bad_pause_length_shows_its_reason_in_place_and_keeps_what_was_typed(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-bad-length")
+    length = card.get_by_label("Pause for", exact=True)
+    length.fill("soon")
+    card.get_by_role("button", name="Pause", exact=True).click()
+    mark = card.get_by_role("status")
+    expect(mark).to_have_text("Could not pause demo. That is not a length: give a whole number of s, m, h or d, like 90m.")
+    expect(mark).to_have_attribute("data-tone", "failure")
+    expect(length).to_have_value("soon")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+    assert not (root.path / "projects" / "demo" / "pause.json").exists()
+
+
+def test_a_pause_from_a_stale_page_shows_its_reason_in_place(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-stale")
+    page.route(
+        "**/api/v0/pause",
+        lambda route: route.continue_(headers={**route.request.headers, "x-katabatic-token": "not-this-pages"}),
+    )
+    card.get_by_role("button", name="Pause", exact=True).click()
+    expect(card.get_by_role("status")).to_have_text("Could not pause demo. This page is out of date. Reload it and try again.")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+
+
+def test_a_pause_the_dashboard_does_not_answer_says_so_in_place(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-no-answer")
+    page.route("**/api/v0/pause", lambda route: route.abort())
+    card.get_by_role("button", name="Pause", exact=True).click()
+    expect(card.get_by_role("status")).to_have_text(
+        "Could not pause demo. The Dashboard did not answer. Check that it is still running, then try again."
+    )
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+
+
+def test_a_pause_the_dashboard_cannot_write_says_so_in_place(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-cannot-write")
+    # A file where the Project's state directory belongs fails the write however the check is run, root or not.
+    (root.path / "projects").mkdir()
+    (root.path / "projects" / "demo").write_text("")
+    with page.expect_response("**/api/v0/pause") as sent:
+        card.get_by_role("button", name="Pause", exact=True).click()
+    assert sent.value.status == 500, sent.value.status
+    mark = card.get_by_role("status")
+    expect(mark).to_have_text("Could not pause demo. The Dashboard could not write it under the state root.")
+    expect(mark).to_have_attribute("data-tone", "failure")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(1)
+
+
+def test_a_pause_with_no_description_to_read_its_rules_from_says_so_in_place(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-no-description")
+    (root.path / "applied").unlink()
+    with page.expect_response("**/api/v0/pause") as sent:
+        card.get_by_role("button", name="Pause", exact=True).click()
+    assert sent.value.status == 409, sent.value.status
+    mark = card.get_by_role("status")
+    expect(mark).to_have_text("Could not pause demo. The Applied build has no description to read the pause rules from.")
+    expect(mark).to_have_attribute("data-tone", "failure")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle")
+
+
+def test_pending_and_refused_pauses_are_announced_in_the_cards_status_region(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-announced")
+    release = hold_answers(page, "**/api/v0/pause")
+    card.get_by_role("button", name="Pause", exact=True).click()
+    expect(card.get_by_role("status")).to_have_text("Pausing demo.")
+    snapshot = card.aria_snapshot()
+    assert "- status: Pausing demo." in snapshot, snapshot
+    assert 'button "Pause" [disabled]' in snapshot, snapshot
+    release()
+    expect(card.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
+    card.get_by_role("button", name="Resume", exact=True).click()
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(1)
+    card.get_by_label("Pause for", exact=True).fill("soon")
+    card.get_by_role("button", name="Pause", exact=True).click()
+    release()
+    expect(card.get_by_role("status")).to_contain_text("not a length")
+    snapshot = card.aria_snapshot()
+    assert "- status: \"Could not pause demo. That is not a length" in snapshot, snapshot
+
+
+def test_keyboard_focus_stays_on_a_pending_control_and_on_the_one_that_replaces_it(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-focus")
+    lock = running_katabatic(root)
+    focused = lambda: page.evaluate("document.activeElement.getAttribute('aria-label') || document.activeElement.textContent")
+    release = hold_answers(page, "**/api/v0/*")
+
+    check = card.get_by_role("button", name="Check for work now", exact=True)
+    check.focus()
+    page.keyboard.press("Enter")
+    expect(card.get_by_role("status")).to_have_text("Asking Katabatic to check demo for work now.")
+    assert focused() == "Check for work now", focused()
+    release()
+    expect(card.get_by_role("status")).to_have_text(re.compile("Waiting for Katabatic"))
+    assert focused() == "Check for work now", focused()
+
+    # Enter in the length's input pauses; the input is gone once paused, and focus is then on the button, which is Resume.
+    length = card.get_by_label("Pause for", exact=True)
+    length.fill("2h")
+    page.keyboard.press("Enter")
+    expect(card.get_by_role("status")).to_contain_text("Pausing demo.")
+    assert focused() == "Pause", focused()
+    release()
+    expect(card.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
+    assert focused() == "Resume", focused()
+    lock.close()
+
+
+def test_a_pause_or_resume_made_elsewhere_shows_within_about_a_second_with_actions_on(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-elsewhere")
+    # Only the pause file, as the command writes it: Katabatic has not read it, and is not running.
+    root.write_pause("demo", datetime.now(timezone.utc) + timedelta(hours=2))
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused", timeout=2_000)
+    expect(card.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
+    root.remove_pause("demo")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle", timeout=2_000)
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(1)
+
+
+def test_a_status_katabatic_rewrites_in_a_later_second_without_the_pause_leaves_a_pause_from_the_page_paused(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-status-rewritten")
+    with page.expect_response("**/api/v0/pause"):
+        card.get_by_role("button", name="Pause", exact=True).click()
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused", timeout=700)
+    # The pause file holds the pause; a status that does not carry it, written for something else (here a second
+    # Project) in a later second than the answer, says nothing about it.
+    now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "other"}], at=now)
+    expect(page.locator("article#other")).to_have_count(1, timeout=2_500)
+    page.wait_for_timeout(3_500)
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused")
+    expect(card.get_by_role("button", name="Resume", exact=True)).to_have_count(1)
+
+
+def test_a_pause_undone_elsewhere_shows_within_about_a_second_without_a_status_write(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-undone-elsewhere")
+    with page.expect_response("**/api/v0/pause"):
+        card.get_by_role("button", name="Pause", exact=True).click()
+    expect(card.locator("h2 [data-tone]")).to_have_text("Paused", timeout=700)
+    # Another tab, or `katabatic resume`, removes the pause file; the status is not written again.
+    root.remove_pause("demo")
+    expect(card.locator("h2 [data-tone]")).to_have_text("idle", timeout=5_000)
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(1)
+
+
+def test_a_disabled_project_offers_neither_pause_nor_resume(harness):
+    root, url, page, card = pause_card(harness, "projects-pause-disabled", [{"name": "demo", "enabled": False}])
+    expect(card.locator("h2 [data-tone]")).to_have_text("disabled")
+    expect(card.get_by_role("button", name="Pause", exact=True)).to_have_count(0)
+    expect(card.get_by_role("button", name="Resume", exact=True)).to_have_count(0)
 
 
 def test_a_request_asked_while_katabatic_is_not_running_says_so_in_place(harness):
@@ -972,10 +1226,7 @@ def test_a_pause_written_to_a_project_shows_on_the_open_projects_page_without_a_
     other_element = other.element_handle()
     page.evaluate("window.__marker = 'same document'")
 
-    ends = (datetime.now(timezone.utc) + timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")
-    root.write_status(
-        size=1, projects=[{"name": "demo", "pause": {"ends": ends}}, {"name": "another-project"}]
-    )
+    root.write_pause("demo", datetime.now(timezone.utc) + timedelta(hours=2))
 
     # The page asks once a second, so the pause shows within about two.
     expect(card.locator("ul.facts li", has_text="Paused until")).to_have_count(1, timeout=2_500)
@@ -984,7 +1235,7 @@ def test_a_pause_written_to_a_project_shows_on_the_open_projects_page_without_a_
     assert other_element.evaluate("(e) => e.isConnected"), "the other Project's card was replaced"
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
 
-    root.write_status(size=1, projects=[{"name": "demo"}, {"name": "another-project"}])
+    root.remove_pause("demo")
     expect(card.locator("ul.facts li", has_text="Paused until")).to_have_count(0, timeout=2_500)
 
 
@@ -4397,6 +4648,19 @@ TESTS = [
     test_check_now_turns_into_a_pending_mark_at_once_then_shows_taken_up_without_changing_the_card,
     test_a_refused_request_shows_its_reason_in_place_and_a_silent_one_goes_stale,
     test_a_request_asked_while_katabatic_is_not_running_says_so_in_place,
+    test_pause_with_a_typed_length_shows_paused_as_the_answer_arrives_and_resume_shows_not_paused,
+    test_a_half_typed_pause_length_and_its_focus_survive_several_updates,
+    test_a_bad_pause_length_shows_its_reason_in_place_and_keeps_what_was_typed,
+    test_a_pause_from_a_stale_page_shows_its_reason_in_place,
+    test_a_pause_the_dashboard_does_not_answer_says_so_in_place,
+    test_a_pause_the_dashboard_cannot_write_says_so_in_place,
+    test_a_pause_with_no_description_to_read_its_rules_from_says_so_in_place,
+    test_pending_and_refused_pauses_are_announced_in_the_cards_status_region,
+    test_keyboard_focus_stays_on_a_pending_control_and_on_the_one_that_replaces_it,
+    test_a_pause_or_resume_made_elsewhere_shows_within_about_a_second_with_actions_on,
+    test_a_status_katabatic_rewrites_in_a_later_second_without_the_pause_leaves_a_pause_from_the_page_paused,
+    test_a_pause_undone_elsewhere_shows_within_about_a_second_without_a_status_write,
+    test_a_disabled_project_offers_neither_pause_nor_resume,
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,

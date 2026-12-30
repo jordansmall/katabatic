@@ -188,3 +188,13 @@ const projectState = object({ project: string, pause: nullable(livePause) });
 export type ProjectState = Decoded<typeof projectState>;
 
 export const decodeProjectState = (json: unknown): ProjectState => decodeWith(projectState, json);
+
+const SEVERITY: Tone[] = ['muted', 'warning', 'failure'];
+
+/** The marks a card has, said together in its one status region: busy if any is, and in the tone of the worst. */
+export function statusMark(marks: (Mark | null)[]): Mark | null {
+  const present = marks.filter((mark): mark is Mark => mark !== null);
+  if (present.length === 0) return null;
+  const worst = present.reduce((a, b) => (SEVERITY.indexOf(b.tone) > SEVERITY.indexOf(a.tone) ? b : a));
+  return { text: present.map((mark) => mark.text).join(' '), tone: worst.tone, busy: present.some((mark) => mark.busy) };
+}

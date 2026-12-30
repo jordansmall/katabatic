@@ -5,10 +5,11 @@ import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { loadProjects, readProjects } from './data/projects.ts';
+import { createPauses } from './data/pauses.ts';
 import { createRequests } from './data/requests.ts';
 import { readToken } from './data/token.ts';
 import { createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
-import type { RequestKind } from './meaning/actions.ts';
+import type { PauseAction, RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
@@ -70,6 +71,8 @@ const requests =
         changed: () => draw(),
       });
 const askRequest = (kind: RequestKind, project: string): void => void requests?.ask(kind, project);
+const pauses = token === null ? null : createPauses({ token, now: () => Date.now(), live: () => poller.snapshot().live, changed: () => draw() });
+const changePause = (action: PauseAction, project: string): void => void pauses?.change(action, project);
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
 let heard = now();
@@ -87,7 +90,9 @@ function draw(): void {
     heard = at;
   }
   // The feed's links are built from `query`, so a change to it shows at the next draw.
-  const view = pageView(snapshot, query, at, heard, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
+  // An answer to a pause or resume is shown until the Live view catches up; the poller's own snapshot is left as it is.
+  const shown = snapshot.live === null || pauses === null ? snapshot : { ...snapshot, live: pauses.apply(snapshot.live) };
+  const view = pageView(shown, query, at, heard, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
   // The same tree again: what did not change keeps its element, so focus, selection and open menus stay.
   render(
     shownPath === null ? (
@@ -109,7 +114,14 @@ function draw(): void {
           onTheme: chooseTheme,
           feed: view.feed,
           projects: view.projects,
-          requests: requests !== null && snapshot.live?.actions === true ? { stages: requests.stages(), ask: askRequest } : null,
+          requests:
+            requests !== null && pauses !== null && snapshot.live?.actions === true
+              ? {
+                  stages: requests.stages(),
+                  ask: askRequest,
+                  pauses: { stages: pauses.stages(), lengths: pauses.lengths(), type: pauses.type, change: changePause },
+                }
+              : null,
           waiting: barOn,
         }}
       />
@@ -290,7 +302,10 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
     shownKey = keyOf(history.state);
   }
   shownSearch = search;
-  if (arrival.path !== shownPath) requests?.leave();
+  if (arrival.path !== shownPath) {
+    requests?.leave();
+    pauses?.leave();
+  }
   shownPath = arrival.path;
   query = arrival.query;
   if (arrival.path === '/events') poller.navigate(arrival.query, arrival.list);
