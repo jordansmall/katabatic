@@ -43,6 +43,16 @@ pub fn route(
             api::route(state_root, path, &query, actions, if_none_match, now)
         }
         "/" => root(state_root, &query, actions, now),
+        // Today's page keeps its controls, which the app's page does not have yet.
+        "/projects" if actions.token.is_none() => app_page(
+            state_root,
+            &query,
+            actions,
+            now,
+            200,
+            "Projects",
+            Inline::Projects,
+        ),
         "/projects" => {
             let offset = Offset::from_query(&query);
             // One read, so the header's age and the cards describe the same file.
@@ -76,7 +86,15 @@ pub fn route(
                 ),
             )
         }
-        "/events" => app_page(state_root, &query, actions, now, 200, "Events"),
+        "/events" => app_page(
+            state_root,
+            &query,
+            actions,
+            now,
+            200,
+            "Events",
+            Inline::Events,
+        ),
         _ => child_page(state_root, &query, path, now)
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
@@ -96,7 +114,17 @@ pub fn route(
                 )),
             })
             // The app names the address itself, from its own path.
-            .unwrap_or_else(|| app_page(state_root, &query, actions, now, 404, "Not found")),
+            .unwrap_or_else(|| {
+                app_page(
+                    state_root,
+                    &query,
+                    actions,
+                    now,
+                    404,
+                    "Not found",
+                    Inline::Nothing,
+                )
+            }),
     }
 }
 
@@ -565,11 +593,20 @@ fn inert_json(body: Vec<u8>) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
+/// What the app's page carries besides the Live view.
+enum Inline {
+    /// The Events list its query asks for, left out when it is not a 200: the app then asks.
+    Events,
+    /// The Projects resource, which has no query.
+    Projects,
+    /// A page that has no list to draw first: one with no page at that address.
+    Nothing,
+}
+
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
 /// first-frame script and the bundle, with nothing inline that runs. It names its build on
-/// `<html>`, and carries the Events list its query asks for, with that list's `ETag`, as a second
-/// block, left out when the list is not a 200: the app then asks for it. A page that is not the
-/// Events page (any status but 200) has no list, so carries none.
+/// `<html>`, and carries the list its page draws, with that list's `ETag`, as a second block
+/// (`events` or `projects`), so the first view arrives filled in.
 fn app_page(
     state_root: &Path,
     query: &Query,
@@ -577,16 +614,17 @@ fn app_page(
     now: SystemTime,
     status: u16,
     title: &str,
+    inline: Inline,
 ) -> Response {
     let live = inert_json(api::live(state_root, actions, now).body);
-    let listed = if status == 200 {
-        api::events_with_etag(state_root, query)
-    } else {
-        None
+    let (id, listed) = match inline {
+        Inline::Events => ("events", api::events_with_etag(state_root, query)),
+        Inline::Projects => ("projects", Some(api::projects_with_etag(state_root))),
+        Inline::Nothing => ("", None),
     };
-    let events = listed.map_or(String::new(), |(etag, body)| {
+    let list = listed.map_or(String::new(), |(etag, body)| {
         format!(
-            "<script type=\"application/json\" id=\"events\" data-etag=\"{}\">{}</script>\n",
+            "<script type=\"application/json\" id=\"{id}\" data-etag=\"{}\">{}</script>\n",
             escape(&etag),
             inert_json(body)
         )
@@ -613,7 +651,7 @@ fn app_page(
              {token}<script src=\"{}\"></script>\n\
              <link rel=\"stylesheet\" href=\"{}\">\n\
              <script type=\"module\" src=\"{}\"></script></head>\n\
-             <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n{events}\
+             <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n{list}\
              <div id=\"app\"></div>\n</body></html>\n",
             look_attr(&configured),
             env!("KATABATIC_BUILD"),
@@ -796,7 +834,14 @@ mod tests {
         let running = started("alpha", 1, running_id);
         writer.write(running_at, &running).unwrap();
 
+        // Only today's Projects page, served with actions on, draws the age on the server.
+        let on = Actions::on(false).unwrap();
         let serve = |path: &str| {
+            let actions = if path == "/projects" {
+                &on
+            } else {
+                &Actions::off()
+            };
             let page = route(
                 root,
                 Look::Ledger,
@@ -805,7 +850,7 @@ mod tests {
                 None,
                 false,
                 None,
-                &Actions::off(),
+                actions,
                 now,
             );
             String::from_utf8_lossy(&page.body).into_owned()

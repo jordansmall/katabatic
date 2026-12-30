@@ -465,6 +465,77 @@ fn the_apps_page_inlines_the_events_list_its_query_asks_for_with_its_version() {
     assert_eq!(list["filter"]["project"], "demo", "{text}");
 }
 
+/// The inert Projects block of the app's page, as `events_block` finds the Events block.
+fn projects_block(page: &str) -> Option<(&str, &str)> {
+    let open = "<script type=\"application/json\" id=\"projects\"";
+    let at = page.find(open)?;
+    let tag_end = at + page[at..].find('>')? + 1;
+    let end = tag_end + page[tag_end..].find("</script>")?;
+    Some((&page[at..tag_end], &page[tag_end..end]))
+}
+
+#[test]
+fn with_actions_off_projects_answers_the_apps_page_with_the_projects_resource_inlined() {
+    let root = scratch("app-projects-page");
+    status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let api = dashboard.get("/api/v0/projects");
+    let etag = header_of(&api, "ETag").unwrap();
+    // The look and theme are the page's, not the resource's.
+    let response = dashboard.get("/projects?look=gruvbox&theme=dark");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(response.contains("Content-Security-Policy"), "{response}");
+    let page = body_of(&response);
+    assert!(page.contains("<title>Projects</title>"), "{page}");
+    assert!(page.contains("<div id=\"app\"></div>"), "{page}");
+    assert!(!page.contains("<main"), "{page}");
+    assert!(page.contains("id=\"live\""), "{page}");
+    let (tag, text) = projects_block(page).unwrap_or_else(|| panic!("no projects block: {page}"));
+    assert_eq!(
+        tag,
+        format!(
+            "<script type=\"application/json\" id=\"projects\" data-etag=\"{}\">",
+            etag.replace('"', "&quot;")
+        ),
+    );
+    assert!(!text.contains('<'), "{text}");
+    assert_eq!(text, body_of(&api));
+}
+
+#[test]
+fn with_actions_on_projects_still_answers_todays_page_with_its_forms() {
+    let root = scratch("app-projects-actions-on");
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "app-projects-actions-on",
+        project_actions_projects(),
+        true,
+    );
+    let response = dashboard.get("/projects");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains("Content-Security-Policy"), "{response}");
+    assert!(!response.contains("id=\"live\""), "{response}");
+    assert!(!response.contains("id=\"projects\""), "{response}");
+    assert!(response.contains("<form method=\"post\""), "{response}");
+}
+
+#[test]
+fn only_the_projects_page_inlines_the_projects_resource() {
+    let root = scratch("app-projects-block-elsewhere");
+    status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
+    seed_events(
+        &root,
+        &[("2026-01-02T05:00:00Z", child_started("demo", 0, 1, "build"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/events", "/nowhere"] {
+        let response = dashboard.get(path);
+        assert!(!response.contains("id=\"projects\""), "{path}: {response}");
+    }
+    let response = dashboard.get("/projects");
+    assert!(!response.contains("id=\"events\""), "{response}");
+}
+
 #[test]
 fn the_apps_page_leaves_the_events_list_out_when_the_list_is_unavailable() {
     let root = scratch("app-events-list-unavailable");
@@ -532,7 +603,7 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
 #[test]
 fn every_other_path_answers_todays_page_without_the_apps_policy() {
     let root = scratch("app-only-events");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     for path in ["/", "/projects"] {
         let response = dashboard.get(path);
         assert!(!response.contains("Content-Security-Policy"), "{response}");
@@ -544,7 +615,7 @@ fn every_other_path_answers_todays_page_without_the_apps_policy() {
 #[test]
 fn the_list_pages_carry_the_refresh_script_and_others_do_not() {
     let root = scratch("ledger-script");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     for (path, status, scripted) in [
         ("/", "HTTP/1.1 200", true),
         ("/projects", "HTTP/1.1 200", true),
@@ -2526,7 +2597,7 @@ fn a_stale_api_fixture_fails_in_both_directions() {
 fn page_for(status: &std::path::Path, path: &str) -> String {
     let root = scratch("status");
     fs::copy(status, root.join("status.json")).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&root, path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -2728,6 +2799,23 @@ fn dashboard_of_status_at(at: SystemTime, status: &Status) -> Dashboard {
     Dashboard::start(&root, &["--listen", "127.0.0.1:0"])
 }
 
+/// A Dashboard over `root` with actions on: the setting under which `/projects` is still today's
+/// page, which the app's page replaces with them off.
+fn dashboard_with_actions_at(root: &PathBuf) -> Dashboard {
+    let description = description_with_actions("actions-on", "127.0.0.1:0", true, false);
+    Dashboard::start(root, &["--description", description.to_str().unwrap()])
+}
+
+/// As `Dashboard::start` for `path`: with actions on when `path` is `/projects`, whose page they
+/// keep as it was.
+fn dashboard_serving(root: &PathBuf, path: &str) -> Dashboard {
+    if path.starts_with("/projects") {
+        dashboard_with_actions_at(root)
+    } else {
+        Dashboard::start(root, &["--listen", "127.0.0.1:0"])
+    }
+}
+
 fn page_of(dashboard: &Dashboard, path: &str) -> String {
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
@@ -2736,7 +2824,9 @@ fn page_of(dashboard: &Dashboard, path: &str) -> String {
 
 /// The page at `path` for `status` as the real writer wrote it at `at`.
 fn page_of_status_at(at: SystemTime, status: &Status, path: &str) -> String {
-    page_of(&dashboard_of_status_at(at, status), path)
+    let root = scratch("status");
+    status::write(&root, at, status).unwrap();
+    page_of(&dashboard_serving(&root, path), path)
 }
 
 fn page_of_status(status: &Status, path: &str) -> String {
@@ -2843,7 +2933,7 @@ fn the_header_says_how_long_ago_the_status_was_written() {
 
 /// The page at `path` served from a State root with no status file, and its header nav.
 fn nav_at(path: &str) -> String {
-    let dashboard = Dashboard::start(&scratch("nav"), &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(&scratch("nav"), path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let body = body_of(&response);
@@ -3226,7 +3316,7 @@ fn only_the_ledger_marks_its_body_so_only_its_links_lose_their_underline() {
         "{style}"
     );
     let root = scratch("ledger-body-marker");
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     let explanation = dashboard.get("/");
     assert!(
         body_of(&explanation).contains("<body data-page=\"ledger\">"),
@@ -3753,6 +3843,15 @@ fn facts_of(page: &str, name: &str) -> Vec<String> {
         .collect()
 }
 
+/// A Project's card without its action forms, which only an actions-on Dashboard offers, for the
+/// facts a test says are not there.
+fn without_actions(card: &str) -> String {
+    match card.split_once("<div class=\"project-actions\">") {
+        Some((before, rest)) => format!("{before}{}", rest.split_once("</div>").unwrap().1),
+        None => card.to_string(),
+    }
+}
+
 /// The `/projects` page for a Status of these Projects and one idle Slot.
 fn cards_page_of(projects: Vec<ProjectStatus>) -> String {
     page_of_status(&status_of_projects(projects), "/projects")
@@ -3973,13 +4072,13 @@ fn cap_and_weight_show_with_a_cap_without_one_and_not_when_disabled() {
     );
     assert_eq!(facts_of(&page, "unset"), ["running 2"]);
     let off = page.split(CARD).find(|card| card.contains("off ")).unwrap();
-    let off = off.split("</article>").next().unwrap();
+    let off = without_actions(off.split("</article>").next().unwrap());
     assert!(!off.contains("running") && !off.contains("Weight"), "{off}");
     assert!(!off.contains("<li>"), "{off}");
 }
 /// `/projects` says `sentence` in place of the cards.
 fn assert_projects_explained_instead_of_cards(root: &PathBuf, sentence: &str) {
-    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(root);
     let response = dashboard.get("/projects");
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let page = body_of(&response);
@@ -4056,7 +4155,9 @@ fn cards_of_every_state() -> (Vec<String>, String, String) {
         .iter()
         .map(|project| project.name.clone())
         .collect();
-    let dashboard = dashboard_of_status_at(fixed_status_time(), &status_of_projects(projects));
+    let root = scratch("status");
+    status::write(&root, fixed_status_time(), &status_of_projects(projects)).unwrap();
+    let dashboard = dashboard_with_actions_at(&root);
     (
         names,
         page_of(&dashboard, "/"),
@@ -4093,7 +4194,7 @@ fn a_card_has_the_word_tone_and_colour_of_the_ledgers_project_line() {
 fn a_disabled_projects_card_has_no_facts_but_keeps_its_links() {
     let (_, _, projects) = cards_of_every_state();
     let card = projects.split(CARD).nth(1).unwrap();
-    let card = card.split("</article>").next().unwrap();
+    let card = without_actions(card.split("</article>").next().unwrap());
     assert!(
         card.contains("<span data-tone=\"muted\">disabled</span>"),
         "{card}"
@@ -6254,7 +6355,7 @@ fn other_pages_with(query: &str) -> Vec<(String, String)> {
     let root = scratch("other-pages");
     status::write(&root, fixed_status_time(), &status_with(1, idle_slots(1))).unwrap();
     events_history::write_fixture_history(&root);
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     ["/projects", "/child/01945f2c-0000-7000-8000-000000000007"]
         .iter()
         .map(|path| {
@@ -6415,7 +6516,7 @@ fn the_method_not_allowed_page_carries_the_header_too() {
 
 #[test]
 fn other_pages_omit_the_age_when_the_status_file_cannot_be_shown() {
-    let dashboard = Dashboard::start(&scratch("no-status-header"), &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&scratch("no-status-header"));
     let path = "/projects";
     let response = dashboard.get(path);
     // The refresh script names the selector, so look only at the markup after it.
@@ -8053,7 +8154,7 @@ fn root_page_of_root(root: &PathBuf) -> String {
 
 /// The page at `path` of the Dashboard serving `root`.
 fn root_page_of_root_at(root: &PathBuf, path: &str) -> String {
-    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_serving(root, path);
     let response = dashboard.get(path);
     assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     body_of(&response).to_string()
@@ -8837,10 +8938,15 @@ fn the_projects_page_shows_the_status_files_cards_whatever_the_events_database_i
         let root = scratch(label);
         status::write(&root, fixed_status_time(), &a_status_with_a_project()).unwrap();
         prepare(&root);
-        let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+        let dashboard = dashboard_with_actions_at(&root);
         let response = dashboard.get("/projects");
         assert!(response.starts_with("HTTP/1.1 200"), "{label}: {response}");
-        body_of(&response).to_string()
+        // Each start makes its own token, and each State root its own name.
+        let (before, rest) = body_of(&response)
+            .split_once("name=\"token\" value=\"")
+            .unwrap();
+        let token = rest.split_once('"').unwrap().0;
+        (before.to_string() + &rest.replace(token, "")).replace(&root.display().to_string(), "ROOT")
     };
     let healthy = projects_page("projects-healthy-database", &|root| {
         let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
@@ -14061,7 +14167,7 @@ fn every_hours_figures_sit_inside_its_own_bar_for_screen_readers() {
 #[test]
 fn every_document_declares_its_language_and_keeps_its_content_in_one_main() {
     let (root, _, _, _) = root_with_logs();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     let child = format!("/child/{}", child_id_of(1));
     for (path, status) in [
         ("/", "HTTP/1.1 200"),
@@ -14237,7 +14343,7 @@ fn history_day_headings_sit_one_level_below_their_sections_heading() {
 #[test]
 fn each_documents_one_top_level_heading_names_it_and_hides_unless_the_page_shows_it() {
     let (root, _, _, _) = root_with_logs();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let dashboard = dashboard_with_actions_at(&root);
     let child = format!("/child/{}", child_id_of(1));
     for (path, heading) in [
         ("/", "<h1 class=\"visually-hidden\">Katabatic</h1>"),
