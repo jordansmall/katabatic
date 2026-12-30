@@ -914,6 +914,303 @@ def test_polling_the_live_view_with_nothing_changed_is_answered_as_not_modified(
     assert set(answers) == {304}, answers
 
 
+# The build a swapped answer names, in place of the one the program was built as.
+SWAPPED_BUILD = "a-build-that-took-over"
+
+
+class BuildSwap:
+    """Stands in for a newer build taking over the server: once `now()` is called, the API names
+    another build in X-Katabatic-Build, and a document load carries the same build in its
+    `data-build`, so a page that reloads agrees with the API and does not reload again. The
+    program itself is never restarted. `garble(path, body)` instead answers one API path with a
+    body the app cannot decode, under the build the answer really names."""
+
+    def __init__(self, page):
+        self.swapped = False
+        self.garbled = {}
+        self.held = []
+        self.hold_events = False
+        self.documents = []
+        page.on(
+            "request",
+            lambda request: self.documents.append(request.url)
+            if request.resource_type == "document"
+            else None,
+        )
+        page.route("**/api/v0/*", self._api)
+        page.route(lambda url: url.endswith("/events"), self._document)
+
+    def now(self):
+        self.swapped = True
+
+    def garble(self, path, body):
+        self.garbled[path] = body
+
+    def ungarble(self, path):
+        self.garbled.pop(path, None)
+
+    def _api(self, route):
+        path = route.request.url.split("?")[0]
+        if self.hold_events and path.endswith("/api/v0/events"):
+            self.held.append(route)
+            return
+        response = route.fetch()
+        headers = dict(response.headers)
+        if self.swapped:
+            headers["x-katabatic-build"] = SWAPPED_BUILD
+        for suffix, body in self.garbled.items():
+            if path.endswith(suffix):
+                headers.pop("content-length", None)
+                headers["content-type"] = "application/json"
+                headers.pop("etag", None)
+                route.fulfill(status=200, headers=headers, body=body)
+                return
+        route.fulfill(response=response, headers=headers)
+
+    def _document(self, route):
+        if route.request.resource_type != "document":
+            route.fallback()
+            return
+        response = route.fetch()
+        if not self.swapped:
+            route.fulfill(response=response)
+            return
+        text = re.sub(r'data-build="[^"]*"', f'data-build="{SWAPPED_BUILD}"', response.text())
+        headers = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+        route.fulfill(response=response, headers=headers, body=text)
+
+    def reloads(self):
+        return len(self.documents) - 1
+
+
+def updated_mark(page):
+    return page.locator('header p[role="status"] [data-part="updated"]')
+
+
+def a_page_with_a_swapped_build(harness, name, *, hidden_flag=False):
+    """An open Events page with one event, and the swap that takes the build over; returns
+    (page, swap, root, url). `hidden_flag` lets the test flip the page's visibility."""
+    root = harness.state_root(name)
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    if hidden_flag:
+        page.add_init_script(
+            """
+            window.__hidden = false;
+            Object.defineProperty(document, 'visibilityState', {
+                get: () => (window.__hidden ? 'hidden' : 'visible'),
+            });
+            """
+        )
+    swap = BuildSwap(page)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(1)
+    expect(updated_mark(page)).to_have_count(0)
+    return page, swap, root, url
+
+
+def test_a_new_build_on_the_api_shows_the_updated_mark_and_freezes_the_figures(harness):
+    page, swap, root, _ = a_page_with_a_swapped_build(harness, "build-swapped")
+    rows = page.locator('section[data-part="events"] li.event')
+    status = page.locator('header p[role="status"]')
+
+    swap.now()
+
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    expect(status.locator('[data-part="not-current"]')).to_have_count(0)
+    assert updated_mark(page).inner_text().strip() != "", "the updated mark says nothing"
+    box_built(root, "box-2", "2026-01-02T11:00:00Z")
+    page.wait_for_timeout(2_500)
+    assert rows.count() == 1, "the figures changed after the build was swapped"
+
+
+def test_an_api_answer_the_app_cannot_decode_shows_the_updated_mark_not_broken_data(harness):
+    for case, body in (("not-json", "<html>a proxy's page</html>"), ("wrong-shape", '{"nope": 1}')):
+        page, swap, _, _ = a_page_with_a_swapped_build(harness, f"undecodable-{case}")
+        rows = page.locator('section[data-part="events"] li.event')
+
+        swap.garble("/api/v0/live", body)
+
+        expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+        expect(page.locator('header p[role="status"] [data-part="not-current"]')).to_have_count(0)
+        expect(rows).to_have_count(1)
+        expect(page.locator("main")).not_to_contain_text("undefined")
+
+
+def test_the_updated_page_reloads_when_its_tab_becomes_hidden(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-hidden", hidden_flag=True)
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    assert swap.reloads() == 0
+
+    page.evaluate(
+        "window.__hidden = true; document.dispatchEvent(new Event('visibilitychange'))"
+    )
+
+    # Well inside the idle wait, so it is the hiding that reloaded the page.
+    page.wait_for_timeout(1_500)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_a_page_reloaded_once_for_an_unreadable_answer_still_reloads_for_a_new_build(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-after-garble", hidden_flag=True)
+    hide = "window.__hidden = true; document.dispatchEvent(new Event('visibilitychange'))"
+    swap.garble("/api/v0/live", "<html>a proxy's page</html>")
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    # The updated page asks no more, so the proxy can be put right before the reload.
+    swap.ungarble("/api/v0/live")
+    page.evaluate(hide)
+    page.wait_for_timeout(1_500)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+    # The reloaded page is answered by its own build, which is what clears the memory of the reload.
+    feed_has_come(page)
+    page.wait_for_timeout(2_500)
+    expect(updated_mark(page)).to_have_count(0)
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    page.evaluate(hide)
+
+    page.wait_for_timeout(1_500)
+    assert swap.reloads() == 2, f"{swap.reloads()} reloads"
+
+
+def test_a_page_still_unreadable_after_its_reload_does_not_reload_again(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "garbled-after-reload", hidden_flag=True)
+    hide = "window.__hidden = true; document.dispatchEvent(new Event('visibilitychange'))"
+    swap.garble("/api/v0/live", "<html>a proxy's page</html>")
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    page.evaluate(hide)
+    page.wait_for_timeout(1_500)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+    # The same answer again, on the build it reloaded from: neither a few idle seconds nor hiding may reload it again.
+    expect(updated_mark(page)).to_have_count(1, timeout=5_000)
+    page.wait_for_timeout(6_000)
+    page.evaluate(hide)
+    page.wait_for_timeout(1_500)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_an_updated_page_that_cannot_store_its_reload_stays_rather_than_loop(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "garbled-no-storage", hidden_flag=True)
+    page.evaluate(
+        "void (Storage.prototype.setItem = () => { throw new DOMException('full', 'QuotaExceededError') })"
+    )
+    swap.garble("/api/v0/live", "<html>a proxy's page</html>")
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+
+    page.evaluate("window.__hidden = true; document.dispatchEvent(new Event('visibilitychange'))")
+    page.wait_for_timeout(7_000)
+
+    # Without the entry the loop guard could not hold, so neither hiding nor the idle wait may reload.
+    assert swap.reloads() == 0, f"{swap.reloads()} reloads"
+    expect(updated_mark(page)).to_have_count(1)
+
+
+def test_the_updated_page_reloads_at_the_next_in_app_click(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-click")
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+
+    menu.get_by_role("link", name="Gruvbox").click()
+
+    page.wait_for_timeout(1_000)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_the_updated_page_reloads_after_a_few_idle_seconds(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-idle")
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+
+    page.wait_for_timeout(2_000)
+    assert swap.reloads() == 0, "the page reloaded before it had been idle a few seconds"
+
+    # Five idle seconds from the mark, with some slack.
+    page.wait_for_timeout(5_000)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_the_updated_page_never_reloads_while_the_look_menu_is_open(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-menu")
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    expect(menu).to_have_attribute("open", "")
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+
+    page.wait_for_timeout(7_000)
+    assert swap.reloads() == 0, "the page reloaded with the Look menu open"
+
+    # Shut without a click, so it is the idle wait that reloads.
+    menu.evaluate("(details) => { details.open = false; }")
+    page.wait_for_timeout(7_000)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_the_updated_page_never_reloads_while_text_is_being_typed(harness):
+    page, swap, _, _ = a_page_with_a_swapped_build(harness, "build-swapped-typing")
+    # The Events page has no text field of its own.
+    page.evaluate(
+        """() => {
+            const field = document.createElement("input");
+            field.type = "text";
+            document.body.append(field);
+            field.focus();
+        }"""
+    )
+    page.keyboard.type("a")
+    swap.now()
+    expect(updated_mark(page)).to_have_count(1, timeout=3_000)
+
+    page.wait_for_timeout(7_000)
+    assert swap.reloads() == 0, "the page reloaded while text was being typed"
+
+    # Left without a keystroke, so it is the idle wait that reloads.
+    page.evaluate("() => document.activeElement.blur()")
+    page.wait_for_timeout(7_000)
+    assert swap.reloads() == 1, f"{swap.reloads()} reloads"
+
+
+def test_a_reloaded_events_page_is_drawn_at_once_with_the_list_in_the_html(harness):
+    root = harness.state_root("events-at-once")
+    box_built(root, "box-1", "2026-01-02T10:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.add_init_script(
+        """
+        window.__sawLoading = false;
+        const look = () => {
+            if (document.body && document.body.innerText.includes('Loading events.')) {
+                window.__sawLoading = true;
+            }
+        };
+        new MutationObserver(look).observe(document, {
+            childList: true, subtree: true, characterData: true,
+        });
+        document.addEventListener('DOMContentLoaded', look);
+        """
+    )
+    swap = BuildSwap(page)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(1)
+
+    # Asked for the list again, the API never answers.
+    swap.hold_events = True
+    page.reload()
+
+    expect(rows).to_have_count(1, timeout=1_500)
+    assert not page.evaluate("window.__sawLoading"), "Loading events. showed after the reload"
+    assert page.get_by_text("Loading events.").count() == 0
+
+
 # WCAG 1.4.12 text spacing, the most a reader may impose without losing content.
 TEXT_SPACING = """* { line-height: 1.5 !important; letter-spacing: 0.12em !important;
   word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }"""
@@ -3206,6 +3503,17 @@ TESTS = [
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
     test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,
+    test_a_new_build_on_the_api_shows_the_updated_mark_and_freezes_the_figures,
+    test_an_api_answer_the_app_cannot_decode_shows_the_updated_mark_not_broken_data,
+    test_the_updated_page_reloads_when_its_tab_becomes_hidden,
+    test_a_page_reloaded_once_for_an_unreadable_answer_still_reloads_for_a_new_build,
+    test_a_page_still_unreadable_after_its_reload_does_not_reload_again,
+    test_an_updated_page_that_cannot_store_its_reload_stays_rather_than_loop,
+    test_the_updated_page_reloads_at_the_next_in_app_click,
+    test_the_updated_page_reloads_after_a_few_idle_seconds,
+    test_the_updated_page_never_reloads_while_the_look_menu_is_open,
+    test_the_updated_page_never_reloads_while_text_is_being_typed,
+    test_a_reloaded_events_page_is_drawn_at_once_with_the_list_in_the_html,
     test_polling_the_live_view_with_nothing_changed_is_answered_as_not_modified,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
