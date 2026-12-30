@@ -2,7 +2,7 @@
 // the page says of a Project, as plain values for the Presentation to draw. The fixture
 // tests/fixtures/dashboard-api/projects.json is written by the Rust tests from the same structs.
 
-import type { PauseAction, RequestKind } from './actions.ts';
+import type { PauseAction, ProjectRequestKind } from './actions.ts';
 import { array, decodeWith, nullable, object, record, string, type Decoded } from './decode.ts';
 import { paletteSlot } from './events-page.ts';
 import type { Hold, Live, LiveProject } from './live.ts';
@@ -244,7 +244,7 @@ export type ProjectCard = {
   /** The Project's palette slot, as the Ledger's line for it shows. */
   colour: number;
   /** The Requests the card offers, in order. */
-  requests: RequestKind[];
+  requests: ProjectRequestKind[];
   /** What pausing offers: resume while Paused, else pause; none for a disabled Project, which both refuse. */
   pause: PauseAction | null;
   /** None for a disabled Project, which lists nothing of what else it holds. */

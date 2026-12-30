@@ -187,3 +187,36 @@ test("a card's one status region says each mark it has, the busy one busy and th
   assert.deepEqual(statusMark([failed, asking])?.busy, true);
   assert.equal(statusMark([taken, asking])?.tone, 'muted');
 });
+
+test('an abort being asked or written is a busy mark that never says the Child is aborting', () => {
+  const asked = requestMark('abort', 'c1', { stage: 'asked' });
+  assert.deepEqual(asked, { text: 'Asking Katabatic to abort Child c1.', tone: 'muted', busy: true });
+  const written = requestMark('abort', 'c1', { stage: 'written' });
+  assert.deepEqual(written, {
+    text: 'Request to abort Child c1 written. Waiting for Katabatic to take it up.',
+    tone: 'muted',
+    busy: true,
+  });
+  assert.ok(!/aborting/i.test(asked.text + written.text));
+});
+
+test('only an abort Katabatic took up is aborting; a refusal or silence says why, in place', () => {
+  assert.deepEqual(requestMark('abort', 'c1', { stage: 'taken-up' }), {
+    text: 'Aborting Child c1: Katabatic took up the request to abort it.',
+    tone: 'muted',
+    busy: false,
+  });
+  assert.deepEqual(requestMark('abort', 'c1', { stage: 'refused', reason: 'no-such-child' }), {
+    text: 'Katabatic refused the request to abort Child c1. No running Child has that identity: it has ended or never ran.',
+    tone: 'warning',
+    busy: false,
+  });
+  assert.equal(
+    requestMark('abort', 'c1', { stage: 'stale' }).text,
+    'Katabatic did not answer the request to abort Child c1 in time. It may not be running; try again.',
+  );
+  assert.equal(
+    requestMark('abort', 'c1', { stage: 'failed', failure: { failed: 'error', word: 'not-running' } }).text,
+    'Could not ask Katabatic to abort Child c1. Katabatic is not running, so nothing can be asked of it.',
+  );
+});

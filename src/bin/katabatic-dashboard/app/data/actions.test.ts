@@ -261,3 +261,17 @@ test('a Request whose poll never gets an answer still goes stale, and a late ans
   await new Promise((resolve) => setTimeout(resolve, 0));
   assert.deepEqual(stages, [{ stage: 'stale' }]);
 });
+
+test('an abort is asked with a POST naming the Child, not a Project, and the 202 is written', async () => {
+  const server = answering(202, fixture('accepted.abort'));
+  const result = await askRequest('abort', 'c1', 'tok', server.get);
+  assert.deepEqual(result, { written: { id: '01945f2c-0000-7000-8000-0000000000aa', maxAge: 30 } });
+  assert.deepEqual(server.sent, [
+    {
+      url: '/api/v0/abort',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-Katabatic-Token': 'tok' },
+      body: '{"child":"c1"}',
+    },
+  ]);
+});

@@ -37,10 +37,11 @@ async function failureOf(response: Response): Promise<Failure> {
   }
 }
 
-export async function askRequest(kind: RequestKind, project: string, token: string, get: Fetch = realFetch): Promise<Asked> {
+export async function askRequest(kind: RequestKind, target: string, token: string, get: Fetch = realFetch): Promise<Asked> {
   let response;
   try {
-    response = await post(`/api/v0/${kind}`, token, { project }, get);
+    // Abort names a Child by its id; the others name a Project.
+    response = await post(`/api/v0/${kind}`, token, kind === 'abort' ? { child: target } : { project: target }, get);
   } catch {
     return { failed: { failed: 'network' } };
   }
