@@ -70,7 +70,10 @@ export type PausesView = {
 /** What the cards need to offer their actions: where each Project's Request has got to, and how to ask; and its pauses. */
 export type RequestsView = {
   stages: ReadonlyMap<string, Pending>;
-  ask: (kind: RequestKind, project: string) => void;
+  /** Where each running Child's abort has got to, by the Child's id. */
+  aborts: ReadonlyMap<string, Pending>;
+  /** Asks for a Request: `target` is a Project's name, or a Child's id for abort. */
+  ask: (kind: RequestKind, target: string) => void;
   pauses: PausesView;
 };
 

@@ -398,6 +398,251 @@ def test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries
     assert "katabatic-token" not in page.content()
 
 
+# A Child the abort request can name: the Dashboard takes only an identity of this shape.
+CHILD = "01968a3c-0000-7000-8000-000000000001"
+
+
+def abortable_running_child(harness, name):
+    """A Running card whose Abort is offered: actions on, and the State root's lock held, as Katabatic
+    holds it. Returns (root, log, url, lock); the lock lasts as long as `lock` is open."""
+    root = harness.state_root(name)
+    description = harness.applied_build(root)
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id=CHILD, number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    root.write_status(size=1, busy={0: ("demo", 1)}, children=[running])
+    return root, log, harness.serve(root, description), running_katabatic(root)
+
+
+def abort_posts(page):
+    """The POSTs to the abort endpoint the page has made so far, as a list that grows."""
+    posts = []
+    page.on("request", lambda request: posts.append(request) if request.method == "POST" and request.url.endswith("/api/v0/abort") else None)
+    return posts
+
+
+def test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-opens")
+    page = harness.page(width=800)
+    posts = abort_posts(page)
+    page.goto(url + "/")
+    page.evaluate("window.__marker = 'same document'")
+    card = page.locator('section[data-part="running"] li')
+    dialog = card.locator("dialog")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    expect(dialog).to_have_count(1)
+    assert not dialog.evaluate("(d) => d.matches(':modal')")
+    before = page.url
+    abort.click()
+    expect(dialog).to_be_visible()
+    assert dialog.evaluate("(d) => d.matches(':modal')"), "not modal"
+    expect(dialog.get_by_role("button", name="Abort this Child")).to_be_focused()
+    assert page.url == before, page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+    page.wait_for_timeout(300)
+    assert posts == [], "the first step sent a request"
+    lock.close()
+
+
+def test_escape_and_cancel_shut_the_abort_dialog_and_return_focus_to_abort(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-closes")
+    page = harness.page(width=800)
+    posts = abort_posts(page)
+    card = page.locator('section[data-part="running"] li')
+    dialog = card.locator("dialog")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    page.goto(url + "/")
+
+    for shut in (lambda: page.keyboard.press("Escape"), lambda: dialog.get_by_role("button", name="Cancel").click()):
+        abort.click()
+        expect(dialog).to_be_visible()
+        expect(dialog.get_by_role("button", name="Abort this Child")).to_be_focused()
+        shut()
+        expect(dialog).to_be_hidden()
+        assert not dialog.evaluate("(d) => d.open")
+        expect(abort).to_be_focused()
+    page.wait_for_timeout(300)
+    assert posts == [], "shutting the dialog sent a request"
+    lock.close()
+
+
+def test_a_timed_refresh_that_changes_the_card_leaves_its_abort_dialog_open_with_focus_inside(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-refresh")
+    page = harness.page(width=800)
+    page.clock.install()
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    dialog = card.locator("dialog")
+    peek = card.locator("pre.peek")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    expect(peek).to_contain_text("first line")
+    abort.click()
+    expect(dialog).to_be_visible()
+    submit = dialog.get_by_role("button", name="Abort this Child")
+    expect(submit).to_be_focused()
+    page.evaluate("document.querySelector('dialog').kept = true")
+
+    with log.open("a") as appended:
+        appended.write("second line\n")
+    page.clock.run_for(11_000)
+    expect(peek).to_contain_text("second line")
+
+    assert page.evaluate("document.querySelector('dialog').kept === true"), "the dialog was replaced"
+    assert dialog.evaluate("(d) => d.open && d.matches(':modal')"), "the dialog was shut or lost its modality"
+    expect(submit).to_be_focused()
+    page.keyboard.press("Escape")
+    expect(dialog).to_be_hidden()
+    expect(abort).to_be_focused()
+    lock.close()
+
+
+def test_a_child_finishing_while_its_abort_dialog_is_open_takes_the_dialog_with_its_card(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-finished")
+    page = harness.page(width=800)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.clock.install()
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    card.get_by_role("button", name="Abort", exact=True).click()
+    expect(card.locator("dialog")).to_be_visible()
+
+    root.end_child(CHILD, state="ended", ended_at="2026-01-02T01:30:00Z", outcome="complete")
+    root.write_status(size=1)
+    page.clock.run_for(11_000)
+    expect(card).to_have_count(0)
+    assert page.locator("dialog").count() == 0
+    assert errors == [], errors
+    lock.close()
+
+
+def test_the_abort_glyph_names_no_html_command_and_the_script_opens_the_dialog(harness):
+    # Safari before 26.2 ignores commandfor, so a button using it would do nothing there.
+    root, log, url, lock = abortable_running_child(harness, "abort-no-command")
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    expect(card.get_by_role("button", name="Abort", exact=True)).to_have_count(1)
+    assert card.locator("[commandfor], [command]").count() == 0, card.inner_html()
+    lock.close()
+
+
+def test_abort_stays_at_the_end_of_a_wrapped_run_line_clear_of_the_timer_at_320_pixels(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-narrow")
+    # A waiting note and a phase chip are the longest things a run line can carry.
+    running = {
+        "slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z",
+        "kind": "work", "issue": "201", "waiting": {"reset": "2026-01-02T05:00:00Z"},
+    }
+    root.write_status(size=1, busy={0: ("demo", 1)}, children=[running])
+    root.events.execute(
+        "INSERT INTO events (id, at, kind, project, child_id, event) VALUES (?, ?, ?, ?, ?, ?)",
+        ("box-1", "2026-01-02T01:30:00Z", "box-started", "demo", CHILD, '{"phase":"review"}'),
+    )
+    page = harness.page(width=320)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    line = card.locator(".run-line")
+    abort = line.get_by_role("button", name="Abort", exact=True)
+    expect(line.locator(".chip")).to_have_text("review")
+    expect(line.locator(".note")).to_be_visible()
+    expect(abort).to_be_visible()
+
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
+    outer, button, since = card.bounding_box(), abort.bounding_box(), line.locator(".since").bounding_box()
+    assert button["x"] >= outer["x"], (button, outer)
+    assert button["x"] + button["width"] <= outer["x"] + outer["width"], (button, outer)
+    clear_beside = button["x"] >= since["x"] + since["width"] - 0.5
+    clear_below = button["y"] >= since["y"] + since["height"] - 0.5
+    assert clear_beside or clear_below, f"Abort overlaps the timer: {button} {since}"
+    rights = line.evaluate(
+        """(line) => [...line.querySelectorAll(':scope > *')]
+          .map((item) => item.getBoundingClientRect().right)"""
+    )
+    assert rights[-1] == max(rights), f"Abort is not the line's rightmost item: {rights}"
+    lock.close()
+
+
+def test_abort_is_reached_opened_and_confirmed_by_keyboard_and_sends_one_request(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-keyboard")
+    page = harness.page(width=800)
+    posts = abort_posts(page)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    dialog = card.locator("dialog")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    submit = dialog.get_by_role("button", name="Abort this Child")
+    mark = card.get_by_role("status")
+    expect(abort).to_be_visible()
+    expect(mark).to_have_text("")
+
+    for _ in range(60):
+        page.keyboard.press("Tab")
+        if abort.evaluate("(button) => button === document.activeElement"):
+            break
+    expect(abort).to_be_focused()
+    for key in ("Space", "Enter"):
+        page.keyboard.press(key)
+        expect(dialog).to_be_visible()
+        expect(submit).to_be_focused()
+        assert posts == [], "opening the dialog sent a request"
+        page.keyboard.press("Escape")
+        expect(abort).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(submit).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(dialog).to_be_hidden()
+    expect(mark).to_have_text(re.compile(rf"Child {CHILD}"))
+    expect(abort).to_be_focused()
+    page.wait_for_timeout(300)
+    assert len(posts) == 1, posts
+    assert posts[0].post_data_json == {"child": CHILD}, posts[0].post_data
+    lock.close()
+
+
+def test_an_abort_confirmed_while_katabatic_is_not_running_says_so_in_the_cards_mark(harness):
+    # The app is not told whether Katabatic runs, so Abort stays offered, as the Projects' actions do; the answer says so.
+    root, log, url, lock = abortable_running_child(harness, "abort-not-running")
+    lock.close()
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    abort.click()
+    card.get_by_role("button", name="Abort this Child").click()
+    mark = card.get_by_role("status")
+    expect(mark).to_have_text(
+        f"Could not ask Katabatic to abort Child {CHILD}. Katabatic is not running, so nothing can be asked of it."
+    )
+    expect(mark).to_have_attribute("data-tone", "failure")
+    expect(card.locator("dialog")).to_be_hidden()
+    expect(abort).not_to_have_attribute("aria-disabled", "true")
+
+
+def test_a_pending_abort_leaves_its_glyph_in_place_but_unavailable_and_asks_once(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-pending")
+    page = harness.page(width=800)
+    posts = abort_posts(page)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    dialog = card.locator("dialog")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    mark = card.get_by_role("status")
+    abort.click()
+    card.get_by_role("button", name="Abort this Child").click()
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic to take it up"))
+    expect(abort).to_have_attribute("aria-disabled", "true")
+    abort.click(force=True)
+    assert not dialog.evaluate("(d) => d.open"), "a pending abort offered a second one"
+    page.wait_for_timeout(300)
+    assert len(posts) == 1, posts
+    lock.close()
+
+
 def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
     root = harness.state_root("ledger-moves-actions-off")
     log = root.write_log("demo-1.log", "a line\n")
@@ -2831,6 +3076,15 @@ TESTS = [
     test_the_apps_ledger_pages_older_history_in_place,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
+    test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed,
+    test_escape_and_cancel_shut_the_abort_dialog_and_return_focus_to_abort,
+    test_a_timed_refresh_that_changes_the_card_leaves_its_abort_dialog_open_with_focus_inside,
+    test_a_child_finishing_while_its_abort_dialog_is_open_takes_the_dialog_with_its_card,
+    test_the_abort_glyph_names_no_html_command_and_the_script_opens_the_dialog,
+    test_abort_stays_at_the_end_of_a_wrapped_run_line_clear_of_the_timer_at_320_pixels,
+    test_abort_is_reached_opened_and_confirmed_by_keyboard_and_sends_one_request,
+    test_an_abort_confirmed_while_katabatic_is_not_running_says_so_in_the_cards_mark,
+    test_a_pending_abort_leaves_its_glyph_in_place_but_unavailable_and_asks_once,
     test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
     test_the_open_childs_log_follows_appended_lines,

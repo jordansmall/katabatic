@@ -86,7 +86,7 @@ const requests =
         now: () => Date.now(),
         changed: () => draw(),
       });
-const askRequest = (kind: RequestKind, project: string): void => void requests?.ask(kind, project);
+const askRequest = (kind: RequestKind, target: string): void => void requests?.ask(kind, target);
 const pauses = token === null ? null : createPauses({ token, now: () => Date.now(), live: () => poller.snapshot().live, changed: () => draw() });
 const changePause = (action: PauseAction, project: string): void => void pauses?.change(action, project);
 
@@ -140,6 +140,7 @@ function draw(): void {
             requests !== null && pauses !== null && snapshot.live?.actions === true
               ? {
                   stages: requests.stages(),
+                  aborts: requests.aborts(),
                   ask: askRequest,
                   pauses: { stages: pauses.stages(), lengths: pauses.lengths(), type: pauses.type, change: changePause },
                 }
