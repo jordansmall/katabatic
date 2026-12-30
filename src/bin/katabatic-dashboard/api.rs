@@ -46,7 +46,7 @@ pub fn route(
 ) -> Response {
     let version = match path {
         "/api/v0/events" => Some(version::events(state_root)),
-        "/api/v0/live" => Some(version::live(state_root, now)),
+        "/api/v0/live" => Some(version::live(state_root, now, actions.token.is_some())),
         _ => None,
     };
     // Decided before the body is built, so a client that holds the version costs no more than
@@ -96,6 +96,15 @@ struct Live {
     events: Option<NotAvailable>,
     usage: LiveUsage,
     projects: Vec<LiveProject>,
+    versions: LiveVersions,
+}
+
+/// The current version of each list a page reads, each as the `ETag` that list's resource gives,
+/// quotes and all, so the app polls this view and asks for a list only when its version moves.
+#[derive(Serialize)]
+struct LiveVersions {
+    /// The Events page's list, which is the same whatever its query.
+    events: String,
 }
 
 /// What became of the status file.
@@ -175,6 +184,9 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
             events,
             usage: LiveUsage::of(&model, epoch(now).and_then(|now| i64::try_from(now).ok())),
             projects,
+            versions: LiveVersions {
+                events: version::events(state_root).tag(),
+            },
         },
     )
 }
