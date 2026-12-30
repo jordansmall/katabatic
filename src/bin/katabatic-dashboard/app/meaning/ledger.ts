@@ -43,6 +43,8 @@ export type RunningCard = {
   since: { text: string; moment: Moment } | null;
   /** The Child's page, when its id can be linked. */
   open: string | null;
+  /** The id to ask an abort of the Child by, only when the Dashboard has actions on: an offer, not a state of the Child. */
+  abortOffer: string | null;
 };
 
 export type Running = {
@@ -180,6 +182,7 @@ function runningCard(live: Live, slot: LiveSlot, now: number, zone: string | und
     // A start in the future (a clock set back) is as recent as one can be.
     since: child?.startedAt === undefined || child.startedAt === null ? null : { text: compactDuration(Math.max(0, now - child.startedAt)), moment: clockMoment(child.startedAt, zone) },
     open: id !== null && isPlain(id) ? `/child/${id}` : null,
+    abortOffer: live.actions ? id : null,
   };
 }
 

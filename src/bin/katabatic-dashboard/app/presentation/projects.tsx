@@ -5,7 +5,7 @@ import { useEffect, useRef, useState } from 'preact/hooks';
 import { copyText } from '../data/copy.ts';
 import type { PauseState } from '../data/pauses.ts';
 import type { Pending } from '../data/requests.ts';
-import { CONTROLS, PAUSE_LENGTH, pauseMark, requestMark, statusMark, type PauseAction, type RequestKind } from '../meaning/actions.ts';
+import { CONTROLS, PAUSE_LENGTH, pauseMark, requestMark, statusMark, type PauseAction, type ProjectRequestKind, type RequestKind } from '../meaning/actions.ts';
 import { COPY, type Fact, type Part, type ProjectCard, type Settings } from '../meaning/projects.ts';
 import type { ProjectsPage } from '../view.ts';
 
@@ -75,7 +75,7 @@ export type RequestsView = {
 };
 
 // Line drawings in the text colour; the button's name is its aria-label, so the drawing says nothing.
-const GLYPHS: Record<RequestKind, { name: string; drawing: ComponentChild }> = {
+const GLYPHS: Record<ProjectRequestKind, { name: string; drawing: ComponentChild }> = {
   'check-now': {
     name: CONTROLS.checkNow,
     drawing: (

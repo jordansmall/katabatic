@@ -21,7 +21,10 @@ export const PAUSE_LENGTH = {
   example: '2h',
 } as const;
 
-export type RequestKind = 'check-now' | 'try-again';
+/** The Requests that name a Project. */
+export type ProjectRequestKind = 'check-now' | 'try-again';
+/** Every Request the page asks: abort names a Child by its id, the others a Project by its name. */
+export type RequestKind = ProjectRequestKind | 'abort';
 
 /** How far a Request has got; `failed` is a POST that wrote nothing. `reason` is the word Katabatic refused with, any word it may use. */
 export type RequestStage =
@@ -35,10 +38,11 @@ export type RequestStage =
 /** What a mark says; `busy` while the action is still waiting on an answer, so it is not settled. */
 export type Mark = { text: string; tone: Tone; busy: boolean };
 
-/** What each kind asks Katabatic to do, as the end of "to ...". */
-const TO: Record<RequestKind, (project: string) => string> = {
+/** What each kind asks Katabatic to do, as the end of "to ..."; `target` is a Project's name, or a Child's id for abort. */
+const TO: Record<RequestKind, (target: string) => string> = {
   'check-now': (project) => `check ${project} for work now`,
   'try-again': (project) => `try ${project} again now`,
+  abort: (child) => `abort Child ${child}`,
 };
 
 // The closed list of src/requests.rs's `Refusal`, which keeps each word once it is named.
@@ -60,8 +64,8 @@ export const refusalText = (reason: string): string =>
     ? (REFUSALS[reason] as string)
     : `Katabatic refused it for a reason this Dashboard has no wording for: ${reason}.`;
 
-export function requestMark(kind: RequestKind, project: string, stage: RequestStage): Mark {
-  const to = TO[kind](project);
+export function requestMark(kind: RequestKind, target: string, stage: RequestStage): Mark {
+  const to = TO[kind](target);
   switch (stage.stage) {
     case 'asked':
       return { text: `Asking Katabatic to ${to}.`, tone: 'muted', busy: true };
@@ -70,6 +74,8 @@ export function requestMark(kind: RequestKind, project: string, stage: RequestSt
     case 'written':
       return { text: `Request to ${to} written. Waiting for Katabatic to take it up.`, tone: 'muted', busy: true };
     case 'taken-up':
+      // The only place a Child is said to be aborting: nothing before Katabatic takes the Request up says it.
+      if (kind === 'abort') return { text: `Aborting Child ${target}: Katabatic took up the request to abort it.`, tone: 'muted', busy: false };
       return { text: `Katabatic took up the request to ${to}.`, tone: 'muted', busy: false };
     case 'stale':
       return {

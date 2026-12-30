@@ -369,3 +369,12 @@ test('the Last 24 hours says when no usage is recorded yet, and why when the Eve
   const none = ledgerView(liveOf({ status: { unreadable: 'missing' }, pool: null, children: [], projects: [] }), query, NOW, 'UTC');
   assert.equal(none.usage.kind, 'usage');
 });
+
+test('a Running card offers an abort of its Child only when actions are on and it has a Child id', () => {
+  const live = (actions: boolean, slots: object[]) => withSlots(2, slots, { actions });
+  const offers = (actions: boolean, slots: object[]) => statusOf(live(actions, slots)).running.cards.map((card) => card.abortOffer);
+  const id = (slot: number) => holder(slot).id;
+  assert.deepEqual(offers(true, [busy(0), busy(1)]), [id(0), id(1)]);
+  assert.deepEqual(offers(false, [busy(0), busy(1)]), [null, null]);
+  assert.deepEqual(offers(true, [{ slot: 0, state: 'busy', holder: { ...holder(0), id: null } }]), [null]);
+});

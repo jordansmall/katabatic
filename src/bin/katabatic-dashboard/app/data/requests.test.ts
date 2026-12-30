@@ -141,3 +141,26 @@ test('leaving the page stops the following and forgets every mark, even one whos
   assert.equal(remote.calls.length, 2);
   assert.equal(changes.length, seen);
 });
+
+test("an abort of a Child follows its own Request and never meets a Project's of the same name", async () => {
+  const { asking, remote, time } = requests();
+  const check = asking.ask('check-now', 'x');
+  const abort = asking.ask('abort', 'x');
+  assert.equal(remote.calls.length, 2, 'the pending check now does not hold the abort back');
+  assert.deepEqual(asking.aborts().get('x'), { kind: 'abort', stage: { stage: 'asked' } });
+  assert.deepEqual(asking.stages().get('x'), { kind: 'check-now', stage: { stage: 'asked' } });
+  remote.calls[0]?.answer({ status: 409, body: { error: 'not-running' } });
+  await check;
+  remote.calls[1]?.answer({ status: 202, body: { id: 'a1', maxAge: 30 } });
+  await abort;
+  assert.deepEqual(asking.aborts().get('x'), { kind: 'abort', stage: { stage: 'written' } });
+  assert.equal(asking.stages().get('x')?.kind, 'check-now');
+  await time.advance(1000);
+  assert.equal(remote.calls[2]?.url, '/api/v0/requests/a1');
+  remote.calls[2]?.answer({ status: 200, body: { answer: 'accepted', at: 1, kind: 'abort', target: 'x' } });
+  await settle();
+  assert.deepEqual(asking.aborts().get('x')?.stage, { stage: 'taken-up' });
+  assert.equal(asking.stages().get('x')?.stage.stage, 'failed');
+  asking.leave();
+  assert.equal(asking.aborts().size, 0);
+});
