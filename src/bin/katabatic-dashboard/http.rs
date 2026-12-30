@@ -93,6 +93,15 @@ impl Response {
         }
     }
 
+    /// A body that is already JSON text, sent as it is.
+    pub fn json_text(status: u16, body: &'static str) -> Response {
+        Response {
+            content_type: "application/json",
+            body: body.as_bytes().to_vec(),
+            ..Response::html(status, String::new())
+        }
+    }
+
     pub fn text(status: u16, body: String) -> Response {
         Response {
             content_type: "text/plain; charset=utf-8",

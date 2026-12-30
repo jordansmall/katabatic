@@ -32,6 +32,9 @@ pub fn route(
     match path {
         "/api/v0/events" => events(state_root, query),
         "/api/v0/live" => live(state_root, actions, now),
+        // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
+        // Dashboard as a single-page app over its own private API).
+        "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
         _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
     }
 }
