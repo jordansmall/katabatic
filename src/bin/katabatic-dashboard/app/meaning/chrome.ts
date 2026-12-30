@@ -140,3 +140,11 @@ export function pageHeader(
     theme: themeControl(path, query, defaultLook),
   };
 }
+
+export const eventsLoading = 'Loading events.';
+
+/** A feed that cannot be drawn: `unreadable` is an answer of another shape, `failed` no answer. */
+export const eventsRefused = (why: 'unreadable' | 'failed'): string =>
+  `The events are not shown: the Dashboard ${
+    why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'
+  }.`;

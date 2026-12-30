@@ -1,7 +1,16 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import type { Entry, EventsPage } from './events.ts';
-import { emptyFeed, eventsView, feedDays, filterLinks, linkedQuery, olderLink, paletteSlot } from './events-page.ts';
+import {
+  emptyFeed,
+  eventsView,
+  feedDays,
+  filterLinks,
+  HOST,
+  linkedQuery,
+  olderLink,
+  paletteSlot,
+} from './events-page.ts';
 import { parseQuery } from './query.ts';
 import type { Day, EventRow, Row } from './events-page.ts';
 
@@ -340,6 +349,10 @@ test('the whole page is its filters, days and Older link, or what an empty feed 
   const refused = eventsView(feed(), parseQuery(''), NOW, 'UTC');
   assert.equal(refused.empty?.text, 'No events match.');
   assert.ok(refused.filters !== null);
+});
+
+test('an event of the host itself is shown under the name host', () => {
+  assert.equal(HOST, 'host');
 });
 
 test('a fractional time in the details is worded to the whole second', () => {

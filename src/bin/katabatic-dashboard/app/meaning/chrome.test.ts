@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { eventsUnavailable, lookMenu, navLinks, pageHeader, statusAge, themeControl } from './chrome.ts';
+import {
+  eventsLoading,
+  eventsRefused,
+  eventsUnavailable,
+  lookMenu,
+  navLinks,
+  pageHeader,
+  statusAge,
+  themeControl,
+} from './chrome.ts';
 import { parseQuery } from './query.ts';
 
 test('the nav links each page with only the settings, and marks the current one', () => {
@@ -117,4 +126,13 @@ test('the header is the nav, the age line when there is a status, the Look menu 
   // Without a readable status the header has no age.
   assert.equal(pageHeader('/events', query, { unreadable: 'missing' }, written, 'UTC', 'events').age, null);
   assert.equal(pageHeader('/events', query, null, written, 'UTC', 'events').age, null);
+});
+
+test('a feed that is loading, unreadable or not answered says so in a plain sentence', () => {
+  assert.equal(eventsLoading, 'Loading events.');
+  assert.equal(
+    eventsRefused('unreadable'),
+    'The events are not shown: the Dashboard answered in a form this page does not understand.',
+  );
+  assert.equal(eventsRefused('failed'), 'The events are not shown: the Dashboard did not answer.');
 });

@@ -90,6 +90,9 @@ export function emptyFeed(page: EventsPage, query: PageQuery): EmptyFeed | null 
   };
 }
 
+/** What an event of the host itself, which has no Project, is shown under. */
+export const HOST = 'host';
+
 export type Tone = 'success' | 'neutral' | 'failure';
 
 export type EventRow = {
