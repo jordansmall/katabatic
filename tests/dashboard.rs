@@ -11895,6 +11895,33 @@ fn a_json_request_that_cannot_be_written_answers_500_cannot_write() {
 }
 
 #[test]
+fn a_json_pause_or_resume_of_a_disabled_project_is_refused_with_the_fact_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-disabled", true);
+    let applied = root.join("applied/description.json");
+    let mut description: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&applied).unwrap()).unwrap();
+    description["projects"]["off"] = serde_json::json!({ "enabled": false });
+    fs::write(&applied, description.to_string()).unwrap();
+    let token = page_token(&dashboard);
+    for path in ["/api/v0/pause", "/api/v0/resume"] {
+        let response = post_json(
+            &dashboard,
+            path,
+            &json_headers(&dashboard, &token),
+            "{\"project\":\"off\"}",
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("400 Bad Request".into(), "refused".into()),
+            "{path}: {response}"
+        );
+        let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(answer["refused"], "disabled", "{path}: {response}");
+    }
+    assert_eq!(katabatic::pauses::read(&root, "off"), None);
+}
+
+#[test]
 fn an_abort_post_from_a_foreign_origin_is_refused_and_writes_nothing() {
     let root = scratch("abort-post-foreign");
     let _lock = katabatic::lock::acquire(&root).unwrap();
@@ -16255,4 +16282,165 @@ fn reading_a_version_writes_nothing_under_the_state_root() {
         );
     }
     assert_eq!(tree(&root), before);
+}
+
+#[test]
+fn a_json_pause_answers_200_with_the_project_and_its_pause_and_writes_the_file() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause", true);
+    let token = page_token(&dashboard);
+    let before = SystemTime::now();
+
+    let response = post_json(
+        &dashboard,
+        "/api/v0/pause",
+        &json_headers(&dashboard, &token),
+        "{\"project\":\"demo\"}",
+    );
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        header_of(&response, "X-Katabatic-Build").is_some(),
+        "{response}"
+    );
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    assert_eq!(answer["project"], "demo", "{response}");
+    let pause = &answer["pause"];
+    let epoch = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    let made = pause["made"]
+        .as_u64()
+        .unwrap_or_else(|| panic!("{response}"));
+    assert!(
+        (epoch(before)..=epoch(before) + 10).contains(&made),
+        "{response}"
+    );
+    assert_eq!(
+        pause["origin"],
+        serde_json::json!({"via": "dashboard", "user": null})
+    );
+    assert_eq!(
+        pause["ends"].as_u64().unwrap(),
+        made + LONGEST,
+        "{response}"
+    );
+    let Some(katabatic::pauses::Found::Known(file)) = katabatic::pauses::read(&root, "demo") else {
+        panic!("no pause file: {response}");
+    };
+    assert_eq!(epoch(file.ends), made + LONGEST);
+}
+
+#[test]
+fn a_json_resume_answers_200_with_no_pause_and_removes_the_file() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-resume", true);
+    let token = page_token(&dashboard);
+    let headers = json_headers(&dashboard, &token);
+    let paused = post_json(
+        &dashboard,
+        "/api/v0/pause",
+        &headers,
+        "{\"project\":\"demo\"}",
+    );
+    assert!(paused.starts_with("HTTP/1.1 200"), "{paused}");
+    assert!(katabatic::pauses::read(&root, "demo").is_some());
+
+    let response = post_json(
+        &dashboard,
+        "/api/v0/resume",
+        &headers,
+        "{\"project\":\"demo\"}",
+    );
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({"project": "demo", "pause": null})
+    );
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn a_json_pause_or_resume_of_an_undeclared_project_is_refused_with_the_fact_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-undeclared", true);
+    let token = page_token(&dashboard);
+    for path in ["/api/v0/pause", "/api/v0/resume"] {
+        let response = post_json(
+            &dashboard,
+            path,
+            &json_headers(&dashboard, &token),
+            "{\"project\":\"nobody\"}",
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("400 Bad Request".into(), "refused".into()),
+            "{path}: {response}"
+        );
+        let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(answer["refused"], "undeclared", "{path}: {response}");
+        assert_eq!(katabatic::pauses::read(&root, "nobody"), None);
+    }
+}
+
+#[test]
+fn a_json_pause_or_resume_with_nothing_applied_is_refused_and_writes_nothing() {
+    let root = scratch("api-pause-unapplied");
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "api-pause-unapplied",
+        project_actions_projects(),
+        true,
+    );
+    let token = page_token(&dashboard);
+    for path in ["/api/v0/pause", "/api/v0/resume"] {
+        let response = post_json(
+            &dashboard,
+            path,
+            &json_headers(&dashboard, &token),
+            "{\"project\":\"demo\"}",
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("409 Conflict".into(), "no-description".into()),
+            "{path}: {response}"
+        );
+    }
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn a_json_pause_or_resume_that_cannot_touch_the_state_root_answers_500_cannot_write() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-cannot-write", true);
+    let token = page_token(&dashboard);
+    // A file where the Projects' directory should be, so nothing under it can be made or removed.
+    let projects = root.join("projects");
+    let _ = fs::remove_dir_all(&projects);
+    fs::write(&projects, "not a directory").unwrap();
+    for path in ["/api/v0/pause", "/api/v0/resume"] {
+        let response = post_json(
+            &dashboard,
+            path,
+            &json_headers(&dashboard, &token),
+            "{\"project\":\"demo\"}",
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("500 Internal Server Error".into(), "cannot-write".into()),
+            "{path}: {response}"
+        );
+    }
+}
+
+#[test]
+fn a_json_pause_or_resume_from_a_stale_page_is_refused_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-stale", true);
+    let token = page_token(&dashboard);
+    let stale = json_headers(&dashboard, &format!("{token}0"));
+    for path in ["/api/v0/pause", "/api/v0/resume"] {
+        let response = post_json(&dashboard, path, &stale, "{\"project\":\"demo\"}");
+        assert_eq!(
+            api_refusal(&response),
+            ("403 Forbidden".into(), "stale-page".into()),
+            "{path}: {response}"
+        );
+    }
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
 }

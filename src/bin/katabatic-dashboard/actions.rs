@@ -124,8 +124,17 @@ pub fn is_api_action(path: &str) -> bool {
     )
 }
 
-/// Answers a POST of JSON to an API action. The refusals come in the order the form's are, so
-/// nothing is read from a client that may not act, and every answer names the build.
+/// What an API action does: write a Request, or pause or resume with a file.
+#[derive(PartialEq)]
+enum Action {
+    Request(requests::Kind),
+    Pause,
+    Resume,
+}
+
+/// Answers a POST of JSON to an API action. Unlike the form, which reads its body to find the
+/// token, this refuses on the headers alone before reading any body, so nothing is read from a
+/// client that may not act; every answer, refused or not, names the build.
 pub fn api_action(
     path: &str,
     state_root: &Path,
@@ -173,16 +182,12 @@ pub fn api_action(
             };
         }
     };
-    let kind = match path {
-        "/api/v0/abort" => requests::Kind::Abort,
-        "/api/v0/check-now" => requests::Kind::CheckNow,
-        "/api/v0/try-again" => requests::Kind::TryAgain,
-        _ => return api::method_not_allowed(),
-    };
-    let field = if kind == requests::Kind::Abort {
-        "child"
-    } else {
-        "project"
+    let (action, field) = match path {
+        "/api/v0/abort" => (Action::Request(requests::Kind::Abort), "child"),
+        "/api/v0/check-now" => (Action::Request(requests::Kind::CheckNow), "project"),
+        "/api/v0/try-again" => (Action::Request(requests::Kind::TryAgain), "project"),
+        "/api/v0/pause" => (Action::Pause, "project"),
+        _ => (Action::Resume, "project"),
     };
     let target = serde_json::from_slice::<serde_json::Value>(&body)
         .ok()
@@ -194,6 +199,19 @@ pub fn api_action(
         });
     let Some(target) = target else {
         return refused(400, "bad-body");
+    };
+    let Action::Request(kind) = action else {
+        return match change_pause(action == Action::Pause, state_root, &target, now) {
+            Ok(()) => api::paused(&target, pauses::read(state_root, &target).as_ref()),
+            Err(Unchanged::Refused(why)) => match refusal_word(&why) {
+                Some(word) => api::named_by_build(Response::json(
+                    400,
+                    &serde_json::json!({ "error": "refused", "refused": word }),
+                )),
+                None => refused(500, "cannot-write"),
+            },
+            Err(Unchanged::NoDescription(_)) => refused(409, "no-description"),
+        };
     };
     match make_request(kind, state_root, &target, now) {
         Ok(request) => api::named_by_build(Response::json(
@@ -226,11 +244,49 @@ pub fn pause_or_resume(
     let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
         return Response::text(400, "The form names no Project.".into());
     };
-    let description = match katabatic::state_root::applied_description(state_root) {
-        Ok(description) => description,
-        Err(why) => return Response::text(409, why),
-    };
-    let done = if path == "/pause" {
+    match change_pause(path == "/pause", state_root, project, now) {
+        Ok(()) => {
+            let mut response = Response::text(303, "Done.\n".into());
+            response.headers = vec![("Location", back_to(&form).to_string())];
+            response
+        }
+        Err(Unchanged::NoDescription(why)) => Response::text(409, why),
+        Err(Unchanged::Refused(
+            refused @ (pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. }),
+        )) => Response::text(500, refused.to_string()),
+        Err(Unchanged::Refused(refused)) => Response::text(400, refused.to_string()),
+    }
+}
+
+/// Why a pause or resume changed nothing.
+enum Unchanged {
+    /// Nothing is Applied; the words say so.
+    NoDescription(String),
+    Refused(pauses::Refused),
+}
+
+/// The fact the API gives of a refusal, which the app words itself; none for a failure of the disk.
+fn refusal_word(refused: &pauses::Refused) -> Option<&'static str> {
+    match refused {
+        pauses::Refused::Undeclared { .. } => Some("undeclared"),
+        pauses::Refused::Disabled { .. } => Some("disabled"),
+        pauses::Refused::TooLong { .. } => Some("too-long"),
+        pauses::Refused::EndsTooFar { .. } => Some("ends-too-far"),
+        pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. } => None,
+    }
+}
+
+/// Pauses a Project for the longest pause, or resumes it: the same library calls the commands make,
+/// on the Applied build's description, so the form, the API and the commands refuse alike.
+fn change_pause(
+    pause: bool,
+    state_root: &Path,
+    project: &str,
+    now: SystemTime,
+) -> Result<(), Unchanged> {
+    let description =
+        katabatic::state_root::applied_description(state_root).map_err(Unchanged::NoDescription)?;
+    if pause {
         pauses::pause(
             state_root,
             &description,
@@ -242,18 +298,8 @@ pub fn pause_or_resume(
         .map(drop)
     } else {
         pauses::resume(state_root, &description, project).map(drop)
-    };
-    match done {
-        Ok(()) => {
-            let mut response = Response::text(303, "Done.\n".into());
-            response.headers = vec![("Location", back_to(&form).to_string())];
-            response
-        }
-        Err(
-            refused @ (pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. }),
-        ) => Response::text(500, refused.to_string()),
-        Err(refused) => Response::text(400, refused.to_string()),
     }
+    .map_err(Unchanged::Refused)
 }
 
 /// Where a POST sends the operator back to: the Projects page when its form says so, else the
