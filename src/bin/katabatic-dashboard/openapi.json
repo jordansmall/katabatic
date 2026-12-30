@@ -933,6 +933,7 @@
           "asleep": { "type": "boolean" },
           "held": { "type": "array", "items": { "$ref": "#/components/schemas/Hold" } },
           "pause": {
+            "description": "Read from the Project's pause file, so it shows a pause or resume as soon as it is written, before Katabatic has read it. Null once its end has passed.",
             "oneOf": [{ "$ref": "#/components/schemas/Pause" }, { "type": "null" }]
           },
           "tracker": {
@@ -1274,8 +1275,7 @@
         "required": ["via", "user"],
         "properties": {
           "via": {
-            "description": "unknown is made through something this build has no case for.",
-            "enum": ["cli", "dashboard", "unknown"]
+            "enum": ["cli", "dashboard"]
           },
           "user": { "type": ["string", "null"] }
         }

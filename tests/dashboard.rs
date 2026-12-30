@@ -1911,6 +1911,13 @@ fn api_golden_root() -> PathBuf {
             "pause": { "origin": { "via": "pigeon" }, "ends": "2026-01-02T03:04:05Z" },
         }));
     fs::write(&file, document.to_string()).unwrap();
+    write_live_pause_files(&root);
+    // A pause file this build cannot read whole: an origin it has no case for.
+    write_raw_pause_file(
+        &root,
+        "odd",
+        r#"{"schema":1,"made":"2026-01-02T00:00:00Z","origin":{"via":"pigeon"},"ends":"2100-01-01T00:00:00Z"}"#,
+    );
     root
 }
 
@@ -14896,7 +14903,10 @@ fn api_live_projects() -> Vec<ProjectStatus> {
 
 #[test]
 fn the_live_resource_gives_each_project_with_its_holds_and_pause_as_facts() {
-    let dashboard = dashboard_with_projects("api-live-projects", api_live_projects(), true);
+    let root = scratch("api-live-projects");
+    write_live_pause_files(&root);
+    let dashboard =
+        dashboard_with_projects_at(&root, "api-live-projects", api_live_projects(), true);
     let live = api_json(&dashboard, "/api/v0/live");
 
     assert_eq!(live["actions"], true);
@@ -14941,20 +14951,19 @@ fn the_live_resource_gives_each_project_with_its_holds_and_pause_as_facts() {
                 "pause": {
                     "made": 1_767_312_000,
                     "origin": { "via": "cli", "user": "operator" },
-                    "ends": 1_767_323_045,
+                    "ends": FAR_FUTURE,
                 },
             },
             {
                 "name": "partial", "enabled": true, "asleep": false, "held": [],
-                "pause": { "made": null, "origin": null, "ends": 1_767_323_045 },
+                "pause": { "made": null, "origin": null, "ends": FAR_FUTURE },
             },
         ])
     );
 }
 
 #[test]
-fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_unknown_with_its_word()
- {
+fn the_live_resource_gives_a_hold_cause_it_has_no_case_for_as_unknown_with_its_word() {
     let root = scratch("api-live-unknown");
     fs::write(
         root.join(status::FILE),
@@ -14964,9 +14973,7 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
                 {"cause":7},
                 {"cause":"see https://forge.test/<b>x</b>"},
                 {"no":"cause"}
-            ],
-            "pause":{"made":"2026-01-02T00:00:00Z","origin":{"via":"pigeon","user":"grey"},
-                     "ends":"2026-01-02T03:04:05Z"}}]}"#,
+            ]}]}"#,
     )
     .unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
@@ -14981,9 +14988,26 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
             { "cause": "unknown", "name": null },
         ])
     );
+}
+
+#[test]
+fn the_live_resource_gives_a_pause_file_with_an_origin_it_has_no_case_for_by_its_end_alone() {
+    let root = scratch("api-live-unknown-origin");
+    write_raw_pause_file(
+        &root,
+        "odd",
+        r#"{"schema":1,"made":"2026-01-02T00:00:00Z","origin":{"via":"pigeon","user":"grey"},"ends":"2100-01-01T00:00:00Z"}"#,
+    );
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "api-live-unknown-origin",
+        vec![project_status("odd")],
+        false,
+    );
+
     assert_eq!(
-        live["projects"][0]["pause"]["origin"],
-        serde_json::json!({ "via": "unknown", "user": "grey" })
+        live_pauses(&dashboard),
+        [serde_json::json!({ "made": null, "origin": null, "ends": FAR_FUTURE })]
     );
 }
 
@@ -15076,6 +15100,8 @@ fn the_projects_resource_gives_a_card_time_as_written_only_where_live_gives_none
         ]}"#,
     )
     .unwrap();
+    // Where the status's end time reads, the Live view still gives the pause file's.
+    write_pause_file(&root, "fine", FAR_FUTURE);
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let answer = api_json(&dashboard, "/api/v0/projects");
     let live = api_json(&dashboard, "/api/v0/live");
@@ -16462,4 +16488,151 @@ fn a_json_pause_with_a_null_length_pauses_for_the_longest_pause() {
         panic!("no pause file: {response}");
     };
     assert_ends_in(file.ends, LONGEST);
+}
+
+/// 2100-01-01T00:00:00Z: a pause that has not ended on any clock a test runs under.
+const FAR_FUTURE: u64 = 4_102_444_800;
+
+/// The pause files that go with `api_live_projects`: the pauses its status also names.
+fn write_live_pause_files(root: &Path) {
+    let pause = katabatic::pauses::Pause {
+        made: UNIX_EPOCH + Duration::from_secs(1_767_312_000),
+        origin: katabatic::requests::Origin::Cli {
+            user: "operator".into(),
+        },
+        ends: UNIX_EPOCH + Duration::from_secs(FAR_FUTURE),
+    };
+    katabatic::pauses::write(root, "napping", &pause).unwrap();
+    write_raw_pause_file(root, "partial", r#"{"ends":"2100-01-01T00:00:00Z"}"#);
+}
+
+/// Writes `text` as `name`'s pause file as it stands, for one the writer would not make.
+fn write_raw_pause_file(root: &Path, name: &str, text: &str) {
+    let file = katabatic::pauses::path(root, name);
+    fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::write(file, text).unwrap();
+}
+
+/// Writes `name`'s pause file, made by the Dashboard, ending `ends` seconds after the epoch.
+fn write_pause_file(root: &Path, name: &str, ends: u64) {
+    let made = UNIX_EPOCH + Duration::from_secs(1_767_312_000);
+    let pause = katabatic::pauses::Pause {
+        made,
+        origin: katabatic::requests::Origin::Dashboard,
+        ends: UNIX_EPOCH + Duration::from_secs(ends),
+    };
+    katabatic::pauses::write(root, name, &pause).unwrap();
+}
+
+#[test]
+fn the_live_resource_gives_a_projects_pause_from_its_pause_file_over_the_status() {
+    let root = scratch("api-live-pause-file");
+    let dashboard_root = root.clone();
+    let stale = ProjectStatus {
+        pause: Some(PauseStatus {
+            made: None,
+            origin: None,
+            ends: "2100-01-01T00:00:00Z".to_string(),
+        }),
+        ..project_status("demo")
+    };
+    write_pause_file(&root, "demo", FAR_FUTURE + 3600);
+    let dashboard =
+        dashboard_with_projects_at(&dashboard_root, "api-live-pause-file", vec![stale], false);
+    let live = api_json(&dashboard, "/api/v0/live");
+
+    assert_eq!(
+        live["projects"][0]["pause"],
+        serde_json::json!({
+            "made": 1_767_312_000,
+            "origin": { "via": "dashboard", "user": null },
+            "ends": FAR_FUTURE + 3600,
+        }),
+        "{live}"
+    );
+}
+
+fn live_pauses(dashboard: &Dashboard) -> Vec<serde_json::Value> {
+    let live = api_json(dashboard, "/api/v0/live");
+    let projects = live["projects"].as_array().unwrap();
+    projects.iter().map(|p| p["pause"].clone()).collect()
+}
+
+fn status_pause_ending(ends: &str) -> Option<PauseStatus> {
+    Some(PauseStatus {
+        made: None,
+        origin: None,
+        ends: ends.to_string(),
+    })
+}
+
+#[test]
+fn the_live_resource_shows_a_pause_file_the_status_has_not_yet_heard_of() {
+    let root = scratch("api-live-pause-new");
+    write_pause_file(&root, "demo", FAR_FUTURE);
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "api-live-pause-new",
+        vec![project_status("demo")],
+        false,
+    );
+
+    assert_eq!(
+        live_pauses(&dashboard),
+        [serde_json::json!({
+            "made": 1_767_312_000,
+            "origin": { "via": "dashboard", "user": null },
+            "ends": FAR_FUTURE,
+        })]
+    );
+}
+
+#[test]
+fn the_live_resource_shows_no_pause_for_a_status_pause_whose_file_is_gone() {
+    let root = scratch("api-live-pause-resumed");
+    let project = ProjectStatus {
+        pause: status_pause_ending("2100-01-01T00:00:00Z"),
+        ..project_status("demo")
+    };
+    let dashboard =
+        dashboard_with_projects_at(&root, "api-live-pause-resumed", vec![project], false);
+
+    assert_eq!(live_pauses(&dashboard), [serde_json::Value::Null]);
+}
+
+#[test]
+fn the_live_resource_shows_no_pause_for_a_pause_file_whose_end_has_passed() {
+    let root = scratch("api-live-pause-expired");
+    // Still in the status too: Katabatic has not yet scanned and removed it.
+    let project = ProjectStatus {
+        pause: status_pause_ending("2026-01-02T03:04:05Z"),
+        ..project_status("demo")
+    };
+    write_pause_file(&root, "demo", 1_767_323_045);
+    let dashboard =
+        dashboard_with_projects_at(&root, "api-live-pause-expired", vec![project], false);
+
+    assert_eq!(live_pauses(&dashboard), [serde_json::Value::Null]);
+}
+
+#[test]
+fn the_live_resource_reads_no_pause_file_outside_the_projects_directory() {
+    let root = scratch("api-live-pause-escape");
+    // `projects/../elsewhere/pause.json` is the State root's own `elsewhere/pause.json`.
+    write_pause_file(&root, "demo", FAR_FUTURE);
+    let escaped = root.join("elsewhere");
+    fs::create_dir_all(&escaped).unwrap();
+    fs::copy(
+        katabatic::pauses::path(&root, "demo"),
+        escaped.join(katabatic::pauses::path(&root, "demo").file_name().unwrap()),
+    )
+    .unwrap();
+    let dashboard = dashboard_with_projects_at(
+        &root,
+        "api-live-pause-escape",
+        vec![project_status("../elsewhere")],
+        false,
+    );
+
+    assert_eq!(live_pauses(&dashboard), [serde_json::Value::Null]);
 }

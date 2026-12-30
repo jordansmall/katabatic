@@ -78,6 +78,12 @@ pub fn events(state_root: &Path) -> Version {
     Version(hasher.finish())
 }
 
+/// Whether `name` is one directory's name, so a path built from it stays under the State root's
+/// projects. The status file is read as it stands, so its names are not trusted.
+pub(crate) fn names_one_directory(name: &str) -> bool {
+    !(name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']))
+}
+
 /// What the pause file of each Project the status names is, in the status's order. A name that is
 /// not one directory's name is skipped, as it names nothing under the State root's projects.
 fn pause_files(state_root: &Path, hasher: &mut DefaultHasher) {
@@ -86,7 +92,7 @@ fn pause_files(state_root: &Path, hasher: &mut DefaultHasher) {
     };
     for project in &status.projects {
         let name = project.name.as_str();
-        if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\0']) {
+        if !names_one_directory(name) {
             continue;
         }
         name.hash(hasher);
