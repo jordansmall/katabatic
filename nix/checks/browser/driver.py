@@ -643,6 +643,122 @@ def test_a_pending_abort_leaves_its_glyph_in_place_but_unavailable_and_asks_once
     lock.close()
 
 
+def confirm_abort(page, card):
+    """Opens the card's Abort dialog and confirms it; returns the response to the POST."""
+    card.get_by_role("button", name="Abort", exact=True).click()
+    with page.expect_response("**/api/v0/abort") as sent:
+        card.get_by_role("button", name="Abort this Child").click()
+    return sent.value
+
+
+def test_a_confirmed_abort_shows_pending_at_once_and_aborting_only_once_katabatic_took_it_up(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-lifecycle")
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    mark = card.get_by_role("status")
+    abort = card.get_by_role("button", name="Abort", exact=True)
+    expect(mark).to_have_text("")
+
+    sent = confirm_abort(page, card)
+    expect(mark).to_have_text(f"Request to abort Child {CHILD} written. Waiting for Katabatic to take it up.")
+    assert "Aborting" not in card.inner_text(), card.inner_text()
+    expect(abort).to_have_attribute("aria-disabled", "true")
+    page.wait_for_timeout(1_500)
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+    assert "Aborting" not in card.inner_text(), card.inner_text()
+
+    answer_request(root, sent.json()["id"], "request-accepted", kind="abort", target=CHILD)
+    expect(mark).to_have_text(f"Aborting Child {CHILD}: Katabatic took up the request to abort it.", timeout=5_000)
+    expect(card).to_have_count(1)
+    lock.close()
+
+
+def test_a_refused_abort_shows_katabatics_reason_in_the_cards_mark_and_the_card_is_not_aborting(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-refused")
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    mark = card.get_by_role("status")
+    sent = confirm_abort(page, card)
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+
+    answer_request(root, sent.json()["id"], "request-refused", kind="abort", target=CHILD, reason="no-such-child")
+    expect(mark).to_have_text(
+        f"Katabatic refused the request to abort Child {CHILD}. No running Child has that identity: it has ended or never ran.",
+        timeout=5_000,
+    )
+    expect(mark).to_have_attribute("data-tone", "warning")
+    assert "Aborting" not in card.inner_text(), card.inner_text()
+    expect(card.get_by_role("button", name="Abort", exact=True)).not_to_have_attribute("aria-disabled", "true")
+    lock.close()
+
+
+def test_an_abort_katabatic_does_not_take_up_within_the_requests_max_age_goes_stale(harness):
+    root = harness.state_root("abort-stale")
+    description = harness.applied_build(root, request_max_age=3)
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id=CHILD, number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    root.write_status(size=1, busy={0: ("demo", 1)}, children=[{"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}])
+    lock = running_katabatic(root)
+    page = harness.page(width=800)
+    page.goto(harness.serve(root, description) + "/")
+    card = page.locator('section[data-part="running"] li')
+    mark = card.get_by_role("status")
+    confirm_abort(page, card)
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+    expect(mark).to_have_text(
+        f"Katabatic did not answer the request to abort Child {CHILD} in time. It may not be running; try again.",
+        timeout=8_000,
+    )
+    assert "Aborting" not in card.inner_text(), card.inner_text()
+    expect(card.get_by_role("button", name="Abort", exact=True)).not_to_have_attribute("aria-disabled", "true")
+    lock.close()
+
+
+def test_an_abort_from_a_stale_page_shows_its_reason_in_the_cards_mark(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-stale-page")
+    page = harness.page(width=800)
+    page.route(
+        "**/api/v0/abort",
+        lambda route: route.continue_(headers={**route.request.headers, "x-katabatic-token": "not-this-pages"}),
+    )
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    mark = card.get_by_role("status")
+    sent = confirm_abort(page, card)
+    assert sent.status == 403, sent.status
+    expect(mark).to_have_text(f"Could not ask Katabatic to abort Child {CHILD}. This page is out of date. Reload it and try again.")
+    expect(mark).to_have_attribute("data-tone", "failure")
+    assert "Aborting" not in card.inner_text(), card.inner_text()
+    expect(card.locator("dialog")).to_be_hidden()
+    lock.close()
+
+
+def test_the_cards_abort_marks_are_announced_as_a_status_in_the_accessibility_snapshot(harness):
+    root, log, url, lock = abortable_running_child(harness, "abort-announced")
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    mark = card.get_by_role("status")
+    assert "- status" in card.aria_snapshot(), card.aria_snapshot()
+    release = hold_answers(page, "**/api/v0/abort")
+    card.get_by_role("button", name="Abort", exact=True).click()
+    card.get_by_role("button", name="Abort this Child").click()
+    expect(mark).to_have_text(f"Asking Katabatic to abort Child {CHILD}.")
+    snapshot = card.aria_snapshot()
+    assert f"- status: Asking Katabatic to abort Child {CHILD}." in snapshot, snapshot
+    release()
+    expect(mark).to_have_text(re.compile(r"Waiting for Katabatic"))
+    snapshot = card.aria_snapshot()
+    assert f"- status: Request to abort Child {CHILD} written. Waiting for Katabatic to take it up." in snapshot, snapshot
+    assert 'button "Abort" [disabled]' in snapshot, snapshot
+    lock.close()
+
+
 def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
     root = harness.state_root("ledger-moves-actions-off")
     log = root.write_log("demo-1.log", "a line\n")
@@ -1122,12 +1238,13 @@ def running_katabatic(root):
     return lock
 
 
-def answer_request(root, id, answer, **fields):
+def answer_request(root, id, answer, kind="check-now", target="demo", **fields):
     """Records Katabatic's answer to the Request `id`, as it writes it to the Events database: `answer` is
-    request-accepted or request-refused, and `fields` (such as reason) are the event's own."""
+    request-accepted or request-refused, `kind` and `target` are the Request's (a Project's name, or a Child's id
+    for abort), and `fields` (such as reason) are the event's own."""
     line = {
         "schema": 1, "event": answer, "at": "2026-01-02T03:05:00Z", "request": id,
-        "kind": "check-now", "target": "demo", "origin": {"via": "dashboard", "user": None}, **fields,
+        "kind": kind, "target": target, "origin": {"via": "dashboard", "user": None}, **fields,
     }
     root.insert_event(id=f"answer-{id}", at=line["at"], kind=answer, event=json.dumps(line))
 
@@ -3085,6 +3202,11 @@ TESTS = [
     test_abort_is_reached_opened_and_confirmed_by_keyboard_and_sends_one_request,
     test_an_abort_confirmed_while_katabatic_is_not_running_says_so_in_the_cards_mark,
     test_a_pending_abort_leaves_its_glyph_in_place_but_unavailable_and_asks_once,
+    test_a_confirmed_abort_shows_pending_at_once_and_aborting_only_once_katabatic_took_it_up,
+    test_a_refused_abort_shows_katabatics_reason_in_the_cards_mark_and_the_card_is_not_aborting,
+    test_an_abort_katabatic_does_not_take_up_within_the_requests_max_age_goes_stale,
+    test_an_abort_from_a_stale_page_shows_its_reason_in_the_cards_mark,
+    test_the_cards_abort_marks_are_announced_as_a_status_in_the_accessibility_snapshot,
     test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
     test_the_open_childs_log_follows_appended_lines,
