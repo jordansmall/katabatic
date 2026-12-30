@@ -406,6 +406,78 @@ fn a_script_end_inside_the_live_view_cannot_end_the_inert_block() {
 }
 
 #[test]
+fn the_apps_page_names_the_build_the_api_names() {
+    let root = scratch("app-build");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let api = dashboard.get("/api/v0/live");
+    let build = header_of(&api, "X-Katabatic-Build").unwrap();
+    let response = dashboard.get("/events");
+    let page = body_of(&response);
+    assert_eq!(
+        attribute(page, "<html", "data-build"),
+        Some(build),
+        "{page}"
+    );
+}
+
+/// The inert Events block of the app's page: its opening tag and its text, as the page has them.
+fn events_block(page: &str) -> Option<(&str, &str)> {
+    let open = "<script type=\"application/json\" id=\"events\"";
+    let at = page.find(open)?;
+    let tag_end = at + page[at..].find('>')? + 1;
+    let end = tag_end + page[tag_end..].find("</script>")?;
+    Some((&page[at..tag_end], &page[tag_end..end]))
+}
+
+#[test]
+fn the_apps_page_inlines_the_events_list_its_query_asks_for_with_its_version() {
+    let root = scratch("app-events-list");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-02T05:00:00Z", child_started("demo", 0, 1, "build")),
+            ("2026-01-02T05:01:00Z", child_started("demo", 1, 2, "build")),
+            (
+                "2026-01-02T05:02:00Z",
+                child_started("other", 2, 3, "build"),
+            ),
+        ],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let own = "project=demo&routine=1&size=1";
+    let api = dashboard.get(&format!("/api/v0/events?{own}"));
+    let etag = header_of(&api, "ETag").unwrap();
+    // The look and theme are the page's, not the list's: they leave its answer as it is.
+    let response = dashboard.get(&format!("/events?{own}&look=gruvbox&theme=dark"));
+    let page = body_of(&response);
+    let (tag, text) = events_block(page).unwrap_or_else(|| panic!("no events block: {page}"));
+    assert_eq!(
+        tag,
+        format!(
+            "<script type=\"application/json\" id=\"events\" data-etag=\"{}\">",
+            etag.replace('"', "&quot;")
+        ),
+    );
+    assert!(!text.contains('<'), "{text}");
+    assert_eq!(text, body_of(&api));
+    let list: serde_json::Value = serde_json::from_str(text).unwrap();
+    assert_eq!(list["size"], 1, "{text}");
+    assert_eq!(list["filter"]["project"], "demo", "{text}");
+}
+
+#[test]
+fn the_apps_page_leaves_the_events_list_out_when_the_list_is_unavailable() {
+    let root = scratch("app-events-list-unavailable");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let api = dashboard.get("/api/v0/events");
+    assert!(api.starts_with("HTTP/1.1 503"), "{api}");
+    let response = dashboard.get("/events");
+    let page = body_of(&response);
+    assert!(!page.contains("id=\"events\""), "{page}");
+    assert!(page.contains("id=\"live\""), "{page}");
+}
+
+#[test]
 fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_the_query_says() {
     let root = scratch("app-root");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
@@ -416,9 +488,12 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
         page[from..from + page[from..].find('>').unwrap() + 1].to_string()
     };
     let plain = root_element("/events");
+    let build = header_of(&dashboard.get("/api/v0/live"), "X-Katabatic-Build")
+        .unwrap()
+        .to_string();
     assert_eq!(
-        plain, "<html lang=\"en\" data-default-look=\"ledger\">",
-        "{plain}"
+        plain,
+        format!("<html lang=\"en\" data-default-look=\"ledger\" data-build=\"{build}\">"),
     );
     // The reader's Look and theme are the browser's to apply, from storage and the link.
     assert_eq!(root_element("/events?look=gruvbox&theme=dark"), plain);
@@ -446,7 +521,9 @@ fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_t
         let response = described.get(target);
         let page = body_of(&response);
         assert!(
-            page.contains("<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\">"),
+            page.contains(
+                "<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\" data-build=\""
+            ),
             "{target}: {page}"
         );
     }
