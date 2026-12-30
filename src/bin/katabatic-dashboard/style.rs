@@ -671,6 +671,7 @@ section[data-part=\"running\"] .run-end { display: flex; flex: none; gap: 0.6rem
   align-items: baseline; margin-left: auto; }
 section[data-part=\"running\"] .run-end .since { margin-left: 0; }
 section[data-part=\"running\"] > ul > li > .note { margin: 0; padding: 0 1rem 0.75rem 2.1rem; }
+section[data-part=\"running\"] > ul > li > .request-mark:not(:empty) { margin: 0; padding: 0 1rem 0.75rem 2.1rem; }
 section[data-part=\"running\"] dialog { max-width: min(28rem, calc(100vw - 2rem)); padding: 1rem;
   border: 1px solid var(--hairline); border-radius: 10px; background: var(--surface);
   color: inherit; font-size: 0.8125rem; }

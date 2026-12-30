@@ -52,7 +52,7 @@ export const panels = {
   slots: { place: 'main', draw: (v) => <SlotsPanel page={v.ledger} /> },
   projectLines: { place: 'main', draw: (v) => <ProjectLinesPanel page={v.ledger} /> },
   last24: { place: 'main', draw: (v) => <UsagePanel page={v.ledger} /> },
-  running: { place: 'main', draw: (v) => <RunningPanel page={v.ledger} /> },
+  running: { place: 'main', draw: (v) => <RunningPanel page={v.ledger} requests={v.requests} /> },
   history: { place: 'main', draw: (v) => <HistoryPanel page={v.ledger} /> },
   progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
 } satisfies Record<string, Panel>;

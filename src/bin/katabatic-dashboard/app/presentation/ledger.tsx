@@ -2,9 +2,12 @@
 // Each draws what the meaning layer says (meaning/ledger.ts) with the old page's parts, which the stylesheet keys on.
 
 import type { ComponentChild } from 'preact';
+import { useRef } from 'preact/hooks';
+import { requestMark } from '../meaning/actions.ts';
 import type { Explanation } from '../meaning/chrome.ts';
 import type { ProjectLine, RunningCard, SlotItem, UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
+import type { RequestsView } from './projects.tsx';
 
 /** A link to a page of another site: in a new tab, which the visually-hidden words say. */
 export const ExternalLink = ({ href, text, ...rest }: { href: string; text: string; 'data-pr'?: string }) => (
@@ -146,8 +149,25 @@ export function UsagePanel({ page }: { page: LedgerPage | null }) {
 
 const WAITING_ON_CI = 'waiting on CI';
 
-function RunLine({ card }: { card: RunningCard }) {
+/** The Abort glyph, drawn like the Project actions' glyphs: its name is its aria-label, so the drawing says nothing. */
+const AbortGlyph = ({ glyph, busy, onOpen }: { glyph: { current: HTMLButtonElement | null }; busy: boolean; onOpen: () => void }) => (
+  <button type="button" class="glyph" aria-label="Abort" aria-disabled={busy ? 'true' : undefined} ref={(button) => void (glyph.current = button)} onClick={onOpen}>
+    <svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+      <path d="M2.5 4h11M6 4V2.5h4V4" />
+      <path d="M3.75 4l.75 9.5h7l.75-9.5" />
+      <path d="M6.5 7v3.5M9.5 7v3.5" />
+    </svg>
+  </button>
+);
+
+function RunLine({ card, abort }: { card: RunningCard; abort: ComponentChild }) {
   const { issue, ci, since } = card;
+  const timer =
+    since === null ? null : (
+      <time class="since" datetime={since.moment.iso} title={since.moment.exact}>
+        {since.text}
+      </time>
+    );
   return (
     <span class="run-line">
       <i class="dot"></i>
@@ -177,24 +197,69 @@ function RunLine({ card }: { card: RunningCard }) {
           <span class="note">{card.waiting}</span>
         </>
       )}
-      {since !== null && (
+      {abort === null ? (
+        timer !== null && <> {timer}</>
+      ) : (
+        // Timer and Abort wrap as one, so a wrapped line keeps Abort at its end beside the timer.
         <>
           {' '}
-          <time class="since" datetime={since.moment.iso} title={since.moment.exact}>
-            {since.text}
-          </time>
+          <span class="run-end">
+            {timer}
+            {abort}
+          </span>
         </>
       )}
     </span>
   );
 }
 
-function Card({ card }: { card: RunningCard }) {
-  const line = <RunLine card={card} />;
+/**
+ * The card's Abort: a glyph in the run line, and the dialog that asks again before anything is sent. The dialog is
+ * opened from script, as the `command` attributes are missing from Safari before 26.2. Whether it is open is the
+ * browser's, so the card's redraws leave it as it is; shutting it, by Escape too, hands focus back to the glyph.
+ */
+function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: ComponentChild; dialog: ComponentChild; mark: ComponentChild } {
+  const glyph = useRef<HTMLButtonElement | null>(null);
+  const dialog = useRef<HTMLDialogElement | null>(null);
+  const id = card.abortOffer;
+  if (id === null || requests === null) return { glyph: null, dialog: null, mark: null };
+  const pending = requests.aborts.get(id);
+  const mark = pending === undefined ? null : requestMark(pending.kind, id, pending.stage);
+  const shut = (): void => dialog.current?.close();
+  return {
+    glyph: <AbortGlyph glyph={glyph} busy={mark?.busy === true} onOpen={() => mark?.busy !== true && dialog.current?.showModal()} />,
+    dialog: (
+      <dialog ref={dialog} aria-label={`Abort ${id}`} onClose={() => glyph.current?.focus()}>
+        <p>The Child stops mid-work, cleans up its Boxes and hands the issue back for another run. This can't be taken back.</p>
+        <form
+          onSubmit={(event) => {
+            event.preventDefault();
+            shut();
+            requests.ask('abort', id);
+          }}
+        >
+          <button type="submit">Abort this Child</button>
+          <button type="button" onClick={shut}>
+            Cancel
+          </button>
+        </form>
+      </dialog>
+    ),
+    mark: (
+      <p class="request-mark" role="status" data-tone={mark?.tone} data-busy={mark?.busy ? 'true' : undefined}>
+        {mark?.text}
+      </p>
+    ),
+  };
+}
+
+function Card({ card, requests }: { card: RunningCard; requests: RequestsView | null }) {
+  const abort = useAbort(card, requests);
+  const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
   if (card.open !== null) {
-    // An anchor cannot nest in the card's own link, so with an issue or CI link in the line the card's link is stretched over it from beside.
-    const inner = card.issue.href !== null || card.ci?.href != null;
+    // An anchor cannot nest in the card's own link, so with an issue, CI link or Abort button in the line the card's link is stretched over it from beside.
+    const inner = card.issue.href !== null || card.ci?.href != null || abort.glyph !== null;
     body = inner ? (
       <div class="card">
         {line}
@@ -210,11 +275,13 @@ function Card({ card }: { card: RunningCard }) {
     <li data-colour={card.project.colour}>
       {body}
       {card.peek !== null && <pre class="peek">{card.peek}</pre>}
+      {abort.mark}
+      {abort.dialog}
     </li>
   );
 }
 
-export function RunningPanel({ page }: { page: LedgerPage | null }) {
+export function RunningPanel({ page, requests }: { page: LedgerPage | null; requests: RequestsView | null }) {
   const status = statusOf(page);
   if (status === null) return null;
   const { cards, empty, unavailable } = status.running;
@@ -227,7 +294,7 @@ export function RunningPanel({ page }: { page: LedgerPage | null }) {
         <>
           <ul>
             {cards.map((card, at) => (
-              <Card key={card.key ?? `#${at}`} card={card} />
+              <Card key={card.key ?? `#${at}`} card={card} requests={requests} />
             ))}
           </ul>
           {unavailable !== null && <Explained explanation={unavailable} />}
