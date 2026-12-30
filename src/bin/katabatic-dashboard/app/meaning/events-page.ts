@@ -115,7 +115,12 @@ export type EventRow = {
 export type RawRow = { type: 'raw'; id: string; why: string; line: string };
 export type Detail = { key: string; value: string; href?: string };
 export type Row = EventRow | RawRow;
-export type Day = { heading: string; rows: Row[] };
+export type Day = {
+  /** Stable while the day is on show, as its heading is not: "Today" becomes "Yesterday". Unique among the days of a feed. */
+  key: string;
+  heading: string;
+  rows: Row[];
+};
 
 type Placed = { row: Row; at: number | null; stored: string | null };
 
@@ -236,7 +241,11 @@ export function feedDays(page: EventsPage, query: PageQuery, now: number, zone?:
   const days: Day[] = [];
   rows.forEach(({ row }, at) => {
     const day = placed[at] as number | null;
-    if (days.length === 0 || day !== placed[at - 1]) days.push({ heading: dayHeading(day, today), rows: [] });
+    if (days.length === 0 || day !== placed[at - 1]) {
+      const date = day === null ? 'unknown' : isoDate(day * 86400);
+      const seen = days.filter((earlier) => earlier.key.split('#')[0] === date).length;
+      days.push({ key: seen === 0 ? date : `${date}#${seen + 1}`, heading: dayHeading(day, today), rows: [] });
+    }
     days[days.length - 1]?.rows.push(row);
   });
   return days;

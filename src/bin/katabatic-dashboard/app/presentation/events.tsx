@@ -1,26 +1,19 @@
 // The Events page's main: the filters, the feed as days of rows, or why there is none.
 
-import type { ComponentChild } from 'preact';
-import type { Explanation } from '../meaning/chrome.ts';
+import { Fragment, type ComponentChild } from 'preact';
 import {
   HOST,
   type Day,
   type Detail,
   type EmptyFeed,
   type EventRow,
-  type EventsView,
   type FilterLink,
   type Filters,
   type RawRow,
 } from '../meaning/events-page.ts';
 import type { Link, Phrase } from '../meaning/sentences.ts';
+import type { Feed } from '../view.ts';
 import { spaced } from './header.tsx';
-
-/** What the main draws: the feed once it has come, otherwise a sentence in its place. */
-export type Feed =
-  | { kind: 'sentence'; text: string }
-  | { kind: 'explanation'; explanation: Explanation }
-  | { kind: 'feed'; view: EventsView };
 
 const Anchor = ({ link }: { link: Link }) => <a href={link.href}>{link.text}</a>;
 
@@ -29,7 +22,7 @@ const words = (phrase: Phrase): ComponentChild[] =>
 
 function FilterNav({ filters }: { filters: Filters }) {
   const project = (link: FilterLink) => (
-    <a href={link.href} aria-current={link.current ? 'true' : undefined}>
+    <a key={link.href} href={link.href} aria-current={link.current ? 'true' : undefined}>
       {link.text}
     </a>
   );
@@ -108,10 +101,11 @@ function Days({ days }: { days: Day[] }) {
   return (
     <>
       {days.map((day) => (
-        <>
+        // Keyed by what the data names, never by place, so a new row at the top moves nothing that is open or focused.
+        <Fragment key={day.key}>
           <h3>{day.heading}</h3>
-          <ul>{day.rows.map((row) => (row.type === 'event' ? <Event row={row} /> : <Raw row={row} />))}</ul>
-        </>
+          <ul>{day.rows.map((row) => (row.type === 'event' ? <Event key={row.id} row={row} /> : <Raw key={row.id} row={row} />))}</ul>
+        </Fragment>
       ))}
     </>
   );
@@ -134,9 +128,10 @@ function Empty({ empty }: { empty: EmptyFeed }) {
   );
 }
 
-export function EventsMain({ feed }: { feed: Feed }) {
+/** `current` is whether what is drawn is what the server last said; it is marked when it is not. */
+export function EventsMain({ feed, current }: { feed: Feed; current: boolean }) {
   return (
-    <main>
+    <main data-current={current ? undefined : 'false'}>
       <h1 class="visually-hidden">Events</h1>
       {feed.kind === 'sentence' && <p>{feed.text}</p>}
       {feed.kind === 'explanation' && (

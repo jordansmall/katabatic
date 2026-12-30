@@ -375,3 +375,22 @@ test('a line whose time no clock can show is carried as written, not thrown at',
   const late = written({ kind: 'stopping', at: 1e15 });
   assert.equal(feedDays(feed({ events: [late] }), parseQuery(''), NOW, 'UTC')[0]?.rows[0]?.type, 'raw');
 });
+
+test('a day is keyed by its date, not by its heading, so "Today" turning "Yesterday" keeps the same day', () => {
+  const entries = [stopping('2026-12-23T00:00:20Z'), stopping('2026-12-22T23:59:59Z')];
+  const page = feed({ events: entries });
+  const keys = (now: string) => feedDays(page, parseQuery(''), at(now), 'UTC').map((day) => day.key);
+  assert.deepEqual(keys('2026-12-23T12:00:00Z'), ['2026-12-23', '2026-12-22']);
+  assert.deepEqual(keys('2026-12-24T00:00:01Z'), ['2026-12-23', '2026-12-22']);
+});
+
+test('a day that could not be placed has a key of its own, and a date met twice is told apart', () => {
+  const now = at('2026-12-23T12:00:00Z');
+  const keys = (entries: Entry[]) => feedDays(feed({ events: entries }), parseQuery(''), now, 'UTC').map((day) => day.key);
+  assert.deepEqual(keys([{ ...stopping('2026-12-22T10:00:00Z'), id: 'not-an-id', at: undefined } as unknown as Entry]), ['unknown']);
+  // A clock stepping back over midnight splits one date into two runs.
+  assert.deepEqual(
+    keys([stopping('2026-12-22T10:00:00Z'), stopping('2026-12-21T10:00:00Z'), stopping('2026-12-22T09:00:00Z')]),
+    ['2026-12-22', '2026-12-21', '2026-12-22#2'],
+  );
+});

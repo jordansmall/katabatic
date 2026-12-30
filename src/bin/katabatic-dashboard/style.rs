@@ -398,6 +398,9 @@ header nav a { margin-right: 1.25rem; text-decoration: none; }
 header nav a:first-child { color: var(--text); font-weight: 600; }
 header nav a[aria-current] { color: var(--text); text-decoration: underline; text-underline-offset: 0.25em; }
 header p { margin: 0; }
+header p[role=\"status\"] { color: var(--text); font-weight: 600; }
+header p[role=\"status\"]:empty { position: absolute; }
+main[data-current=\"false\"] { opacity: 0.6; }
 header > div { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; align-items: baseline; }
 header > :not(nav) a, header > :not(nav) span[role=img] { padding: 0 0.6rem; border: 1px solid var(--hairline);
   border-radius: 999px; font-size: 0.8125rem; text-decoration: none; }
