@@ -5779,7 +5779,9 @@ in
 
   # The hand-written OpenAPI document of the Dashboard's private API against its golden
   # fixtures: each tests/fixtures/dashboard-api/<name>.json must satisfy the component schema
-  # named for it (live.json: Live), and a document that falls behind fails the build.
+  # named for it by the part of <name> before its first dot, capitalised (live.json: Live;
+  # accepted.abort.json: Accepted, so one component can have several examples), and a document
+  # that falls behind fails the build.
   dashboard-api-schema =
     let
       src = pkgs.lib.fileset.toSource {
@@ -5803,7 +5805,8 @@ in
         openapi-spec-validator "$doc"
         for fixture in ${src}/tests/fixtures/dashboard-api/*.json; do
           name=$(basename "$fixture" .json)
-          component=''${name^}
+          component=''${name%%.*}
+          component=''${component^}
           jq -e --arg c "$component" '.components.schemas | has($c)' "$doc" >/dev/null \
             || { echo "$name.json has no schema $component in the document"; exit 1; }
           # A root schema that refers into the document, so its own #/components refs resolve.
