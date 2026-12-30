@@ -132,7 +132,7 @@ function Empty({ empty }: { empty: EmptyFeed }) {
 export function EventsMain({ feed, current }: { feed: Feed; current: boolean }) {
   return (
     <main data-current={current ? undefined : 'false'}>
-      <h1 class="visually-hidden">Events</h1>
+      <h1 class="visually-hidden" tabIndex={-1}>Events</h1>
       {feed.kind === 'sentence' && <p>{feed.text}</p>}
       {feed.kind === 'explanation' && (
         <p>{feed.explanation.map((part) => (typeof part === 'string' ? part : <code>{part.code}</code>))}</p>

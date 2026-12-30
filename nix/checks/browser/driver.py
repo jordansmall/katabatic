@@ -1196,6 +1196,146 @@ def test_pressing_an_events_link_fetches_its_page_before_the_click_is_finished(h
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
 
 
+def test_focus_lands_on_the_events_heading_after_a_page_change_and_after_back(harness):
+    root = harness.state_root("events-focus-heading")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    box_built(root, child_id(3), "2026-01-02T12:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    link = page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True)
+    focused = "[document.activeElement.localName, document.activeElement.textContent]"
+
+    link.click()
+    expect(link).to_have_attribute("aria-current", "true")
+    assert page.evaluate(focused) == ["h1", "Events"], page.evaluate(focused)
+
+    page.go_back()
+    expect(link).not_to_have_attribute("aria-current", "true")
+    assert page.evaluate(focused) == ["h1", "Events"], page.evaluate(focused)
+
+
+def progress_bar_is_shown(page):
+    return page.evaluate(
+        "(() => { const bar = document.querySelector('.progress');"
+        " return bar !== null && bar.getBoundingClientRect().height > 0; })()"
+    )
+
+
+def test_a_progress_bar_shows_only_once_an_events_page_has_been_waited_for_past_300_ms(harness):
+    root = harness.state_root("events-progress")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    box_built(root, child_id(3), "2026-01-02T12:00:00Z")
+    box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    filters = page.locator('main nav[aria-label="Filter events"]')
+    demo = filters.get_by_role("link", name="demo", exact=True)
+    held = hold_list_requests(page)
+
+    demo.click()
+    wait_for_held(page, held, 1)
+    page.wait_for_timeout(100)
+    assert not progress_bar_is_shown(page), "the bar showed before the wait was long"
+    page.wait_for_timeout(350)
+    assert progress_bar_is_shown(page), "no bar after a wait past 300 ms"
+    held.pop().continue_()
+    page.unroute("**/api/v0/events*")
+    expect(demo).to_have_attribute("aria-current", "true")
+    assert not progress_bar_is_shown(page), "the bar stayed after the page arrived"
+
+    # A page fetched ahead of the click is there at once, so nothing is waited for.
+    page.evaluate(
+        "window.__bars = 0; new MutationObserver(() => {"
+        " if (document.querySelector('.progress')) window.__bars++; })"
+        ".observe(document.body, { childList: true, subtree: true })"
+    )
+    other = filters.get_by_role("link", name="another-project", exact=True)
+    other.focus()
+    page.wait_for_timeout(500)
+    other.click()
+    expect(other).to_have_attribute("aria-current", "true")
+    page.wait_for_timeout(450)
+    assert page.evaluate("window.__bars") == 0, "the bar showed for a page that was already there"
+
+
+def test_the_progress_bar_animates_only_where_motion_is_not_reduced(harness):
+    root = harness.state_root("events-progress-motion")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    url = harness.serve(root)
+
+    def running_while_waiting(reduced_motion):
+        page = harness.page(width=800, reduced_motion=reduced_motion)
+        page.goto(url + "/events?size=1")
+        feed_has_come(page)
+        held = hold_list_requests(page)
+        page.get_by_role("link", name="Older", exact=True).click()
+        wait_for_held(page, held, 1)
+        page.wait_for_timeout(450)
+        assert progress_bar_is_shown(page), "no bar after a wait past 300 ms"
+        return page.evaluate(
+            "(() => { const bar = document.querySelector('.progress'); const style = getComputedStyle(bar);"
+            " return [bar.getAnimations().length, style.animationName, style.transitionDuration]; })()"
+        )
+
+    assert running_while_waiting(reduced_motion=False)[0] > 0, "the bar does not move where motion is welcome"
+    assert running_while_waiting(reduced_motion=True) == [0, "none", "0s"]
+
+
+def tab_until(page, matches):
+    """Presses Tab until the focused element satisfies the JavaScript predicate `matches`."""
+    for _ in range(40):
+        page.keyboard.press("Tab")
+        if page.evaluate(f"({matches})(document.activeElement)"):
+            return
+    raise AssertionError("not reached by Tab")
+
+
+def test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its_heading(harness):
+    root = harness.state_root("events-keyboard")
+    box_built(root, child_id(1), "2026-01-02T10:00:00Z")
+    box_built(root, child_id(2), "2026-01-02T11:00:00Z")
+    box_built(root, child_id(3), "2026-01-02T12:00:00Z")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?size=2")
+    feed_has_come(page)
+    expect(page.locator('section[data-part="events"] li.event')).to_have_count(2)
+    page.evaluate("window.__marker = 'same document'")
+    named = lambda text: f"(el) => el.localName === 'a' && el.textContent === '{text}'"
+
+    # The Look menu is a disclosure in the header, before the page's own links.
+    tab_until(page, "(el) => el.localName === 'summary'")
+    page.keyboard.press("Enter")
+    assert page.evaluate("document.activeElement.parentElement.open"), "the menu did not open by keyboard"
+    page.keyboard.press("Enter")
+
+    tab_until(page, named("demo"))
+    page.keyboard.press("Enter")
+    expect(page.locator('main nav[aria-label="Filter events"] a[aria-current="true"]')).to_have_text("demo")
+    assert page.evaluate("document.activeElement.localName") == "h1"
+    # From the heading, Tab goes on into the page.
+    page.keyboard.press("Tab")
+    assert page.evaluate("document.activeElement.closest('nav')?.getAttribute('aria-label')") == "Filter events"
+
+    tab_until(page, named("Older"))
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
+    assert page.evaluate("document.activeElement.localName") == "h1"
+    assert page.url.startswith(url + "/events?size=2&project=demo&before="), page.url
+    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+
 def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole(harness):
     root = harness.state_root("events-left-to-the-browser")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
@@ -3918,6 +4058,10 @@ TESTS = [
     test_resting_the_pointer_on_an_events_link_fetches_its_page_before_the_click,
     test_focusing_an_events_link_fetches_its_page_before_it_is_followed,
     test_pressing_an_events_link_fetches_its_page_before_the_click_is_finished,
+    test_focus_lands_on_the_events_heading_after_a_page_change_and_after_back,
+    test_a_progress_bar_shows_only_once_an_events_page_has_been_waited_for_past_300_ms,
+    test_the_progress_bar_animates_only_where_motion_is_not_reduced,
+    test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its_heading,
     test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_other_pages_load_whole,
     test_a_hidden_events_page_makes_no_requests_and_asks_at_once_when_shown,
     test_stopping_the_server_marks_the_events_page_not_current_and_keeps_its_figures,

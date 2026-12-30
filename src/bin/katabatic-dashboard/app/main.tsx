@@ -10,6 +10,7 @@ import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { EventsMain } from './presentation/events.tsx';
 import { Header } from './presentation/header.tsx';
+import { Progress } from './presentation/progress.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -46,6 +47,9 @@ const poller = createPoller({
 let heard = now();
 let heardLive: Snapshot['live'] = poller.snapshot().live;
 
+// Whether the bar for a wait on a page is drawn; see `waitStarted`.
+let barOn = false;
+
 function draw(): void {
   if (!root) return;
   const snapshot = poller.snapshot();
@@ -61,6 +65,7 @@ function draw(): void {
     <>
       <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
       <EventsMain feed={view.feed} current={view.current} />
+      <Progress on={barOn} />
     </>,
     root,
   );
@@ -182,10 +187,34 @@ addEventListener('scroll', () => {
   scrolling = setTimeout(keepScroll, 150);
 });
 
+const BAR_MS = 300;
+let moves = 0;
+let barTimer: ReturnType<typeof setTimeout> | undefined;
+// A second wait begun while one is running joins it, so the bar counts from the first.
+function waitStarted(): void {
+  if (barOn || barTimer !== undefined) return;
+  barTimer = setTimeout(() => {
+    barTimer = undefined;
+    barOn = true;
+    draw();
+  }, BAR_MS);
+}
+function waitOver(): void {
+  clearTimeout(barTimer);
+  barTimer = undefined;
+  if (!barOn) return;
+  barOn = false;
+  draw();
+}
+
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
 // the history to; `null` is Back or Forward, which have already moved it.
 async function moveTo(search: string, href: string | null): Promise<void> {
+  const mine = ++moves;
+  waitStarted();
   const arrival = await router.navigate(search, eventsVersion());
+  // A navigation put aside by a newer one leaves the wait to it.
+  if (mine === moves) waitOver();
   if (arrival === null) return;
   // A list that could not be read is the browser's to try as an ordinary load.
   if (arrival.list.kind === 'refused') {
@@ -211,6 +240,8 @@ async function moveTo(search: string, href: string | null): Promise<void> {
   shownSearch = search;
   query = arrival.query;
   poller.navigate(arrival.query, arrival.list);
+  // So a screen reader announces the new page; the scroll is set below, not by the focus.
+  root?.querySelector('h1')?.focus({ preventScroll: true });
   const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
   scrollTo(0, href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }

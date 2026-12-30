@@ -681,6 +681,8 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   color: var(--muted); font: var(--log-font);
   white-space: pre-wrap; word-break: break-word;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
+.progress { position: fixed; top: 0; left: 0; right: 0; z-index: 3; height: 3px;
+  background: var(--text); pointer-events: none; }
 /* Only here: the page script removes a leaving card at once when it has no running
    animations, so reduced motion must leave none to wait for. */
 @media (prefers-reduced-motion: no-preference) {
@@ -688,6 +690,8 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   @keyframes fade-out { to { opacity: 0; } }
   [data-key][data-fade=\"in\"] { animation: fade-in 0.15s ease-out; }
   [data-key][data-fade=\"out\"] { animation: fade-out 0.15s ease-in forwards; }
+  @keyframes progress-pulse { from { opacity: 0.3; } }
+  .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
 "
 );
