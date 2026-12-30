@@ -307,13 +307,18 @@ fn events_answers_the_apps_page_with_a_strict_policy_linking_its_files_and_no_in
     assert!(!page.contains("<style"), "{page}");
     assert!(!page.contains(" style="), "{page}");
     let scripts = script_tags(page);
-    assert_eq!(scripts.len(), 2, "{page}");
+    assert_eq!(scripts.len(), 3, "{page}");
+    // Blocking and classic, so the reader's Look is on the page before it first draws.
     assert!(
-        scripts[0].starts_with("<script type=\"module\" src=\"/assets/app-"),
+        scripts[0].starts_with("<script src=\"/assets/first-frame-") && scripts[0].ends_with("\">"),
+        "{page}"
+    );
+    assert!(
+        scripts[1].starts_with("<script type=\"module\" src=\"/assets/app-"),
         "{page}"
     );
     assert_eq!(
-        scripts[1], "<script type=\"application/json\" id=\"live\">",
+        scripts[2], "<script type=\"application/json\" id=\"live\">",
         "{page}"
     );
     for (tag, name) in [("<script", "src"), ("<link", "href")] {
@@ -321,6 +326,24 @@ fn events_answers_the_apps_page_with_a_strict_policy_linking_its_files_and_no_in
         let asset = dashboard.get(path);
         assert!(asset.starts_with("HTTP/1.1 200"), "{path}: {asset}");
     }
+    for tag in &scripts[..2] {
+        let path = attribute(tag, "<script", "src").unwrap();
+        let asset = dashboard.get(path);
+        assert!(asset.starts_with("HTTP/1.1 200"), "{path}: {asset}");
+        assert!(
+            asset.contains("Content-Type: text/javascript; charset=utf-8\r\n"),
+            "{path}: {asset}"
+        );
+    }
+    let first_frame = attribute(page, "<script", "src").unwrap();
+    assert!(
+        page.find(first_frame).unwrap() < page.find("<link rel=\"stylesheet\"").unwrap(),
+        "{page}"
+    );
+    assert!(
+        page.find("<meta name=\"color-scheme\"").unwrap() < page.find(first_frame).unwrap(),
+        "the script edits the meta element, so it comes after it: {page}"
+    );
 }
 
 /// The text of the app page's inert Live block, as the page has it.
@@ -374,7 +397,7 @@ fn a_script_end_inside_the_live_view_cannot_end_the_inert_block() {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get("/events");
     let page = body_of(&response);
-    assert_eq!(script_tags(page).len(), 2, "{page}");
+    assert_eq!(script_tags(page).len(), 3, "{page}");
     let block = live_block(page);
     assert!(!block.contains('<'), "{block}");
     assert!(!block.contains('\u{2028}') && !block.contains('\u{2029}'));
@@ -383,7 +406,7 @@ fn a_script_end_inside_the_live_view_cannot_end_the_inert_block() {
 }
 
 #[test]
-fn the_apps_page_carries_the_look_the_theme_and_the_default_look_on_its_root_element() {
+fn the_apps_page_carries_only_the_configured_look_on_its_root_element_whatever_the_query_says() {
     let root = scratch("app-root");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let root_element = |target: &str| {
@@ -397,14 +420,11 @@ fn the_apps_page_carries_the_look_the_theme_and_the_default_look_on_its_root_ele
         plain, "<html lang=\"en\" data-default-look=\"ledger\">",
         "{plain}"
     );
-    let chosen = root_element("/events?look=gruvbox&theme=dark");
-    assert_eq!(
-        chosen,
-        "<html lang=\"en\" data-theme=\"dark\" data-look=\"gruvbox\" data-default-look=\"ledger\">",
-    );
+    // The reader's Look and theme are the browser's to apply, from storage and the link.
+    assert_eq!(root_element("/events?look=gruvbox&theme=dark"), plain);
     let response = dashboard.get("/events?theme=light");
     assert!(
-        body_of(&response).contains("<meta name=\"color-scheme\" content=\"light\">"),
+        body_of(&response).contains("<meta name=\"color-scheme\" content=\"light dark\">"),
         "{response}"
     );
     assert!(
@@ -422,12 +442,14 @@ fn the_apps_page_carries_the_look_the_theme_and_the_default_look_on_its_root_ele
             description.to_str().unwrap(),
         ],
     );
-    let response = described.get("/events");
-    let page = body_of(&response);
-    assert!(
-        page.contains("<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\">"),
-        "{page}"
-    );
+    for target in ["/events", "/events?look=gruvbox&theme=light"] {
+        let response = described.get(target);
+        let page = body_of(&response);
+        assert!(
+            page.contains("<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\">"),
+            "{target}: {page}"
+        );
+    }
 }
 
 #[test]

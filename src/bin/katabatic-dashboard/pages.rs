@@ -567,8 +567,8 @@ const APP_CONTENT_SECURITY_POLICY: &str = "default-src 'none'; script-src 'self'
     style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'self'; \
     frame-ancestors 'none'";
 
-/// The page the app draws: the Live view as an inert JSON block, the stylesheet and the bundle,
-/// with nothing inline that runs.
+/// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
+/// first-frame script and the bundle, with nothing inline that runs.
 fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime) -> Response {
     let live = api::live(state_root, actions, now).body;
     let live = String::from_utf8(live).expect("JSON is UTF-8");
@@ -578,19 +578,24 @@ fn app_page(state_root: &Path, query: &Query, actions: &Actions, now: SystemTime
         .replace('<', "\\u003c")
         .replace('\u{2028}', "\\u2028")
         .replace('\u{2029}', "\\u2029");
-    let (html_attr, scheme) = theme_attr(query);
-    let default_look = query.default_look().query_value();
+    // Only the configured default is drawn here: the first-frame script puts the reader's own
+    // Look and theme on the root element, from their storage and the link's `look`.
+    let configured = Query::parse("").with_default_look(query.default_look());
+    let (html_attr, scheme) = theme_attr(&configured);
+    let default_look = configured.default_look().query_value();
     let mut response = Response::html(
         200,
         format!(
             "<!doctype html>\n<html lang=\"en\"{html_attr}{} data-default-look=\"{default_look}\">\
              <head><meta charset=\"utf-8\">\n\
              <meta name=\"color-scheme\" content=\"{scheme}\">\n<title>Events</title>\n\
+             <script src=\"{}\"></script>\n\
              <link rel=\"stylesheet\" href=\"{}\">\n\
              <script type=\"module\" src=\"{}\"></script></head>\n\
              <body>\n<script type=\"application/json\" id=\"live\">{live}</script>\n\
              <div id=\"app\"></div>\n</body></html>\n",
-            look_attr(query),
+            look_attr(&configured),
+            assets::FIRST_FRAME.path,
             assets::STYLESHEET.path,
             assets::APP.path,
         ),

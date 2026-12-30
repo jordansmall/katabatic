@@ -472,6 +472,125 @@ def test_the_events_page_draws_the_feed_in_the_browsers_time_zone(harness):
     assert not refused, refused
 
 
+LOOKS = (
+    "ledger", "solarized", "catppuccin-frappe", "catppuccin-macchiato", "catppuccin-mocha",
+    "gruvbox", "tokyo-night", "tokyo-night-storm", "tokyo-night-moon", "dracula", "nord",
+    "nord-snow-storm",
+)
+
+
+def root_look(page):
+    """What `<html>` carries for the Look and the theme, and the colour scheme the page declares."""
+    return page.evaluate(
+        """() => ({
+            look: document.documentElement.dataset.look ?? null,
+            theme: document.documentElement.dataset.theme ?? null,
+            scheme: document.querySelector('meta[name="color-scheme"]').content,
+        })"""
+    )
+
+
+def test_a_remembered_look_and_theme_are_on_the_root_element_at_the_first_frame(harness):
+    root = harness.state_root("remembered-look")
+    url = harness.serve(root)
+    first = harness.page(width=800)
+    first.goto(url + "/events")
+    first.evaluate(
+        "() => { localStorage.setItem('katabatic.look', 'gruvbox');"
+        " localStorage.setItem('katabatic.theme', 'dark'); }"
+    )
+    # The same context, so the same storage; a fresh page, so the init script sees the first frame.
+    page = first.context.new_page()
+    page.add_init_script(
+        """
+        requestAnimationFrame(() => {
+            window.__first_frame = {
+                look: document.documentElement.dataset.look ?? null,
+                theme: document.documentElement.dataset.theme ?? null,
+                scheme: document.querySelector('meta[name="color-scheme"]')?.content ?? null,
+            };
+        });
+        """
+    )
+    refused = watch_for_refusals(page)
+    page.goto(url + "/events")
+    page.wait_for_function("window.__first_frame !== undefined")
+    seen = page.evaluate("window.__first_frame")
+    assert seen == {"look": "gruvbox", "theme": "dark", "scheme": "dark"}, seen
+    assert not refused, refused
+
+
+def test_with_nothing_remembered_the_configured_look_applies_and_a_remembered_ledger_beats_it(harness):
+    root = harness.state_root("configured-look")
+    description = json.loads(Path(os.environ["KATABATIC_DESCRIPTION"]).read_text())
+    description["host"]["dashboard"]["look"] = "dracula"
+    path = root.path.parent / "configured-look-description.json"
+    path.write_text(json.dumps(description))
+    url = harness.serve(root, path)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    assert root_look(page)["look"] == "dracula", root_look(page)
+    page.evaluate("() => localStorage.setItem('katabatic.look', 'ledger')")
+    page.reload()
+    assert root_look(page)["look"] is None, root_look(page)
+
+
+def test_a_look_in_the_link_applies_to_that_visit_and_leaves_the_remembered_one(harness):
+    root = harness.state_root("look-in-the-link")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    page.evaluate("() => localStorage.setItem('katabatic.look', 'dracula')")
+    page.goto(url + "/events?look=nord")
+    assert root_look(page)["look"] == "nord", root_look(page)
+    assert page.evaluate("localStorage.getItem('katabatic.look')") == "dracula"
+    page.goto(url + "/events")
+    assert root_look(page)["look"] == "dracula", root_look(page)
+
+
+def test_the_events_page_does_not_read_the_theme_from_the_query(harness):
+    root = harness.state_root("theme-in-the-link")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events?theme=dark")
+    assert root_look(page) == {"look": None, "theme": None, "scheme": "light dark"}, root_look(page)
+
+
+def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(harness):
+    root = harness.state_root("look-matrix")
+    url = harness.serve(root)
+    paint = """() => {
+        const body = getComputedStyle(document.body);
+        return [body.backgroundColor, body.color, getComputedStyle(document.documentElement).colorScheme];
+    }"""
+    page = harness.page(width=800)
+    drawn = page.context.new_page()
+    page.goto(url + "/events")
+    for scheme in ("light", "dark"):
+        page.emulate_media(color_scheme=scheme)
+        drawn.emulate_media(color_scheme=scheme)
+        for look in LOOKS:
+            for theme in ("auto", "light", "dark"):
+                query = "&".join(
+                    f"{key}={value}"
+                    for key, value in (("look", look), ("theme", theme))
+                    if value not in ("ledger", "auto")
+                )
+                drawn.goto(url + "/projects" + ("?" + query if query else ""))
+                wanted = drawn.evaluate(paint)
+                page.evaluate(
+                    """([look, theme]) => {
+                        localStorage.setItem('katabatic.look', look);
+                        if (theme === 'auto') localStorage.removeItem('katabatic.theme');
+                        else localStorage.setItem('katabatic.theme', theme);
+                    }""",
+                    [look, theme],
+                )
+                page.goto(url + "/events")
+                where = f"{look}, {theme}, {scheme} media"
+                assert page.evaluate(paint) == wanted, where
+
+
 def test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pixels(harness):
     root = harness.state_root("events-outline")
     for id, project, at in (
@@ -2781,6 +2900,11 @@ TESTS = [
     test_every_header_control_is_reachable_at_320_pixels,
     test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
     test_the_events_page_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_a_remembered_look_and_theme_are_on_the_root_element_at_the_first_frame,
+    test_with_nothing_remembered_the_configured_look_applies_and_a_remembered_ledger_beats_it,
+    test_a_look_in_the_link_applies_to_that_visit_and_leaves_the_remembered_one,
+    test_the_events_page_does_not_read_the_theme_from_the_query,
+    test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
     test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
