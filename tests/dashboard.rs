@@ -2144,7 +2144,7 @@ fn produce_api(root: &PathBuf) -> PathBuf {
         let mut answer = api_json(&dashboard, path);
         // Each version rests on the build, the files' inodes and times: it is its list's own
         // `ETag`, and only that is given.
-        for list in ["events", "projects"] {
+        for list in ["events", "projects", "history"] {
             if let Some(version) = answer.pointer_mut(&format!("/versions/{list}")) {
                 let tag = etag_of(&dashboard.get(&format!("/api/v0/{list}"))).to_string();
                 assert_eq!(*version, tag);
@@ -2189,6 +2189,45 @@ fn produce_api(root: &PathBuf) -> PathBuf {
         .unwrap();
     }
     let _ = fs::remove_dir_all(&child_root);
+    let history_root = api_golden_history_root();
+    let histories = Dashboard::start(&history_root, &["--listen", "127.0.0.1:0"]);
+    let before = format!("/api/v0/history?size=2&before={}", child_id_of(2));
+    let empty_root = scratch("api-golden-history-empty");
+    seed_events(
+        &empty_root,
+        &[(
+            "2026-01-03T01:00:00Z",
+            Event::Resumed {
+                project: "demo".into(),
+            },
+        )],
+    );
+    let empty = Dashboard::start(&empty_root, &["--listen", "127.0.0.1:0"]);
+    for (file, dashboard, path) in [
+        (
+            "history.json",
+            &histories,
+            "/api/v0/history?project=demo&size=2",
+        ),
+        ("history.all.json", &histories, "/api/v0/history"),
+        (
+            "history.failed.json",
+            &histories,
+            "/api/v0/history?failed=1",
+        ),
+        ("history.paged.json", &histories, before.as_str()),
+        ("history.empty.json", &empty, "/api/v0/history"),
+    ] {
+        let mut answer = api_json(dashboard, path);
+        // A Project's event is keyed by an identity the writer made fresh.
+        for row in answer["rows"].as_array_mut().unwrap() {
+            if row["row"] == "event" {
+                row["event"]["id"] = "01945f2c-0000-7000-8000-0000000000e0".into();
+            }
+        }
+        let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
+        fs::write(produced.join(file), text).unwrap();
+    }
     produce_actions(&produced);
     produced
 }
@@ -2413,6 +2452,7 @@ fn the_private_api_serves_its_own_openapi_document() {
         ("/api/v0/events", "Events"),
         ("/api/v0/projects", "Projects"),
         ("/api/v0/children/{id}", "Child"),
+        ("/api/v0/history", "History"),
     ] {
         assert_eq!(
             paths[path]["get"]["responses"]["200"]["content"]["application/json"]["schema"]["$ref"],
@@ -2435,6 +2475,7 @@ fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
         "/api/v0/events",
         "/api/v0/projects",
         "/api/v0/children/{id}",
+        "/api/v0/history",
     ] {
         let get = &document["paths"][path]["get"];
         let conditional: Vec<_> = get["parameters"]
@@ -2479,10 +2520,11 @@ fn the_openapi_document_describes_the_etag_the_build_header_and_the_versions() {
     assert_eq!(versions["additionalProperties"], false, "{versions}");
     assert_eq!(
         versions["required"],
-        serde_json::json!(["events", "projects"])
+        serde_json::json!(["events", "projects", "history"])
     );
     assert_eq!(versions["properties"]["events"]["type"], "string");
     assert_eq!(versions["properties"]["projects"]["type"], "string");
+    assert_eq!(versions["properties"]["history"]["type"], "string");
     assert!(
         document["components"]["schemas"]["Live"]["required"]
             .as_array()
@@ -15589,6 +15631,293 @@ fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_a
     assert_eq!(child["result"], serde_json::Value::Null, "{child}");
 }
 
+/// `ended`, a `child-ended`, as settled: the issue it worked, the reason it gave, and the
+/// pull request and why it recorded.
+fn settled(
+    mut ended: Event,
+    issue: Option<&str>,
+    settle: Option<&str>,
+    pr: Option<&str>,
+    note_why: Option<&str>,
+) -> Event {
+    let Event::ChildEnded {
+        issue: found_issue,
+        settle_reason,
+        pr_url,
+        why,
+        ..
+    } = &mut ended
+    else {
+        unreachable!("not a ChildEnded event")
+    };
+    *found_issue = issue.map(Into::into);
+    *settle_reason = settle.map(Into::into);
+    *pr_url = pr.map(Into::into);
+    *why = note_why.map(Into::into);
+    ended
+}
+
+/// A State root whose History holds, oldest first, a completed Child of `demo` that merged its
+/// pull request, a research Child of `demo` that gave a verdict, and a failed Child of `other`.
+fn history_root(name: &str) -> PathBuf {
+    let root = scratch(name);
+    let done = |project: &str, child: u64, outcome: &str| {
+        child_ended_event(project, child, "/l/c.log", Some(outcome), &[])
+    };
+    seed_events(
+        &root,
+        &[
+            ("2026-01-03T01:00:00Z", child_started("demo", 1, 1, "work")),
+            (
+                "2026-01-03T01:09:05Z",
+                settled(
+                    done("demo", 1, "complete"),
+                    Some("212"),
+                    Some("merged"),
+                    Some("https://forge.test/o/r/pull/41"),
+                    None,
+                ),
+            ),
+            (
+                "2026-01-03T01:09:30Z",
+                Event::Resumed {
+                    project: "demo".into(),
+                },
+            ),
+            (
+                "2026-01-03T01:10:00Z",
+                child_started("demo", 1, 2, "research"),
+            ),
+            (
+                "2026-01-03T01:10:30Z",
+                settled(
+                    done("demo", 2, "complete"),
+                    None,
+                    Some("verdict"),
+                    None,
+                    Some("verdict recommend"),
+                ),
+            ),
+            ("2026-01-03T01:11:00Z", child_started("other", 1, 3, "work")),
+            ("2026-01-03T01:12:00Z", done("other", 3, "stalled-for-good")),
+        ],
+    );
+    root
+}
+
+/// `ended`, a `child-ended`, whose reason is `reason`.
+fn with_reason(mut ended: Event, reason: &str) -> Event {
+    let Event::ChildEnded { reason: found, .. } = &mut ended else {
+        unreachable!("not a ChildEnded event")
+    };
+    *found = Some(reason.into());
+    ended
+}
+
+/// `history_root` with two Children of `demo` that finished before them (one that found nothing to
+/// do, one that left its pull request open and saw it merged later) and the status file's
+/// Tracker for `demo`.
+fn api_golden_history_root() -> PathBuf {
+    let root = history_root("api-golden-history");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-03T00:50:00Z", child_started("demo", 1, 4, "work")),
+            (
+                "2026-01-03T00:55:00Z",
+                with_reason(
+                    child_ended_event("demo", 4, "/l/c.log", None, &[]),
+                    "nothing-to-do",
+                ),
+            ),
+            ("2026-01-03T00:56:00Z", child_started("demo", 1, 5, "work")),
+            (
+                "2026-01-03T00:58:00Z",
+                settled(
+                    child_ended_event("demo", 5, "/l/c.log", Some("complete"), &[]),
+                    Some("9"),
+                    Some("manual"),
+                    Some("https://forge.test/o/r/pull/43"),
+                    None,
+                ),
+            ),
+            (
+                "2026-01-03T01:30:00Z",
+                Event::PrMerged {
+                    project: "demo".into(),
+                    slot: None,
+                    child: None,
+                    child_id: None,
+                    issue: "9".into(),
+                    pr_url: Some("https://forge.test/o/r/pull/43".into()),
+                    late: true,
+                },
+            ),
+        ],
+    );
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![
+            tracked_project("demo", "github"),
+            project_status("other"),
+        ]),
+    )
+    .unwrap();
+    root
+}
+
+#[test]
+fn the_history_resource_answers_the_finished_children_newest_first_with_their_facts() {
+    let root = history_root("api-history");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let history = api_json(&dashboard, "/api/v0/history");
+
+    let rows = history["rows"].as_array().unwrap();
+    let projects: Vec<_> = rows.iter().map(|row| row["project"].clone()).collect();
+    assert_eq!(projects, ["other", "demo", "demo"], "{history}");
+    assert!(rows.iter().all(|row| row["row"] == "child"), "{history}");
+    let other = &rows[0];
+    assert_eq!(other["id"], child_id_of(3));
+    assert_eq!(other["number"], 3);
+    assert_eq!(other["result"]["went"], "failed");
+    assert_eq!(other["started"], 1_767_402_660);
+    assert_eq!(other["ended"], 1_767_402_720);
+    assert_eq!(other["duration"], 60);
+    let research = &rows[1];
+    assert_eq!(
+        research["kind"],
+        serde_json::json!({ "case": "known", "word": "research" })
+    );
+    assert_eq!(research["result"]["verdict"], "recommend");
+    assert_eq!(research["settleReason"], "verdict");
+    let work = &rows[2];
+    assert_eq!(work["issue"], "212");
+    assert_eq!(work["settleReason"], "merged");
+    assert_eq!(work["mergedLater"], false);
+    assert_eq!(work["pr"], 41);
+}
+
+#[test]
+fn the_history_resource_gives_a_projects_own_events_among_its_children_by_when_they_happened() {
+    let root = history_root("api-history-events");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let history = api_json(&dashboard, "/api/v0/history?project=demo");
+
+    let rows = history["rows"].as_array().unwrap();
+    let shape: Vec<_> = rows
+        .iter()
+        .map(|row| match row["row"].as_str().unwrap() {
+            "child" => row["number"].to_string(),
+            kind => kind.to_string(),
+        })
+        .collect();
+    assert_eq!(shape, ["2", "event", "1"], "{history}");
+    let event = &rows[1];
+    assert_eq!(event["at"], 1_767_402_570);
+    assert_eq!(event["event"]["kind"], "resumed");
+    assert_eq!(event["event"]["project"], "demo");
+    assert_eq!(
+        history["filter"],
+        serde_json::json!({ "project": "demo", "failed": false })
+    );
+    assert_eq!(history["projects"], serde_json::json!(["demo", "other"]));
+
+    let failures = api_json(&dashboard, "/api/v0/history?project=demo&failed=1");
+    assert_eq!(failures["rows"], serde_json::json!([]), "{failures}");
+    assert_eq!(
+        failures["filter"],
+        serde_json::json!({ "project": "demo", "failed": true })
+    );
+}
+
+#[test]
+fn the_history_resource_pages_with_an_older_cursor_and_runs_through_a_named_child() {
+    let root = history_root("api-history-paging");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let first = api_json(&dashboard, "/api/v0/history?size=2");
+
+    assert_eq!(first["rows"].as_array().unwrap().len(), 2, "{first}");
+    assert_eq!(first["older"], child_id_of(2));
+    assert_eq!(first["paged"], false);
+    assert_eq!(first["size"], 2);
+    let rest = api_json(
+        &dashboard,
+        &format!("/api/v0/history?size=2&before={}", child_id_of(2)),
+    );
+    assert_eq!(rest["rows"][0]["number"], 1, "{rest}");
+    assert_eq!(rest["older"], serde_json::Value::Null);
+    assert_eq!(rest["paged"], true);
+
+    let through = api_json(
+        &dashboard,
+        &format!("/api/v0/history?size=1&through={}", child_id_of(2)),
+    );
+    assert_eq!(through["rows"].as_array().unwrap().len(), 2, "{through}");
+    assert_eq!(through["through"], child_id_of(2));
+    assert_eq!(through["older"], child_id_of(2));
+    assert_eq!(through["capped"], false);
+    assert_eq!(through["cap"], 1000);
+}
+
+#[test]
+fn the_history_resource_is_versioned_by_what_it_reads_and_not_modified_for_a_client_holding_it() {
+    let root = history_root("api-history-version");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/history")).to_string();
+
+    let held = conditional_get(&dashboard, "/api/v0/history?size=1", &tag);
+    assert!(held.starts_with("HTTP/1.1 304 Not Modified\r\n"), "{held}");
+    assert_eq!(header_of(&held, "ETag"), Some(tag.as_str()));
+    assert_eq!(body_of(&held), "");
+    assert_ne!(tag, etag_of(&dashboard.get("/api/v0/events")));
+
+    seed_events(
+        &root,
+        &[("2026-01-03T01:13:00Z", child_started("other", 2, 4, "work"))],
+    );
+    let after = dashboard.get("/api/v0/history");
+    assert!(after.starts_with("HTTP/1.1 200"), "{after}");
+    assert_ne!(etag_of(&after), tag);
+    assert!(!conditional_get(&dashboard, "/api/v0/history", &tag).starts_with("HTTP/1.1 304"));
+}
+
+#[test]
+fn the_history_resource_gives_the_trackers_the_status_names_and_says_when_the_events_are_unreadable()
+ {
+    let root = history_root("api-history-trackers");
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![
+            tracked_project("demo", "github"),
+            project_status("other"),
+        ]),
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let history = api_json(&dashboard, "/api/v0/history");
+
+    assert_eq!(
+        history["trackers"],
+        serde_json::json!({ "demo": { "name": "github", "scope": "owner/repo" } })
+    );
+
+    let empty = scratch("api-history-missing");
+    let dashboard = Dashboard::start(&empty, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get("/api/v0/history");
+    assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert!(header_of(&response, "ETag").is_none(), "{response}");
+    assert!(
+        header_of(&response, "X-Katabatic-Build").is_some(),
+        "{response}"
+    );
+}
+
 /// A GET of `path` that says it already holds `if_none_match`.
 fn conditional_get(dashboard: &Dashboard, path: &str, if_none_match: &str) -> String {
     dashboard.request(&format!(
@@ -15833,7 +16162,9 @@ fn the_live_view_carries_the_events_lists_version_as_its_etag_and_it_moves_with_
         // Each list's own version, as that list's resource gives it.
         let projects = etag_of(&dashboard.get("/api/v0/projects")).to_string();
         assert_eq!(live["versions"]["projects"], projects, "{live}");
-        assert_eq!(live["versions"].as_object().unwrap().len(), 2, "{live}");
+        let history = etag_of(&dashboard.get("/api/v0/history")).to_string();
+        assert_eq!(live["versions"]["history"], history, "{live}");
+        assert_eq!(live["versions"].as_object().unwrap().len(), 3, "{live}");
         held
     };
     let first = listed(&dashboard);

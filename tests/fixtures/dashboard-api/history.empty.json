@@ -1,0 +1,15 @@
+{
+  "cap": 1000,
+  "capped": false,
+  "filter": {
+    "failed": false,
+    "project": null
+  },
+  "older": null,
+  "paged": false,
+  "projects": [],
+  "rows": [],
+  "size": 100,
+  "through": null,
+  "trackers": {}
+}

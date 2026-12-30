@@ -1,0 +1,50 @@
+{
+  "cap": 1000,
+  "capped": false,
+  "filter": {
+    "failed": true,
+    "project": null
+  },
+  "older": null,
+  "paged": false,
+  "projects": [
+    "demo",
+    "other"
+  ],
+  "rows": [
+    {
+      "duration": 60,
+      "ended": 1767402720,
+      "id": "01945f2c-0000-7000-8000-000000000003",
+      "issue": null,
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": false,
+      "number": 3,
+      "pr": null,
+      "project": "other",
+      "result": {
+        "outcome": {
+          "case": "unknown",
+          "written": "stalled-for-good"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "failed"
+      },
+      "row": "child",
+      "settleReason": null,
+      "started": 1767402660
+    }
+  ],
+  "size": 100,
+  "through": null,
+  "trackers": {
+    "demo": {
+      "name": "github",
+      "scope": "owner/repo"
+    }
+  }
+}

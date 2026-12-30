@@ -422,6 +422,82 @@
         }
       }
     },
+    "/api/v0/history": {
+      "get": {
+        "summary": "The Ledger's History: the Children that have finished, with the Project's own events among them.",
+        "description": "Answered from the Events database's reading of the finished Children, and the status file's Trackers. Rows run newest first, each Child by its end. A Project's own Requests and pauses are among them, by when they happened, only when the page is narrowed to one Project and not to failures only. Its version has its own ETag, the same whatever the query, which the Live view's versions.history also gives.",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "query",
+            "description": "Only this Project's Children. Compared as received, never percent-decoded. Empty is the same as absent.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "failed",
+            "in": "query",
+            "description": "Only Children that failed, when this is exactly 1.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "size",
+            "in": "query",
+            "description": "How many Children a page holds: at most 1000. A value that is not all decimal digits, or is 0, or is absent, is 100.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "The identity of the Child the page comes after, for the next older page: the older of the page before. A value that is not a canonical lower-case UUIDv7, or names no Child History shows, starts from the newest.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "through",
+            "in": "query",
+            "description": "The identity of the oldest Child to load: the page runs down to and including it whatever size is, held to cap Children. A value that is not a canonical lower-case UUIDv7 is ignored; one that names no Child History shows runs the page to cap.",
+            "schema": { "type": "string" }
+          },
+          {
+            "name": "If-None-Match",
+            "in": "header",
+            "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
+            "schema": { "type": "string" }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A page of History.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/History" }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified: the ETag sent in If-None-Match is the current one. The body is empty.",
+            "headers": {
+              "ETag": { "$ref": "#/components/headers/ETag" },
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            }
+          },
+          "503": {
+            "description": "The Events database cannot be read. It has no ETag.",
+            "headers": {
+              "X-Katabatic-Build": { "$ref": "#/components/headers/XKatabaticBuild" }
+            },
+            "content": {
+              "application/json": {
+                "schema": { "$ref": "#/components/schemas/NotAvailable" }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/v0/openapi.json": {
       "get": {
         "summary": "This document.",
@@ -739,7 +815,7 @@
             "description": "The current version of each list a page reads, so a page that polls this view asks for a list only when its version moves. Keyed by list.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["events", "projects"],
+            "required": ["events", "projects", "history"],
             "properties": {
               "events": {
                 "description": "The ETag /api/v0/events gives now, quotes included, so it can be sent back as If-None-Match. The same whatever the query. It is given even while the Events database cannot be read and the list has no ETag of its own.",
@@ -747,6 +823,10 @@
               },
               "projects": {
                 "description": "The ETag /api/v0/projects gives now, quotes included, so it can be sent back as If-None-Match.",
+                "type": "string"
+              },
+              "history": {
+                "description": "The ETag /api/v0/history gives now, quotes included, so it can be sent back as If-None-Match. The same whatever the query. It is given even while the Events database cannot be read.",
                 "type": "string"
               }
             }
@@ -2452,6 +2532,139 @@
           "readable": {
             "description": "Whether the log reads as rows: true only for a present Pass log whose end holds a JSON object. A Child log never reads as rows.",
             "type": "boolean"
+          }
+        }
+      },
+      "History": {
+        "description": "A page of History, with the selection the Ledger's History would have applied to the query.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "rows", "filter", "projects", "trackers", "size", "through", "older", "paged", "capped", "cap"
+        ],
+        "properties": {
+          "rows": {
+            "description": "Newest first: each Child under its end, and each of the Project's own events by when it happened.",
+            "type": "array",
+            "items": { "$ref": "#/components/schemas/HistoryRow" }
+          },
+          "filter": {
+            "description": "The filter as applied: an empty project is absent, and failed is on only for exactly 1.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project", "failed"],
+            "properties": {
+              "project": { "type": ["string", "null"] },
+              "failed": { "type": "boolean" }
+            }
+          },
+          "projects": {
+            "description": "The Projects of every finished Child, sorted, before the filter narrowed them: the choices a filter offers. A name is as the Events database has it, so one that would need percent-encoding in a query is listed too.",
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
+          },
+          "trackers": {
+            "description": "The Tracker of each Project the status file names one for, by Project, which a row's issue is a page of. Empty when there is no status to read it from.",
+            "type": "object",
+            "additionalProperties": { "$ref": "#/components/schemas/Tracker" }
+          },
+          "size": { "type": "integer", "minimum": 0 },
+          "through": {
+            "description": "The through the query named, when it has the shape of an identity; whether it names a Child History shows is for older and capped to say.",
+            "type": ["string", "null"]
+          },
+          "older": {
+            "description": "The id to ask before with for the next older page; null when no older Child follows.",
+            "type": ["string", "null"]
+          },
+          "paged": {
+            "description": "Whether the page follows a before that named a Child History shows.",
+            "type": "boolean"
+          },
+          "capped": {
+            "description": "Whether reading stopped at cap Children with more still to read at or above through.",
+            "type": "boolean"
+          },
+          "cap": {
+            "description": "The most Children one answer holds, whatever size and through ask.",
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "HistoryRow": {
+        "description": "A finished Child, or one of a Project's own events, told apart by row.",
+        "oneOf": [
+          { "$ref": "#/components/schemas/HistoryChild" },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["row", "at", "event"],
+            "properties": {
+              "row": { "const": "event" },
+              "at": {
+                "description": "Null when the event's time does not read.",
+                "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
+              },
+              "event": {
+                "description": "A Request or pause of the Project, as the Events resource gives it; a line that is not an interpreted event has no row.",
+                "$ref": "#/components/schemas/FeedEntry"
+              }
+            }
+          }
+        ]
+      },
+      "HistoryChild": {
+        "description": "One finished Child, with every fact its row rests on.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "row", "id", "project", "number", "kind", "issue", "started", "ended", "duration", "result",
+          "settleReason", "mergedLater", "pr"
+        ],
+        "properties": {
+          "row": { "const": "child" },
+          "id": {
+            "description": "The identity the Events database keys the Child by, which /api/v0/children/{id} answers when it is plain; null when it has none.",
+            "type": ["string", "null"]
+          },
+          "project": { "type": "string" },
+          "number": { "type": "integer", "minimum": 0 },
+          "kind": {
+            "description": "Null when the Events database records none.",
+            "oneOf": [{ "$ref": "#/components/schemas/Word" }, { "type": "null" }]
+          },
+          "issue": {
+            "description": "The issue it claimed, as written, which is a number on the Trackers that have one; null when it claimed none.",
+            "type": ["string", "null"]
+          },
+          "started": {
+            "description": "Null when no start reads.",
+            "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
+          },
+          "ended": {
+            "description": "Null when no end reads. For a leftover the next run found gone, when it was noticed.",
+            "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
+          },
+          "duration": {
+            "description": "Seconds from start to end; null when either is missing or the end is before the start.",
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "result": { "$ref": "#/components/schemas/ChildResult" },
+          "settleReason": {
+            "description": "The reason its end settled on, as written, which names what became of its pull request: merged, auto-merge-enqueued, manual, merge-guard-hit, merge-guard-check-error, tuning-provenance, merge-blocked or verdict; another is a newer build's. Null when it gave none.",
+            "type": ["string", "null"]
+          },
+          "mergedLater": {
+            "description": "Whether a late pr-merged for its Project and issue came after it ended.",
+            "type": "boolean"
+          },
+          "pr": {
+            "description": "The number of its pull request; null when it has none, or its URL gives none.",
+            "type": ["integer", "null"],
+            "minimum": 0
           }
         }
       },
