@@ -26,6 +26,7 @@
         fileset = inputs.nixpkgs.lib.fileset.unions [
           ./Cargo.toml
           ./Cargo.lock
+          ./build.rs
           ./src
           # The Dashboard's tests read it with `include_str!`.
           ./nix/configuration/looks.json
