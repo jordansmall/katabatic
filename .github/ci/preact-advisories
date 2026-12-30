@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Exits 0 iff GitHub's advisory database lists no published advisory covering `preact@<version>`,
+# 1 if one does (listed on stdout), 2 on bad usage, 3 when the gh query fails.
+set -euo pipefail
+
+if [ "$#" -ne 1 ] || [[ ! $1 =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?([+][0-9A-Za-z.-]+)?$ ]]; then
+  echo "usage: preact-advisories <version>   (e.g. 11.3.0)" >&2
+  exit 2
+fi
+version=$1
+
+# An empty version would query `affects=preact@`, which means something else, hence the check
+# above. A gh failure exits 3 rather than reading as "no advisories" or as a covered version.
+# gh applies --jq itself, so each advisory is one TSV line.
+found=$(gh api --method GET /advisories \
+  -f ecosystem=npm -f "affects=preact@$version" --paginate \
+  --jq '.[] | [.ghsa_id, .severity, .summary, .html_url] | @tsv') || {
+  echo "the advisory query for preact@$version failed" >&2
+  exit 3
+}
+
+if [ -n "$found" ]; then
+  echo "preact@$version is covered by published advisories:"
+  echo "$found"
+  exit 1
+fi
+echo "no published advisory covers preact@$version"
