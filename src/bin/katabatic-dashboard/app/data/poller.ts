@@ -1,0 +1,150 @@
+// The Live view and the page's list as the page last knew them, kept up to date by asking the API.
+// Nothing here knows Preact; a subscriber is told of each change and reads the snapshot.
+
+import type { Live } from '../meaning/live.ts';
+import type { PageQuery } from '../meaning/query.ts';
+import { loadEvents, type FeedAnswer } from './feed.ts';
+import { realFetch, type Fetch } from './fetch.ts';
+import { loadLive } from './live.ts';
+
+/** What the page knows, and whether it is still so. */
+export type Snapshot = { live: Live | null; list: FeedAnswer | null; current: boolean };
+
+export type Timer = { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
+
+export type PollerDeps = {
+  query: PageQuery;
+  timer: Timer;
+  visible: () => boolean;
+  /** What the page was served with: the inlined Live view, and the list's first answer if it is already here. */
+  live: Live | null;
+  list: FeedAnswer | null;
+  get?: Fetch;
+};
+
+const PERIOD_MS = 1000;
+
+export function createPoller(deps: PollerDeps) {
+  const get = deps.get ?? realFetch;
+  // Whether the last ask of each was answered; the page is current only when both were.
+  let liveHeard = true;
+  let listHeard = !(deps.list?.kind === 'refused' && deps.list.why === 'failed');
+  let snapshot: Snapshot = { live: deps.live, list: deps.list, current: listHeard };
+  let told = snapshot;
+  let liveEtag: string | null = null;
+  // The version the list on show is of: its own ETag, which is what the Live view's `versions.events` names.
+  let listVersion: string | null = deps.list?.kind === 'page' ? deps.list.etag : null;
+  // The version Live named when the list answered "same". The list on show is current at its own tag, not at that
+  // one, so `listVersion` stays; this only stops the same question being put every second until Live names another.
+  let sameFor: string | null = null;
+  let chain: Promise<void> = Promise.resolve();
+  let wait: unknown = null;
+  let started = false;
+  const listeners = new Set<(snapshot: Snapshot) => void>();
+
+  const update = (next: Partial<Snapshot>): void => {
+    snapshot = { ...snapshot, ...next, current: liveHeard && listHeard };
+  };
+
+  // Told only of what differs from what it was last told, once for all that one round of asking changed:
+  // an answer of "same", or the same Live view again, is not news.
+  const announce = (): void => {
+    const same =
+      told.list === snapshot.list &&
+      told.current === snapshot.current &&
+      JSON.stringify(told.live) === JSON.stringify(snapshot.live);
+    if (same) return;
+    told = snapshot;
+    for (const listener of listeners) listener(snapshot);
+  };
+
+  const schedule = (): void => {
+    if (!started || !deps.visible() || wait !== null) return;
+    wait = deps.timer.set(() => {
+      wait = null;
+      void run();
+    }, PERIOD_MS);
+  };
+
+  // The next ask is waited for from when this one settles, so a slow server is never asked faster than it answers.
+  const run = (): Promise<void> => (chain = enqueue(poll).then(schedule));
+
+  // One request at a time: whatever asks while another is out waits for it.
+  const enqueue = (job: () => Promise<void>): Promise<void> => (chain = chain.then(job));
+
+  async function poll(): Promise<void> {
+    await ask();
+    announce();
+  }
+
+  async function ask(): Promise<void> {
+    const answer = await loadLive(liveEtag ?? undefined, get);
+    liveHeard = answer.kind !== 'failed';
+    if (answer.kind === 'live') {
+      liveEtag = answer.etag;
+      update({ live: answer.live });
+    } else {
+      update({});
+    }
+    if (answer.kind !== 'failed' && snapshot.live) await syncList(snapshot.live.versions.events);
+  }
+
+  /** Asks for the list when `wanted`, the version the server now names, is not the one the list on show is of. */
+  async function syncList(wanted: string): Promise<void> {
+    if (wanted === listVersion || wanted === sameFor) return;
+    const answer = await loadEvents(deps.query, listVersion ?? undefined, get);
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    if (answer.kind === 'same') sameFor = wanted;
+    if (answer.kind === 'same' || failed) {
+      // What the page last knew stays on show; the refusal is shown only when it knew nothing.
+      update(failed && snapshot.list === null ? { list: answer } : {});
+      return;
+    }
+    sameFor = null;
+    // A list the server gave no version for, or none at all, is not asked for again until the version moves.
+    listVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
+    update({ list: answer });
+  }
+
+  return {
+    snapshot: (): Snapshot => snapshot,
+    subscribe(listener: (snapshot: Snapshot) => void): () => void {
+      listeners.add(listener);
+      return () => listeners.delete(listener);
+    },
+    start(): void {
+      started = true;
+      schedule();
+    },
+    /** To be called on `visibilitychange`: nothing is asked while hidden, and the page asks at once when shown. */
+    visibilityChanged(): void {
+      if (!started) return;
+      if (wait !== null) deps.timer.clear(wait);
+      wait = null;
+      if (deps.visible()) void run();
+    },
+    /**
+     * The server's version of the list, however it came to be known: the poller's own asks end here, and so could
+     * a push of the same versions. The list is asked for if the version differs from the one on show.
+     */
+    versionMoved(events: string): void {
+      void enqueue(async () => {
+        await syncList(events);
+        announce();
+      });
+    },
+    /** The page's own first answer for the list, if it arrives after the poller started; ignored if the poller got there first. */
+    seedList(answer: FeedAnswer): void {
+      if (snapshot.list !== null) return;
+      const failed = answer.kind === 'refused' && answer.why === 'failed';
+      listHeard = !failed;
+      sameFor = null;
+      listVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.events ?? null);
+      update({ list: answer });
+      announce();
+    },
+    /** Settles once every request asked for so far has been answered. */
+    idle: (): Promise<void> => chain,
+  };
+}
