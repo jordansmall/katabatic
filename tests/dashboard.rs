@@ -1495,6 +1495,26 @@ fn api_golden_root() -> PathBuf {
         "2026-01-03T01:02:00Z",
         "{\"schema\":1,\"at\":",
     );
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(api_live_projects()),
+    )
+    .unwrap();
+    // What only a newer build writes, which the writer cannot.
+    let file = root.join(status::FILE);
+    let mut document: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&file).unwrap()).unwrap();
+    document["projects"]
+        .as_array_mut()
+        .unwrap()
+        .push(serde_json::json!({
+            "name": "odd",
+            "enabled": true,
+            "held": [{ "cause": "from-the-future", "see": "https://forge.test/x" }, { "cause": 7 }],
+            "pause": { "origin": { "via": "pigeon" }, "ends": "2026-01-02T03:04:05Z" },
+        }));
+    fs::write(&file, document.to_string()).unwrap();
     root
 }
 
@@ -1600,7 +1620,10 @@ fn the_fact_scan_finds_a_url_markup_and_a_time_but_not_a_quoted_line() {
 }
 
 /// The private API's resources, each as its fixture file and its path.
-const API_RESOURCES: &[(&str, &str)] = &[("events.json", "/api/v0/events?routine=1")];
+const API_RESOURCES: &[(&str, &str)] = &[
+    ("events.json", "/api/v0/events?routine=1"),
+    ("live.json", "/api/v0/live"),
+];
 
 /// What the Dashboard answers for each resource of the private API, one file per resource, as
 /// pretty JSON so a change to a resource reads as a change to the fixture.
@@ -1608,7 +1631,12 @@ fn produce_api(root: &PathBuf) -> PathBuf {
     let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
     let produced = scratch("api-produced");
     for (file, path) in API_RESOURCES {
-        let answer = api_json(&dashboard, path);
+        let mut answer = api_json(&dashboard, path);
+        // The age is the one fact that depends on the clock the Dashboard reads.
+        if let Some(age) = answer.pointer_mut("/status/age") {
+            assert!(age.is_u64(), "age is not seconds: {age}");
+            *age = 0.into();
+        }
         let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
         fs::write(produced.join(file), text).unwrap();
     }
@@ -15180,4 +15208,218 @@ fn the_events_resource_selects_what_the_events_page_selects() {
             "{query}"
         );
     }
+}
+
+#[test]
+fn the_live_resource_with_no_status_file_says_it_is_missing() {
+    let root = scratch("api-live-missing");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = api_json(&dashboard, "/api/v0/live");
+    assert_eq!(
+        live,
+        serde_json::json!({
+            "status": { "unreadable": "missing" },
+            "actions": false,
+            "projects": [],
+        })
+    );
+}
+
+#[test]
+fn the_live_resource_says_a_status_file_that_cannot_be_read_is_not_json_or_unreadable() {
+    type Prepare<'a> = &'a dyn Fn(&Path);
+    let cases: [(&str, Prepare, &str); 2] = [
+        (
+            "api-live-not-json",
+            &|root| fs::write(root.join(status::FILE), "{not json").unwrap(),
+            "not-json",
+        ),
+        // A directory where the file belongs is found but cannot be read.
+        (
+            "api-live-unreadable",
+            &|root| fs::create_dir(root.join(status::FILE)).unwrap(),
+            "unreadable",
+        ),
+    ];
+    for (label, prepare, why) in cases {
+        let root = scratch(label);
+        prepare(&root);
+        let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+        let live = api_json(&dashboard, "/api/v0/live");
+        assert_eq!(live["status"], serde_json::json!({ "unreadable": why }));
+        assert_eq!(live["projects"], serde_json::json!([]), "{label}");
+    }
+}
+
+fn epoch_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+}
+
+#[test]
+fn the_live_resource_gives_when_the_status_was_written_and_its_age_in_seconds() {
+    let root = scratch("api-live-age");
+    status::write(&root, seconds_ago(90), &status_of_projects(vec![])).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let before = epoch_now();
+    let live = api_json(&dashboard, "/api/v0/live");
+    let after = epoch_now();
+
+    let written = live["status"]["written"].as_u64().unwrap();
+    let age = live["status"]["age"].as_u64().unwrap();
+    assert!((before - 90..=after - 90).contains(&written), "{live}");
+    assert!((90..=after - written).contains(&age), "{live}");
+    assert_eq!(live["status"].as_object().unwrap().len(), 2, "{live}");
+}
+
+#[test]
+fn the_live_resource_gives_no_age_for_a_status_with_no_time_and_none_for_one_from_the_future() {
+    let root = scratch("api-live-no-time");
+    fs::write(
+        root.join(status::FILE),
+        r#"{"at":"yesterday","projects":[]}"#,
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = api_json(&dashboard, "/api/v0/live");
+    assert_eq!(
+        live["status"],
+        serde_json::json!({ "written": null, "age": null })
+    );
+
+    let root = scratch("api-live-future");
+    let ahead = SystemTime::now() + Duration::from_secs(3600);
+    status::write(&root, ahead, &status_of_projects(vec![])).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = api_json(&dashboard, "/api/v0/live");
+    assert_eq!(live["status"]["age"], 0, "{live}");
+    assert!(live["status"]["written"].as_u64().unwrap() > epoch_now());
+}
+
+/// Projects whose Holds and pause are every shape the writer gives them; `live_projects` is what
+/// the Live resource answers for them.
+fn api_live_projects() -> Vec<ProjectStatus> {
+    use katabatic::events::{ClaimedIssue, CredentialFile};
+    vec![
+        project_status("quiet"),
+        ProjectStatus {
+            enabled: false,
+            asleep: true,
+            held: vec![
+                HeldCause::Credentials {
+                    need: vec![vec!["A".into(), "B".into()], vec!["C".into()]],
+                    files: vec![CredentialFile {
+                        path: "/etc/keys".into(),
+                        problem: "malformed".into(),
+                        line: Some(3),
+                    }],
+                },
+                HeldCause::ForeignClaim {
+                    issues: vec![ClaimedIssue {
+                        kind: "github".into(),
+                        issue: "42".into(),
+                    }],
+                    history: "not-katabatic".into(),
+                    stamped_at: Some("2026-01-02T03:04:05Z".into()),
+                },
+                HeldCause::Box,
+                HeldCause::Runtime {
+                    reason: "docker is down".into(),
+                },
+                HeldCause::ModelAccount,
+            ],
+            ..project_status("held")
+        },
+        ProjectStatus {
+            pause: Some(PauseStatus {
+                made: Some("2026-01-02T00:00:00Z".into()),
+                origin: Some(katabatic::requests::Origin::Cli {
+                    user: "operator".into(),
+                }),
+                ends: "2026-01-02T03:04:05Z".into(),
+            }),
+            ..project_status("napping")
+        },
+        paused_project("partial"),
+    ]
+}
+
+#[test]
+fn the_live_resource_gives_each_project_with_its_holds_and_pause_as_facts() {
+    let dashboard = dashboard_with_projects("api-live-projects", api_live_projects(), true);
+    let live = api_json(&dashboard, "/api/v0/live");
+
+    assert_eq!(live["actions"], true);
+    assert_eq!(
+        live["projects"],
+        serde_json::json!([
+            { "name": "quiet", "enabled": true, "asleep": false, "held": [], "pause": null },
+            {
+                "name": "held", "enabled": false, "asleep": true, "pause": null,
+                "held": [
+                    {
+                        "cause": "credentials",
+                        "need": [["A", "B"], ["C"]],
+                        "files": [{ "path": "/etc/keys", "problem": "malformed", "line": 3 }],
+                    },
+                    {
+                        "cause": "foreign-claim",
+                        "issues": [{ "kind": "github", "issue": 42 }],
+                        "history": "not-katabatic",
+                        "stampedAt": 1_767_323_045,
+                    },
+                    { "cause": "box" },
+                    { "cause": "runtime", "reason": "docker is down" },
+                    { "cause": "model-account" },
+                ],
+            },
+            {
+                "name": "napping", "enabled": true, "asleep": false, "held": [],
+                "pause": {
+                    "made": 1_767_312_000,
+                    "origin": { "via": "cli", "user": "operator" },
+                    "ends": 1_767_323_045,
+                },
+            },
+            {
+                "name": "partial", "enabled": true, "asleep": false, "held": [],
+                "pause": { "made": null, "origin": null, "ends": 1_767_323_045 },
+            },
+        ])
+    );
+}
+
+#[test]
+fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_unknown_with_its_word()
+ {
+    let root = scratch("api-live-unknown");
+    fs::write(
+        root.join(status::FILE),
+        r#"{"schema":1,"at":"2026-01-02T03:04:05Z","projects":[{"name":"odd","enabled":true,
+            "held":[
+                {"cause":"from-the-future","see":"https://forge.test/x","since":"2026-01-02T03:04:05Z"},
+                {"cause":7},
+                {"no":"cause"}
+            ],
+            "pause":{"made":"2026-01-02T00:00:00Z","origin":{"via":"pigeon","user":"grey"},
+                     "ends":"2026-01-02T03:04:05Z"}}]}"#,
+    )
+    .unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let live = api_json(&dashboard, "/api/v0/live");
+
+    assert_eq!(
+        live["projects"][0]["held"],
+        serde_json::json!([
+            { "cause": "unknown", "name": "from-the-future" },
+            { "cause": "unknown", "name": null },
+            { "cause": "unknown", "name": null },
+        ])
+    );
+    assert_eq!(
+        live["projects"][0]["pause"]["origin"],
+        serde_json::json!({ "via": "unknown", "user": "grey" })
+    );
 }

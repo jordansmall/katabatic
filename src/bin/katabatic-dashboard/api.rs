@@ -3,21 +3,237 @@
 //! model's typed readings, never from the Events database itself.
 
 use std::path::Path;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use katabatic::events::{Event, Open, kinds};
+use katabatic::status_reader::{self, HoldCause, Unread};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
 use crate::events::FromQuery;
-use crate::http::Response;
-use crate::pages::status_projects;
+use crate::http::{Actions, Response};
+use crate::pages::{status_epoch, status_projects};
 use crate::query::Query;
 use crate::read_model::{self, FeedEntry, FeedFilter, Reading, Unavailable, unix_seconds};
 
-pub fn route(state_root: &Path, path: &str, query: &Query) -> Response {
+pub fn route(
+    state_root: &Path,
+    path: &str,
+    query: &Query,
+    actions: &Actions,
+    now: SystemTime,
+) -> Response {
     match path {
         "/api/v0/events" => events(state_root, query),
+        "/api/v0/live" => live(state_root, actions, now),
         _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+    }
+}
+
+/// The Live view as one resource, so a page reads it as one thing.
+#[derive(Serialize)]
+struct Live {
+    status: StatusFile,
+    actions: bool,
+    projects: Vec<LiveProject>,
+}
+
+/// What became of the status file.
+#[derive(Serialize)]
+#[serde(untagged)]
+enum StatusFile {
+    /// Epoch seconds the file says it was written, and how long before now; each `null` when the
+    /// file gives no time that reads.
+    Read {
+        written: Option<u64>,
+        age: Option<u64>,
+    },
+    Unreadable {
+        unreadable: Why,
+    },
+}
+
+/// Why there is no status to answer from.
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Why {
+    Missing,
+    Unreadable,
+    NotJson,
+}
+
+fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Response {
+    let (status, projects) = match status_reader::read_tolerant_or_why(state_root) {
+        Ok(status) => {
+            let written = status_epoch(&status);
+            // A status written in the future (a clock set back) is as fresh as one can be.
+            let age = written.zip(epoch(now)).map(|(w, n)| n.saturating_sub(w));
+            let projects = status.projects.iter().map(LiveProject::from).collect();
+            (StatusFile::Read { written, age }, projects)
+        }
+        Err(unread) => {
+            let unreadable = match unread {
+                Unread::Absent => Why::Missing,
+                Unread::Unreadable => Why::Unreadable,
+                Unread::NotJson => Why::NotJson,
+            };
+            (StatusFile::Unreadable { unreadable }, Vec::new())
+        }
+    };
+    Response::json(
+        200,
+        &Live {
+            status,
+            actions: actions.token.is_some(),
+            projects,
+        },
+    )
+}
+fn epoch(time: SystemTime) -> Option<u64> {
+    Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs())
+}
+
+#[derive(Serialize)]
+struct LiveProject {
+    name: String,
+    /// `null` when the file says nothing that reads.
+    enabled: Option<bool>,
+    asleep: bool,
+    held: Vec<Hold>,
+    pause: Option<LivePause>,
+}
+
+impl From<&status_reader::Project> for LiveProject {
+    fn from(project: &status_reader::Project) -> Self {
+        LiveProject {
+            name: project.name.clone(),
+            enabled: project.enabled,
+            asleep: project.asleep,
+            held: project.held.iter().map(Hold::from).collect(),
+            pause: project.pause.as_ref().map(LivePause::from),
+        }
+    }
+}
+
+/// Why a Project is Held, by `cause`.
+#[derive(Serialize)]
+#[serde(
+    tag = "cause",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
+enum Hold {
+    Credentials {
+        need: Vec<Vec<String>>,
+        files: Vec<CredentialFile>,
+    },
+    ForeignClaim {
+        issues: Vec<ClaimedIssue>,
+        history: Option<String>,
+        stamped_at: Option<i64>,
+    },
+    Box,
+    Runtime {
+        reason: Option<String>,
+    },
+    ModelAccount,
+    /// A cause this build has no case for, by the word it was written with (`null` when it was
+    /// written with none). What else it carried is not given: it is whatever a newer build wrote.
+    Unknown {
+        name: Option<String>,
+    },
+}
+
+#[derive(Serialize)]
+struct CredentialFile {
+    path: String,
+    problem: String,
+    line: Option<u64>,
+}
+
+#[derive(Serialize)]
+struct ClaimedIssue {
+    kind: String,
+    /// `null` when the tracker's id is not a number.
+    issue: Option<u64>,
+}
+
+impl From<&HoldCause> for Hold {
+    fn from(cause: &HoldCause) -> Self {
+        match cause {
+            HoldCause::Credentials { need, files } => Hold::Credentials {
+                need: need.clone(),
+                files: files
+                    .iter()
+                    .map(|file| CredentialFile {
+                        path: file.path.clone(),
+                        problem: file.problem.clone(),
+                        line: file.line,
+                    })
+                    .collect(),
+            },
+            HoldCause::ForeignClaim {
+                issues,
+                history,
+                stamped_at,
+            } => Hold::ForeignClaim {
+                issues: issues
+                    .iter()
+                    .map(|claimed| ClaimedIssue {
+                        kind: claimed.kind.clone(),
+                        issue: claimed.issue.parse().ok(),
+                    })
+                    .collect(),
+                history: history.clone(),
+                stamped_at: stamped_at.as_deref().and_then(unix_seconds),
+            },
+            HoldCause::Box => Hold::Box,
+            HoldCause::Runtime { reason } => Hold::Runtime {
+                reason: reason.clone(),
+            },
+            HoldCause::ModelAccount => Hold::ModelAccount,
+            HoldCause::Unknown { name, .. } => Hold::Unknown { name: name.clone() },
+        }
+    }
+}
+
+/// A Pause, with `made` and `origin` `null` when the pause file could not be fully read.
+#[derive(Serialize)]
+struct LivePause {
+    made: Option<i64>,
+    origin: Option<LiveOrigin>,
+    ends: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct LiveOrigin {
+    via: Via,
+    user: Option<String>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "kebab-case")]
+enum Via {
+    Cli,
+    Dashboard,
+    /// Made through something this build has no case for.
+    Unknown,
+}
+
+impl From<&status_reader::Pause> for LivePause {
+    fn from(pause: &status_reader::Pause) -> Self {
+        LivePause {
+            made: pause.made.as_deref().and_then(unix_seconds),
+            origin: pause.origin.as_ref().map(|origin| LiveOrigin {
+                via: match origin.via.as_deref() {
+                    Some("cli") => Via::Cli,
+                    Some("dashboard") => Via::Dashboard,
+                    _ => Via::Unknown,
+                },
+                user: origin.user.clone(),
+            }),
+            ends: unix_seconds(&pause.ends),
+        }
     }
 }
 

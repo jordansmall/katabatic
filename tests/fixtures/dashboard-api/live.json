@@ -1,0 +1,112 @@
+{
+  "actions": false,
+  "projects": [
+    {
+      "asleep": false,
+      "enabled": true,
+      "held": [],
+      "name": "quiet",
+      "pause": null
+    },
+    {
+      "asleep": true,
+      "enabled": false,
+      "held": [
+        {
+          "cause": "credentials",
+          "files": [
+            {
+              "line": 3,
+              "path": "/etc/keys",
+              "problem": "malformed"
+            }
+          ],
+          "need": [
+            [
+              "A",
+              "B"
+            ],
+            [
+              "C"
+            ]
+          ]
+        },
+        {
+          "cause": "foreign-claim",
+          "history": "not-katabatic",
+          "issues": [
+            {
+              "issue": 42,
+              "kind": "github"
+            }
+          ],
+          "stampedAt": 1767323045
+        },
+        {
+          "cause": "box"
+        },
+        {
+          "cause": "runtime",
+          "reason": "docker is down"
+        },
+        {
+          "cause": "model-account"
+        }
+      ],
+      "name": "held",
+      "pause": null
+    },
+    {
+      "asleep": false,
+      "enabled": true,
+      "held": [],
+      "name": "napping",
+      "pause": {
+        "ends": 1767323045,
+        "made": 1767312000,
+        "origin": {
+          "user": "operator",
+          "via": "cli"
+        }
+      }
+    },
+    {
+      "asleep": false,
+      "enabled": true,
+      "held": [],
+      "name": "partial",
+      "pause": {
+        "ends": 1767323045,
+        "made": null,
+        "origin": null
+      }
+    },
+    {
+      "asleep": false,
+      "enabled": true,
+      "held": [
+        {
+          "cause": "unknown",
+          "name": "from-the-future"
+        },
+        {
+          "cause": "unknown",
+          "name": null
+        }
+      ],
+      "name": "odd",
+      "pause": {
+        "ends": 1767323045,
+        "made": null,
+        "origin": {
+          "user": null,
+          "via": "unknown"
+        }
+      }
+    }
+  ],
+  "status": {
+    "age": 0,
+    "written": 1767323045
+  }
+}
