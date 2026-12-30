@@ -3919,8 +3919,9 @@ instance to read what happened after a crash.
   `/check-now`, `/try-again`, `/pause` and `/resume` (see below), and the same
   five as JSON under `/api/v0`, the app's private API, which
   `/api/v0/openapi.json` describes and which also serves, to `GET`, the Live
-  view, the Events list and the Projects facts (`/api/v0/projects`: what a
-  Project's card shows beyond the Live view). Any other method, and any other `POST` with actions off, is answered `405`
+  view, the Events list, the Projects facts (`/api/v0/projects`: what a
+  Project's card shows beyond the Live view) and one Child's facts
+  (`/api/v0/children/<id>`, below). Any other method, and any other `POST` with actions off, is answered `405`
   with `Allow: GET, HEAD`; `404` is for a path that is not below (the `404`
   page is described under `/events`). It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
@@ -3968,7 +3969,7 @@ instance to read what happened after a crash.
   keeping `look`, `theme`, `tz` and `live`; a name that is not plain is not
   linked.
   The query parameter
-  `open=<id>`, with `<id>` the Child's identity (the drill-in's key, compared
+  `open=<id>`, with `<id>` the Child's identity (the Child page's key, compared
   as received), opens that Child in place, in its Running card or, once
   finished, in its History row: one tab for its Child log,
   then one for each Pass log its events name, in order. `tab=<n>` selects a
@@ -3976,7 +3977,7 @@ instance to read what happened after a crash.
   tab selects the Child log. The selected tab shows the last 64 KiB of its log
   as escaped plain text, from the first whole line in that window (the whole
   window when it holds no line break), with no script needed; a log no longer
-  on disk shows `pruned` or `missing` as the drill-in works it out, one that
+  on disk shows `pruned` or `missing` as a Child's page works it out, one that
   cannot be read shows `unreadable`, and a Child with no Child log shows
   `none`. A key that names no Child shown in Running or History (one filtered
   out of History, or past the page shown) opens nothing. A Pass log whose shown
@@ -4105,8 +4106,8 @@ instance to read what happened after a crash.
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`.
-  On the Events page (`/events`) and the Projects page (`/projects`) the Look
-  and theme are the reader's own,
+  On the Events page (`/events`), the Projects page (`/projects`) and a Child's
+  page (`/child/<id>`) the Look and theme are the reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4121,20 +4122,20 @@ instance to read what happened after a crash.
   still reads them from the query; their links to `/events` and `/projects`
   carry neither.
   Every page carries this header and reads `live` as the Ledger does; every
-  page but `/events` and `/projects` reads `look`, `theme` and `tz` that way
-  too, and those two show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
+  page but `/events`, `/projects` and a Child's reads `look`, `theme` and `tz`
+  that way too, and those three show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
   and theme from the reader the same way. `/projects`, `/events`, a Child's
-  drill-in and the `404` and `405` pages show the nav, the status file's age
+  page and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
   Look menu and switch link back to the page they are on, with its query; on
-  `/events`, `/projects` and the `404` page the Look menu's
+  `/events`, `/projects`, a Child's page and the `404` page the Look menu's
   links drop `theme` and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events` and
-  `/projects`, only `live`, and the link to the Ledger also the Look and theme
-  in force), never another page's
+  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`,
+  `/projects` and a Child's page, only `live`, and the link to the Ledger also
+  the Look and theme in force), never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
@@ -4262,7 +4263,7 @@ instance to read what happened after a crash.
   query, so times show in the browser's zone. A refresh replaces only the
   parts whose markup differs from what is on screen: the status age, the
   headline, the Slots, the Projects line, Last 24 hours, Running and
-  History (on a drill-in, the Child section); when anything else differs,
+  History; when anything else differs,
   it replaces the whole page. A part left alone keeps a hover, a selection
   and focus in it. Within Slots, Running and History, each card or row
   carries a `data-key` (a Slot's number, a Child's durable identity), and
@@ -4280,8 +4281,8 @@ instance to read what happened after a crash.
   first refresh to land: the one made on load, or on first showing a page
   loaded in a hidden tab. Under `prefers-reduced-motion: reduce` nothing
   fades and changes show at once. Any refresh keeps the open log's body
-  and where it is scrolled, in a Running card, a History row or a
-  drill-in's Child section, unless the view changed (a click, or another
+  and where it is scrolled, in a Running card or a History row, unless the
+  view changed (a click, or another
   tab or Child). A selection in the open log's body survives too, unless
   the log moves to another part (its Child finishing moves it from Running
   to History). Any refresh, including one that replaces the whole page,
@@ -4336,10 +4337,7 @@ instance to read what happened after a crash.
   the result: `Loaded N older Children.` (`Loaded 1 older Child.` for one,
   followed by `No older Child.` when that was the last) or `No older Child.`.
   Once History shows the depth cap the link is an ordinary page load and the
-  scroll load stops. A drill-in carries the same script: it refreshes its
-  own path and query, with `tz` set as above, rewrites a running Child's
-  elapsed time and follows the open log; its tab links are ordinary page
-  loads. `/projects`, whether actions are on or off, is the app's page, like
+  scroll load stops. `/projects`, whether actions are on or off, is the app's page, like
   `/events`: drawn from Panels registered by name, from the
   Live view and the Projects facts, both served inside the page so the first
   view arrives filled in. It asks for the Live view about once a second while
@@ -4452,11 +4450,13 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
-- Within the pages it draws, `/events` and `/projects`, the app
+- Within the pages it draws, `/events`, `/projects` and a Child's, the app
   moves between its own addresses without a page load. A plain click on a
   filter link, the `Older` and `Newest` links, the link that clears the
-  filters, or the nav's link to `/events` or `/projects`, from either page,
-  asks for that address's list while the page on show stays drawn, then shows the new page
+  filters, the nav's link to `/events` or `/projects`, a Child's link in the
+  Events feed, or a tab link or the link between the readable and as written
+  views on a Child's page, from any of them,
+  asks for that address's list (a Child's facts, for a Child's page) while the page on show stays drawn, then shows the new page
   whole and adds its address to the browser's history. A click with a modifier
   key, a middle click, a link that opens elsewhere or downloads, a link with a
   fragment, and a link to any page the app does not draw are left to the
@@ -4465,7 +4465,9 @@ instance to read what happened after a crash.
   the pointer rests on a link for about 80 ms, when a link takes focus and
   when it is pressed. Up to 16 pages are kept, the least recently used going
   first, each with the version of the list it was read at; a kept page is
-  shown only while that version is still the current one. Back and Forward
+  shown only while that version is still the current one. A Child's page is
+  kept by its path alone, at the version of the events it was read at, so
+  one kept page serves every tab and view of that Child. Back and Forward
   show a kept page at once when it is still current, and otherwise keep the
   page on show until a fresh copy arrives. The scroll position is kept for
   each history entry and restored on Back, Forward and a reload. When a change
@@ -4475,7 +4477,7 @@ instance to read what happened after a crash.
   or Forward, focus moves to the page's heading, so a screen reader announces
   it.
 - An address the Dashboard has no page for (a path that is not `/`,
-  `/projects`, `/events`, a Child's drill-in or a log) is answered `404` with
+  `/projects`, `/events`, a Child's page or a log) is answered `404` with
   the app's page, titled `Not found`: the same header and Live view as
   `/events`, and under the header a `Not found` heading and `No such page:
   <path>`. It asks for no Events list, and its links load whole. A leading
@@ -4487,43 +4489,72 @@ instance to read what happened after a crash.
   otherwise with a read-only `-shm`, which reads a live writer's committed rows
   without touching its files. Opening it creates and changes no file; a `-wal`
   with no `-shm` beside it (left by a crash) counts as unopenable. It reads only
-  `events_v1` and `children_v1`: a Child's drill-in, the `/events` feed and the
+  `events_v1` and `children_v1`: a Child's page, the `/events` feed and the
   Ledger's History, Running and Last 24 hours come from it. It holds no state
   and writes nothing, never starts, stops or schedules anything, never calls the
   stats passthrough, and shows no cost.
 - On `/events`, the Child of an event that belongs to a Child links to that
-  Child's drill-in, `/child/<childId>`, from the `childId` the event itself
+  Child's page, `/child/<childId>`, from the `childId` the event itself
   carries. An event without a plain `childId` has its Child as plain text, and
   a `child-not-started` event is never linked, as that Child has no start.
 - `/child/<id>`, with `<id>` the Child's identity (`children_v1.id`, the
-  `childId` of its events), shows one Child, read from its row in
-  `children_v1`. Its section lists the
-  Project (in its colour), Kind, Issue, Slot, Outcome (in History's tone;
-  `none yet: this Child is still running` while it has no end), Note, Why,
-  Started and Ended (the date and `HH:MM` at the request's `tz`), Duration
-  (in the compact form; `still running` and for how long, while it has no
-  end), then, only while it waits on CI (it has no end, and its newest
-  `box-started` or `waiting-on-ci` is a `waiting-on-ci`), a `CI` line:
-  `waiting on CI run <run>` linking the run, else `waiting on CI for its PR`
-  linking the pull request, else plain `waiting on CI`, a link only for an
-  `http` or `https` URL; and the pull request (a link only for an `http` or
-  `https` URL).
+  `childId` of its events), is the app's page, like `/events`: drawn from
+  Panels registered by name, from the Live view and the Child's facts
+  (`GET /api/v0/children/<id>`, below), both served inside the page so the
+  first view arrives filled in. It asks for the Live view about once a second
+  while the tab is visible, and for the Child's facts again, with the `ETag`
+  it holds, when the Live view names another version of the events and about
+  every 5 seconds besides, since its logs change without the events. Its
+  title is `Child <number> of <project>` and its heading adds when the Child
+  started. Its `Child` section lists the Project (in its colour), Kind,
+  Issue, Slot, Outcome (in History's tone; `none yet: this Child is still
+  running` while it has no end), Note, Why, Started and Ended (as `YYYY-MM-DD
+  HH:MM` in the browser's own time zone, the exact time on hover; `unknown`
+  for a time it has not or that does not read), Duration (in the compact
+  form; `still running` and for how long, while it has no end), then, only
+  while it waits on CI (it has no end, and its newest `box-started` or
+  `waiting-on-ci` is a
+  `waiting-on-ci`), a `CI` line: `waiting on CI run <run>`, else `waiting on
+  CI for its PR #<pr>`, else plain `waiting on CI`; and the pull request as
+  `#<pr>`. The pull request and the CI run are given by number, not linked.
   Below them, a Child that built its own Box image lists its `image-build-started`
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.
   Absent facts read `none` or `unknown`. The Child log and the Pass logs
-  are in the same section, as on the Ledger: a tab for each, linking to the
-  drill-in itself with `tab=<n>` and the query kept, the log of the selected
-  tab (`pruned`, `missing`, `unreadable` or `none` as on the Ledger), and no
-  Close link. An id that names no row, one whose Child never started (no
-  `child-started`, or `not-started`), and one holding a character outside
-  `A-Za-z0-9-._~:` are `404`; the id is compared as received, never decoded.
+  are in a section of their own, `Open Child`, as on the Ledger: a tab for
+  each, linking to the page itself with `tab=<n>` and the query kept, the log
+  of the selected tab (`pruned`, `missing` or `none` as on the Ledger), and no
+  Close link. A Pass log that reads as rows is shown as rows, as on the Ledger,
+  with the same `log=raw` and link between the two views; the page asks `/log`
+  for the view, as below. The app follows the open log from the `/log`
+  addresses, which are unchanged: it asks for the last 64 KiB (from the first
+  whole line), and every two seconds while the tab is visible and updates are
+  not paused, for only the bytes past what it has, as a `Range` request, with
+  `Log-View: readable` for rows. No new bytes changes nothing, and a log
+  replaced underneath (shorter than what is shown) starts again from its end.
+  The log stays where the reader scrolled it as it grows and keeps to the
+  bottom only when the reader is already there. A log the page names but
+  `/log` cannot read says `unreadable` in its place, once. An id that names no
+  row, one whose Child never started (no `child-started`, or `not-started`),
+  and one holding a character outside `A-Za-z0-9-._~:` are answered `404`
+  with the app's `Not found` page (below); the id is compared as received,
+  never decoded.
   A Child an earlier Katabatic left behind is shown ended by its
   `leftover-child-gone` or `leftover-child-ended`, at the first of them; a
   `leftover-child-asked-to-stop` leaves it shown running. A log's `pruned` is
   judged from the newest event of the Child that names it. With the database
   missing, unopenable or without the `_v1` views, or a query on it failing,
-  the page answers `200` and says so in place of the Child.
+  the page still answers `200`, draws the header, and says in place of the
+  Child that it is not shown because the Dashboard did not answer.
+- `/api/v0/children/<id>` answers one Child's facts as JSON (the `Child`
+  schema of `/api/v0/openapi.json`): its number, Project, kind, issue, Slot,
+  note, why, start and end, the typed result (what happened, the verdict,
+  the outcome and the reason), the pull request and CI wait as numbers, the
+  Box image events, and each log's address, whether it is present, pruned or
+  missing, and whether it reads as rows. It gives an `ETag` that covers the
+  Events inputs, the status file and each of the Child's logs, and answers
+  `If-None-Match` with `304`. An id that names no started Child is `404` with
+  `{"error":"not-found"}`; with the Events database unreadable it is `503`.
 - `/log<path>` serves a log file only when the Events database names it,
   read through the read model: a `children_v1` row's Child log or Pass logs,
   or an `events_v1` event's `childLog`, `passLog`, `passLogs` or `output`
@@ -5330,6 +5361,11 @@ and a resume show the new state as the answer arrives, that a bad length, a
 page out of date and a pause that cannot be written say so in place, that
 keyboard focus stays on a waiting control, that a half-typed length survives
 the page's updates, and that a disabled Project offers neither pause nor resume.
+On a Child's page it checks that following a Child's link from the Events page
+is in place and that its open log follows appended lines, that a Pass log read
+as rows appends a row as the log grows, that the page has one top-level heading
+and named sections at 320 pixels, and that a Child the Dashboard has no record
+of is answered `404` with the app's `Not found` page.
 It also checks that an address with no page is answered `404` with the app's
 `Not found` page, which asks for no Events list, and that its Look links stay on
 the host.
