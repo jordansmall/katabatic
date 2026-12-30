@@ -3919,7 +3919,8 @@ instance to read what happened after a crash.
   `/check-now`, `/try-again`, `/pause` and `/resume` (see below), and the same
   five as JSON under `/api/v0`, the app's private API, which
   `/api/v0/openapi.json` describes. Any other method, and any other `POST` with actions off, is answered `405`
-  with `Allow: GET, HEAD`; `404` is for a path that is not below. It is a plain HTTP server on the
+  with `Allow: GET, HEAD`; `404` is for a path that is not below (the `404`
+  page is described under `/events`). It is a plain HTTP server on the
   standard library, one thread per connection and at most 32 at once; a
   connection beyond that is answered `503`.
 - `GET` and `HEAD` for `/assets/<name>` answer the app's bundle (JavaScript)
@@ -4117,11 +4118,13 @@ instance to read what happened after a crash.
   those pages still read them from the query. Every page carries this header
   and reads `live` as the Ledger does; every page but `/events` reads `look`,
   `theme` and `tz` that way too, and `/events` shows times in the browser's
-  own time zone. `/projects`, `/events`, a Child's
+  own time zone. The `404` page, the app's own like `/events`, takes the Look
+  and theme from the reader the same way. `/projects`, `/events`, a Child's
   drill-in and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
   Look menu and switch link back to the page they are on, with its query; on
-  `/events` the Look menu's links drop `theme` and the switch's link is `#`.
+  `/events` and the `404` page the Look menu's links drop `theme` and the
+  switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
@@ -4337,9 +4340,10 @@ instance to read what happened after a crash.
   only the status age, each Project card and the Events feed with its day
   headings, when they differ. The status age ticks between refreshes, and an
   open disclosure (an event row's fields, the Look menu) and the scroll
-  position survive a swap. On these two pages every link stays an ordinary
-  page load. Without the script, the page is as served and every link is an
-  ordinary page load. While updates are paused these two pages neither refresh
+  position survive a swap. On `/projects` every link stays an ordinary page
+  load; on `/events` the links below move the page in place. Without the
+  script, the page is as served and every link is an ordinary page load.
+  While updates are paused these two pages neither refresh
   nor tick. `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
@@ -4440,6 +4444,33 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
+- Within the Events page the app moves between its own addresses without a page
+  load. A plain click on a filter link, the `Older` and `Newest` links, the
+  link that clears the filters or the nav's link to `/events` asks for that
+  address's list while the page on show stays drawn, then shows the new page
+  whole and adds its address to the browser's history. A click with a modifier
+  key, a middle click, a link that opens elsewhere or downloads, and a link to
+  any other page are left to the browser and load whole, as is every link
+  when the script does not run. The list is asked for ahead of the click when
+  the pointer rests on a link for about 80 ms, when a link takes focus and
+  when it is pressed. Up to 16 pages are kept, the least recently used going
+  first, each with the version of the list it was read at; a kept page is
+  shown only while that version is still the current one. Back and Forward
+  show a kept page at once when it is still current, and otherwise keep the
+  page on show until a fresh copy arrives. The scroll position is kept for
+  each history entry and restored on Back, Forward and a reload. When a change
+  has waited about 300 ms a 3-pixel progress bar shows at the top of the page;
+  it pulses only where the reader has not asked for reduced motion
+  (`prefers-reduced-motion: no-preference`). After each change, by click, Back
+  or Forward, focus moves to the page's heading, so a screen reader announces
+  it.
+- An address the Dashboard has no page for (a path that is not `/`,
+  `/projects`, `/events`, a Child's drill-in or a log) is answered `404` with
+  the app's page, titled `Not found`: the same header and Live view as
+  `/events`, and under the header a `Not found` heading and `No such page:
+  <path>`. It asks for no Events list, and its links load whole. A leading
+  `//` or `/\` in the path is shown as given but linked as one `/`, so no
+  link leaves the host.
 - It reads only the status file, the Events database and the
   log files they name, afresh on every request. It opens the database
   `katabatic.db` read-only: `immutable` when it has no `-wal` file, and
@@ -5221,6 +5252,19 @@ History and Events wrap their cells instead of cutting text off (at 320 and
 1280 pixels, under the text spacing of WCAG 1.4.12). It also checks that every
 header control on the Ledger, Events and Projects pages is reachable at 320
 pixels, with and without a status file.
+
+On the Events page it checks that a filter link and the `Older` link move the
+page without a reload, that Back and Forward show a still-current page at once
+and hold one whose list version has moved until its fresh copy arrives, that a
+quick Back and Forward leaves the page where it is, that the scroll position
+comes back on Back and after a reload, that a link is fetched ahead of its
+click on a resting pointer, on focus and on press, that the progress bar shows
+only after 300 ms and pulses only without reduced motion, that focus lands on
+the heading after a change and the page is usable by keyboard alone, and that a
+modified or middle click, and a link to another page, are left to the browser.
+It also checks that an address with no page is answered `404` with the app's
+`Not found` page, which asks for no Events list, and that its Look links stay on
+the host.
 It is not part of `cargo test`. Run it on its own with:
 
 ```sh
