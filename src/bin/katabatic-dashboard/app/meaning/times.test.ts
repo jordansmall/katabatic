@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agoMoment, clockMoment, dayHeading, dayNumber } from './times.ts';
+import { agoMoment, cardMoment, clockMoment, dayHeading, dayNumber } from './times.ts';
 
 const at = (iso: string): number => Date.parse(iso) / 1000;
 
@@ -52,4 +52,19 @@ test('a day before 1970 is still headed by its weekday', () => {
   const now = at('2026-12-23T00:00:30Z');
   const day = dayNumber(at('1969-12-28T12:00:00Z'), 'UTC');
   assert.equal(dayHeading(day, dayNumber(now, 'UTC')), 'Sunday 28 December');
+});
+
+test('a card time is the clock within a day either way, and names its day beyond it', () => {
+  const now = at('2026-01-02T12:00:00Z');
+  const cases: [string, string | undefined, string, string][] = [
+    ['2026-01-02T03:04:05Z', 'UTC', '03:04', '2026-01-02 03:04:05 UTC'],
+    ['2026-01-01T12:00:00Z', 'UTC', '12:00', '2026-01-01 12:00:00 UTC'],
+    ['2026-01-03T12:00:00Z', 'UTC', '12:00', '2026-01-03 12:00:00 UTC'],
+    ['2026-01-01T11:59:59Z', 'UTC', 'Thu 1 Jan 11:59', '2026-01-01 11:59:59 UTC'],
+    ['2026-01-03T12:00:01Z', 'UTC', 'Sat 3 Jan 12:00', '2026-01-03 12:00:01 UTC'],
+    ['2025-12-26T23:30:00Z', 'Europe/Berlin', 'Sat 27 Dec 00:30', '2025-12-27 00:30:00 GMT+1'],
+  ];
+  for (const [instant, zone, text, exact] of cases) {
+    assert.deepEqual(cardMoment(at(instant), now, zone), { text, exact, iso: instant }, instant);
+  }
 });
