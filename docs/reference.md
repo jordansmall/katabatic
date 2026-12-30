@@ -3939,12 +3939,14 @@ instance to read what happened after a crash.
   reader as opening one; every link within the Dashboard opens in place. The
   app builds a link to a pull request, a CI run or an issue only for a
   Project whose Tracker is GitHub.
-- `/` is the Ledger. With actions off it is the app's page, like `/events`:
+- `/` is the Ledger, the app's page, like `/events`, with actions on or off:
   drawn from Panels registered by name, from the Live view and History
   (`GET /api/v0/history`, below), served inside the page so the first view
-  arrives filled in; with actions on it is the server's Ledger, which has the
-  abort the app's does not yet. What follows describes both, and says where
-  the app's differs. Its header says how long ago the status file was
+  arrives filled in. With actions on, each Running card offers an abort (see
+  below). The server's own Ledger, the page the app replaced, is answered at
+  no path now; what follows of `open`, `tab` and the script that swaps its
+  parts describes it, and says where the app's differs. Its header says how
+  long ago the status file was
   written (`just now` for a time in the future). It opens with a headline,
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
   with zero to twelve written as words and larger numbers as digits, and
@@ -3971,9 +3973,7 @@ instance to read what happened after a crash.
   `disabled`, `asleep`, `Paused` (followed by `until <time>`, the pause's end,
   shown as the Projects page shows times), `Held`, `Backing off`,
   `probe failing` (its latest probe failed), `running N`, `has Demand` (a count
-  above zero) and `idle`. With actions on, each Project's place also offers
-  that Project's actions, and says what became of one just asked (see below).
-  A Project whose name is plain is a link to its card, `/projects#<name>`,
+  above zero) and `idle`. A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme`, `tz` and `live`; a name that is not plain is not
   linked.
   On the server's Ledger the query parameter
@@ -4048,8 +4048,8 @@ instance to read what happened after a crash.
   of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
   earlier Katabatic left behind included, oldest start first, and its run
-  line is the card's link; with actions on, each also offers an abort (see
-  below). Its line names the Project by its coloured dot, the
+  line is the card's link; with actions on, each also offers an abort, a
+  glyph at the end of its run line (see below). Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the Pass
   or the build in the same words as its Slot card (a chip, absent where the
   Slot card names neither), `waiting on CI` while the Slot card says so,
@@ -4119,8 +4119,8 @@ instance to read what happened after a crash.
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`.
   On the Events page (`/events`), the Projects page (`/projects`), a Child's
-  page (`/child/<id>`) and, with actions off, the Ledger (`/`) the Look and
-  theme are the reader's own,
+  page (`/child/<id>`) and the Ledger (`/`) the Look and theme are the
+  reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4130,14 +4130,11 @@ instance to read what happened after a crash.
   the system. `look=` in a link applies for that visit only and leaves the
   remembered choice alone; choosing from the menu during such a visit makes
   the choice the reader's own and drops `look` from the address. Those
-  pages do not read `theme` from the query. With actions on, their nav link
-  to the Ledger carries the Look and theme in force as `look` and `theme`,
-  since the server's Ledger still reads them from the query; with actions off
-  it carries neither, as their links to `/events` and `/projects` do not.
+  pages do not read `theme` from the query, and their nav links carry neither
+  `look` nor `theme`, with actions on or off.
   Every page carries this header and reads `live` as the Ledger does; every
-  page but `/events`, `/projects`, a Child's and, with actions off, `/` reads
-  `look`, `theme` and `tz` that way too, and those show times in the browser's
-  own time zone. The `404` page, the app's own like `/events`, takes the Look
+  page but `/events`, `/projects`, a Child's and `/` reads `look`, `theme` and
+  `tz` that way too, and those show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
   and theme from the reader the same way. `/projects`, `/events`, a Child's
   page, the app's Ledger and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
@@ -4148,9 +4145,8 @@ instance to read what happened after a crash.
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
   nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`,
-  `/projects`, a Child's page and the app's Ledger, only `live`, and the link
-  to the server's Ledger also the Look and theme in force), never another page's
-  parameters such as `project`, `failed`, `open` or `tab`, and the link to the
+  `/projects`, a Child's page and the app's Ledger, only `live`), never
+  another page's parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
   with `live=off` added or, when the query's first `live` value is `off`,
@@ -4159,8 +4155,8 @@ instance to read what happened after a crash.
   load, follows no open Child's log and does not tick times, so times stay as
   the server rendered them (UTC without `tz`) until a link is followed; a
   followed link still loads or swaps, and resuming that way restarts refresh,
-  log following and ticking without a reload. Every clock time on the server's
-  Ledger is UTC, and
+  log following and ticking without a reload. Every clock time the server
+  draws is UTC, and
   every page's header says `Times are in UTC.`, unless the query says
   `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
   (UTC-12 to UTC+14). With it History's day headings and its end and start
@@ -4353,8 +4349,8 @@ instance to read what happened after a crash.
   Once History shows the depth cap the link is an ordinary page load and the
   scroll load stops.
   The app's Ledger draws the same parts (headline, Slots, Projects line, Last
-  24 hours, Running and History) from Panels registered by name, with no
-  abort. It asks for the Live view about once a second while the tab is
+  24 hours, Running and History) from Panels registered by name, with an
+  abort on each Running card when actions are on (see below). It asks for the Live view about once a second while the tab is
   visible, and for History, with the `ETag` it holds, only when Live's
   `versions.history` moves or its query changes. History's filters and
   `Older` move the page in place (below), and each shows a new page rather
@@ -4472,11 +4468,10 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
-- Within the pages it draws, `/events`, `/projects`, a Child's and, with actions
-  off, `/`, the app
+- Within the pages it draws, `/events`, `/projects`, a Child's and `/`, the app
   moves between its own addresses without a page load. A plain click on a
   filter link, the `Older` and `Newest` links, the link that clears the
-  filters, the nav's link to `/events`, `/projects` or, with actions off, `/`, a
+  filters, the nav's link to `/events`, `/projects` or `/`, a
   Child's link in the Events feed, on a Running card or Slot card or in a
   History row, or a tab link or the link between the readable and as written
   views on a Child's page, from any of them,
@@ -4491,8 +4486,7 @@ instance to read what happened after a crash.
   when it is pressed. Up to 16 pages are kept, the least recently used going
   first, each with the version of the list it was read at; a kept page is
   shown only while that version is still the current one (History's, for the
-  Ledger). With actions on, a link to `/` from another page loads today's
-  Ledger whole. A Child's page is
+  Ledger). A Child's page is
   kept by its path alone, at the version of the events it was read at, so
   one kept page serves every tab and view of that Child. Back and Forward
   show a kept page at once when it is still current, and otherwise keep the
@@ -4642,42 +4636,45 @@ instance to read what happened after a crash.
 
 Actions are off unless `dashboard.actions.enable` is set. Off, no page renders
 an action or a form and every `POST` is answered `405`. On, there is an abort,
-made on the Ledger, and four actions on a Project, each offered on the
-Project's place on the Ledger and on its card on the Projects page. The Ledger's
-are forms the server draws and the Projects page's are the app's own buttons,
-which ask under `/api/v0` (below):
+made on a Running card on the Ledger, and four actions on a Project, each
+offered on its card on the Projects page. All are the app's own buttons, which
+ask under `/api/v0` (below) and say what came of it in place, without moving
+the page:
 
 - Each Running card ends its run line, after the timer, with an abort button, a
   trash can glyph drawn like the Project actions' below, named `Abort` for a
-  screen reader. It sits over the card's link so pressing it never opens or
-  closes the card. The Ledger's script opens a modal dialog from it that warns
-  the Child "stops mid-work, cleans up its Boxes and hands the issue back for
-  another run. This can't be taken back." and offers `Abort this Child` and
-  `Cancel`. `Abort this Child` submits a form to `POST /abort` with the fields
-  `child` (the Child's identity) and `token`. Escape or `Cancel` shuts the
-  dialog and returns focus to the glyph; focus stays inside while it is open,
-  and the refresh leaves an open dialog open. While Katabatic is not running
-  (the test `status` uses, read on each render) the button is disabled and
-  `Katabatic is not running with the State root <root>` shows as a line under the card.
-- A Project's place on the Ledger offers each action as a small glyph button,
-  drawn in the text colour: `↻` (a circular arrow) for a check for work now,
-  always, and `⏭` (skip forward) for a try again now, only while the Project
-  is Backing off (see A check now and A try again). It offers `⏸` (pause
-  bars) while the Project is not Paused and `▶` (play) in its place while it
-  is. `⏸` is a lone button with no field for a length: a Pause from the
-  Ledger always lasts `pause.longest`. A disabled Project offers neither `⏸`
-  nor `▶`. Each button is named for a screen reader by its wording (`Check
-  for work now`, `Try again now`, `Pause`, `Resume`) and shows that wording
-  as a tooltip on hover and on keyboard focus. Each submits a form to `POST
-  /check-now`, `/try-again`, `/pause` or `/resume` with the fields `project`
-  and `token`. `/pause` ignores a `length` field: that pause lasts
-  `pause.longest` too, and is neither refused nor shortened. A form that also
-  names `page` as `projects` comes back to the Projects page and not the
-  Ledger; no page the Dashboard draws sends one now.
-- A Project's card on the Projects page offers the same four under the same
-  names, as text and glyph buttons, with these differences. The check for work
-  now is offered to every Project, a disabled one too, and `⏭` only while it
-  is Backing off. `Pause` comes with a text field, `Pause for`, taking a whole
+  screen reader. It sits over the card's link so pressing it never follows
+  the link. Abort is asked in two steps. The first, pressing the glyph, sends
+  nothing: it opens a modal dialog that warns the Child "stops mid-work,
+  cleans up its Boxes and hands the issue back for another run. This can't be
+  taken back." and offers `Abort this Child` and `Cancel`. Only `Abort this
+  Child` sends `POST /api/v0/abort` with the Child's identity as `child`.
+  Escape or `Cancel` shuts the dialog and returns focus to the glyph, and a
+  refresh leaves an open dialog open; a Child that finishes takes its dialog
+  with its card. The glyph is not disabled while Katabatic is not running, as
+  the Live view does not say whether it runs: confirming then says so in the
+  mark below.
+- A status region under the card, announced as its text changes, follows the
+  Request, with `<id>` the Child's identity: `Asking Katabatic to abort Child
+  <id>.` at once, `Request to abort Child <id> written. Waiting for Katabatic
+  to take it up.` once the Request is written, then, from the Events database,
+  `Aborting Child <id>: Katabatic took up the request to abort it.` or
+  `Katabatic refused the request to abort Child <id>.` with the reason in
+  words. A Request nothing answers within the `maxAge` it was accepted with is
+  shown stale (`Katabatic did not answer the request to abort Child <id> in
+  time. It may not be running; try again.`), which is not a refusal. An ask
+  that could not be made says why in the mark (`Could not ask Katabatic to
+  abort Child <id>.` and the reason, such as that Katabatic is not running or
+  that the page is out of date). Nothing before Katabatic takes the Request up
+  says the Child is aborting. While the mark is pending the glyph stays where
+  it is, marked unavailable, so keyboard focus is not lost, and asks nothing
+  more. The mark stays until the next abort of that Child or until the page is
+  left, and a reload drops it.
+- A Project's card on the Projects page offers the four as text and glyph
+  buttons: `Check for work now` (`↻`, a circular arrow) to every Project, a
+  disabled one too, `Try again now` (`⏭`, skip forward) only while it is
+  Backing off (see A check now and A try again), `Pause` and `Resume`. `Pause`
+  comes with a text field, `Pause for`, taking a whole
   number of `s`, `m`, `h` or `d`, such as `2h` (or bare seconds), as `katabatic
   pause` does; left empty it is the longest pause the description allows. The
   field and `Pause` are replaced by `Resume` while the Project is Paused, and a
@@ -4687,15 +4684,13 @@ which ask under `/api/v0` (below):
   marked unavailable, so keyboard focus is not lost; Enter in the length's
   field pauses; what was typed is kept until the pause is made and when it is
   refused.
-- `↻` and `⏭` are Requests, written as the abort's is. On the Ledger, while
-  Katabatic is not running, they are disabled in the same way, with a dashed
-  border, and say `Katabatic is not running with the State root <root>`; on
-  the Projects page they are offered and the ask is refused, and says so in
-  place (see below). `⏸` and `▶` are not Requests: they write and
+- `↻` and `⏭` are Requests, written as the abort's is. While Katabatic is not
+  running they are still offered and the ask is refused, and says so in place
+  (see below), as the abort's does. Pause and Resume are not Requests: they write and
   remove the pause file as `katabatic pause` and `resume` do (see The pause and
   resume commands), with origin `{"via": "dashboard"}`, from the Applied
   build's description. They work whether or not Katabatic runs, so they are
-  never disabled for it. What the commands refuse is refused alike, with `400`
+  never refused for it. What the commands refuse is refused alike, with `400`
   and the sentence the command prints: a Project that is disabled or not
   declared. `409` with why is for no Applied build to read, and
   `500` for a file that cannot be written or removed. A `resume` of a Project
@@ -4740,7 +4735,8 @@ which ask under `/api/v0` (below):
   fail the same-origin check with `403`, as the browser's `Origin` names the
   public host.
 - The token is random, read from `/dev/urandom` once when the Dashboard starts
-  and put in every form of its pages; a Dashboard that cannot read it exits 1.
+  and put in each page the app draws, for it to send; a Dashboard that cannot
+  read it exits 1.
   A new build's Dashboard, which replaces the old one in the same process, makes
   a new token, so a page loaded before the replacement is answered `403` until
   it is reloaded.
@@ -4750,31 +4746,19 @@ which ask under `/api/v0` (below):
   Dashboard`. It answers `303` to `/?request=<id>&abort=<child>`, or for a
   Project to `/?request=<id>&check-now=<project>` or
   `/?request=<id>&try-again=<project>`, with `/projects` in place of `/` from
-  the Projects page, and the Request's id also in `X-Katabatic-Request`.
+  the Projects page, and the Request's id also in `X-Katabatic-Request`. No
+  page the Dashboard draws posts such a form now, and the app reads none of
+  those parameters, so it says nothing of what became of the Request.
   Katabatic takes the Request up as for the command (see The abort command),
   so it waits for the next tick of the link watcher. An accepted `/pause` or
   `/resume` writes no Request and answers `303` to `/` or, when the form
   names `page`, `/projects` with
   nothing in the query; a pause made on the Dashboard reads `made on the
   Dashboard` in the sentence of its `paused` event, as a Request does.
-- The page at that address says what became of the Request, read from the
-  Events database: on the Child's Running card, `Abort asked: waiting for
-  Katabatic` until an event names the Request, then `Aborting since HH:MM`
-  (local time, of `request-accepted`) or `Abort refused: <reason in words>`.
-  When the Child has no Running card (it has ended), the same line heads the
-  Running section. This line is shown whether or not actions are on, as it only
-  reads.
-- A check or a try again is told the same way, in the Project's place on the
-  page it was asked on: `Check asked: waiting for Katabatic` until an event
-  names the Request, then `Check accepted at HH:MM` or `Check refused: <reason
-  in words>`, and likewise `Try again asked`, `Try again accepted at` and
-  `Try again refused`. A pause or a resume has no such line: the page it comes
-  back to shows the Project `Paused until <time>`, or not, as the status file
-  last written by a running Katabatic has it, so a pause made while Katabatic
-  is down shows only once it next writes that file.
-- On the Projects page the same is told in the card's status region, which is
-  announced as its text changes, and is in the app's own words and not the
-  Ledger's. A check or a try again shows `Asking Katabatic to <do it>.` at once,
+- The app tells what became of an ask in a status region on the card it was
+  asked on, announced as its text changes: a Running card's for an abort
+  (above), and for a Project, in these words, the Project's card's on the
+  Projects page. A check or a try again shows `Asking Katabatic to <do it>.` at once,
   `Request to <do it> written. Waiting for Katabatic to take it up.` once the
   Request is written, then, from the Events database, `Katabatic took up the
   request to <do it>.` or `Katabatic refused the request to <do it>.` with the
@@ -5345,30 +5329,24 @@ nix eval --json --impure --expr 'import ./nix/eval-other-systems.nix (builtins.g
 
 `dashboard-in-a-browser`, on Linux only, starts the Dashboard over fixture State
 roots and drives it in headless Chromium with Playwright, both from nixpkgs. On
-the Ledger it checks that the page loads at 320 pixels wide with reduced motion,
-that a Slot taken between refreshes shows without a reload, that focus survives
-timed and whole-page refreshes and the script's link swaps (log tabs, History
-filters, Look entries, Slot cards, opening and closing a Child), including on a
-focused Look menu or event row, that an open Child's log follows appended
-lines, that a paused page makes no requests and ticks no times until it is
-resumed, and that the first `live` value decides for the header and the page
-script alike. It also checks that a refresh leaves unchanged cards and rows
-alone while their siblings change, that a Child starting or finishing inserts or
-removes only its own Running card (the open Child finishing too), that a change
-to the open Child's card keeps its log's scroll and selection, and that a Slot
-taken and freed replaces only its own card. Clicking a Slot card must scroll the
-open Child's Running card to the top of the window and focus its log view,
-gliding, or at once with reduced motion; opening a Child from its Running card,
-or loading the page with a Child open, must leave the scroll position alone.
-It checks that opening a Child draws its logs down to the size they have without
-the motion, that Close draws them back up before removing them, and that neither
-happens on a timed refresh, on a page loaded with a Child open, or with reduced
-motion. It then checks that a Slot taken, a Child starting and a Child finishing
-fade only their own card or row (the finished Child's Running card fading out
-before it is removed, and the only Running Child finishing still fading), that a
-Running card whose log changes does not fade, that focus moves to the History
-link when a fading Running card goes, that loading the Ledger, or showing a page
-loaded hidden, fades nothing, and that with reduced motion nothing fades.
+the Ledger it checks that the page loads at 320 pixels wide with reduced motion
+and has one top-level heading and named sections there, that a Slot taken
+between refreshes shows without a reload, that focus on a link survives a
+timed refresh, that a refresh leaves unchanged cards and rows alone while their
+siblings change, that a Child starting or finishing inserts or removes only its
+own Running card, that a Slot taken and freed replaces only its own card, that
+a Running card whose log changes does not fade, that a Running card's link
+covers its line and not its peek, and that `Older` pages History in place. With
+actions off it checks that the Ledger offers no control and carries no token.
+With actions on it checks that Abort opens its dialog modally and sends nothing
+until `Abort this Child` is pressed, that Escape and `Cancel` return focus to
+the glyph, that a timed refresh leaves an open dialog open with focus inside
+it, that a Child finishing takes its dialog with its card, that the glyph is
+reached, opened and confirmed by keyboard and stays at the end of a wrapped run
+line at 320 pixels, and that the card's mark is announced and follows the
+Request: pending at once with the glyph unavailable, then taken up, refused with
+its reason or stale, with a failed ask's reason shown too, while Katabatic is
+not running included.
 
 On narrow screens it checks that History and Events do not scroll sideways at
 320 pixels, that a project-filtered History stacks its rows there, and that
