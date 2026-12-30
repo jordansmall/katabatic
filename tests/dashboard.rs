@@ -15136,7 +15136,9 @@ fn the_events_resource_echoes_the_filter_size_and_cursor_the_page_applied() {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let applied = |path: &str| {
         let mut page = api_json(&dashboard, path);
-        page.as_object_mut().unwrap().remove("events");
+        for other in ["events", "projects", "readAny"] {
+            page.as_object_mut().unwrap().remove(other);
+        }
         page
     };
 
@@ -15259,6 +15261,46 @@ fn the_events_resource_keeps_a_project_only_the_status_file_names_as_the_page_do
     assert!(html.contains("aria-current=\"true\">quiet</a>"), "{html}");
     let page = api_json(&dashboard, "/api/v0/events?project=ghost");
     assert_eq!(page["filter"]["project"], serde_json::Value::Null);
+}
+
+#[test]
+fn the_events_resource_names_the_projects_the_page_knew_and_whether_any_row_was_read() {
+    let root = scratch("api-projects-read-any");
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_of_projects(vec![project_status("quiet")]),
+    )
+    .unwrap();
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    assert_eq!(page["projects"], serde_json::json!(["demo", "quiet"]));
+    assert_eq!(page["readAny"], true);
+
+    // Rows hidden as routine were still read; an empty database read none.
+    let routine_only = scratch("api-read-any-routine");
+    seed_event_lines(
+        &routine_only,
+        &[("2026-01-03.jsonl".into(), ROUTINE_LINE.to_string())],
+    );
+    let dashboard = Dashboard::start(&routine_only, &["--listen", "127.0.0.1:0"]);
+    let page = api_json(&dashboard, "/api/v0/events");
+    assert_eq!(page["events"], serde_json::json!([]));
+    assert_eq!(page["readAny"], true);
+    assert_eq!(page["projects"], serde_json::json!(["demo"]));
+
+    let empty = scratch("api-read-any-empty");
+    seed_event_lines(&empty, &[]);
+    let dashboard = Dashboard::start(&empty, &["--listen", "127.0.0.1:0"]);
+    let page = api_json(&dashboard, "/api/v0/events");
+    assert_eq!(page["readAny"], false);
+    assert_eq!(page["projects"], serde_json::json!([]));
 }
 
 /// Thirty events on two Projects: every fifth a routine `child-claimed`, the rest of kinds this

@@ -636,7 +636,7 @@
         "description": "A page of the Events feed, with the selection the Events page would have applied to the query.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["events", "filter", "size", "before", "older"],
+        "required": ["events", "filter", "size", "before", "older", "projects", "readAny"],
         "properties": {
           "events": { "type": "array", "items": { "$ref": "#/components/schemas/FeedEntry" } },
           "filter": {
@@ -658,6 +658,16 @@
           "older": {
             "description": "The id to ask `before` with for the next older page; null when the Events page would not offer Older.",
             "type": ["string", "null"]
+          },
+          "projects": {
+            "description": "The Projects the page knew and those of every row read, kept or not, so the app can offer a filter for each.",
+            "type": "array",
+            "items": { "type": "string" },
+            "uniqueItems": true
+          },
+          "readAny": {
+            "description": "Whether any row was read, kept or not; false only for a feed with nothing in it.",
+            "type": "boolean"
           }
         }
       },

@@ -609,5 +609,15 @@
     "routine": true
   },
   "older": null,
+  "projects": [
+    "busy",
+    "demo",
+    "held",
+    "napping",
+    "odd",
+    "partial",
+    "quiet"
+  ],
+  "readAny": true,
   "size": 100
 }

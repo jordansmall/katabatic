@@ -2,7 +2,7 @@
 //! answers facts, never sentences: times are epoch seconds, and every answer comes from the read
 //! model's typed readings, never from the Events database itself.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -527,6 +527,12 @@ struct Page<'a> {
     /// The id to ask `before` with for the next older page; present exactly when the Events page
     /// offers Older.
     older: Option<String>,
+    /// The Projects the page knew and those of every row read, kept or not, so the app can offer
+    /// a filter for each.
+    projects: BTreeSet<String>,
+    /// Whether any row was read, kept or not; false only for a feed with nothing in it.
+    #[serde(rename = "readAny")]
+    read_any: bool,
 }
 
 /// The filter as applied: a project or kind nothing names is left out, as the page leaves it out.
@@ -652,6 +658,8 @@ fn events(state_root: &Path, query: &Query) -> Response {
             size,
             before: page.before,
             older: page.older,
+            projects: page.projects,
+            read_any: page.read_any,
         },
     )
 }
