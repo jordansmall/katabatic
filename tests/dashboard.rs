@@ -11597,6 +11597,303 @@ fn an_accepted_abort_post_answers_with_the_requests_id_and_writes_it() {
     assert_eq!(request.origin, katabatic::requests::Origin::Dashboard);
 }
 
+/// A POST of a JSON `body` to `path`, with `headers` (each ending in CRLF) and a JSON Content-Type.
+fn post_json(dashboard: &Dashboard, path: &str, headers: &str, body: &str) -> String {
+    dashboard.request(&format!(
+        "POST {path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        dashboard.serving,
+        body.len()
+    ))
+}
+
+fn json_headers(dashboard: &Dashboard, token: &str) -> String {
+    format!("{}X-Katabatic-Token: {token}\r\n", same_origin(dashboard))
+}
+
+#[test]
+fn an_accepted_json_abort_answers_202_with_the_requests_id_and_writes_it() {
+    let root = scratch("api-abort-accepted");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    let response = post_json(
+        &dashboard,
+        "/api/v0/abort",
+        &json_headers(&dashboard, &token),
+        &format!("{{\"child\":\"{}\"}}", child_id_of(7)),
+    );
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    assert!(
+        header_of(&response, "X-Katabatic-Build").is_some(),
+        "{response}"
+    );
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    let id = answer["id"]
+        .as_str()
+        .unwrap_or_else(|| panic!("{response}"));
+    let taken = katabatic::requests::take_up(&root).unwrap();
+    assert_eq!(taken.requests.len(), 1, "{taken:?}");
+    assert_eq!(taken.requests[0].id, id);
+    assert_eq!(taken.requests[0].kind, katabatic::requests::Kind::Abort);
+    assert_eq!(taken.requests[0].target, child_id_of(7));
+}
+
+#[test]
+fn accepted_json_check_now_and_try_again_answer_202_and_write_their_requests() {
+    let root = scratch("api-project-accepted");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    for (path, kind) in [
+        ("check-now", katabatic::requests::Kind::CheckNow),
+        ("try-again", katabatic::requests::Kind::TryAgain),
+    ] {
+        let response = post_json(
+            &dashboard,
+            &format!("/api/v0/{path}"),
+            &json_headers(&dashboard, &token),
+            "{\"project\":\"demo\"}",
+        );
+        assert!(response.starts_with("HTTP/1.1 202"), "{path}: {response}");
+        let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        let taken = katabatic::requests::take_up(&root).unwrap();
+        assert_eq!(taken.requests.len(), 1, "{path}: {taken:?}");
+        assert_eq!(taken.requests[0].id, answer["id"].as_str().unwrap());
+        assert_eq!(taken.requests[0].kind, kind);
+        assert_eq!(taken.requests[0].target, "demo");
+    }
+}
+
+/// The error word and status of an API answer, and that it names the build.
+fn api_refusal(response: &str) -> (String, String) {
+    assert!(
+        header_of(response, "X-Katabatic-Build").is_some(),
+        "{response}"
+    );
+    let status = response.lines().next().unwrap()["HTTP/1.1 ".len()..].to_string();
+    let answer: serde_json::Value = serde_json::from_str(body_of(response)).unwrap();
+    (status, answer["error"].as_str().unwrap().to_string())
+}
+
+#[test]
+fn a_refused_json_action_names_why_and_writes_nothing() {
+    let root = scratch("api-action-refused");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    let good = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    let origin = same_origin(&dashboard);
+    let with_token = json_headers(&dashboard, &token);
+    let big = format!("{{\"child\":\"{}\"}}", "x".repeat(5000));
+    let cases: Vec<(&str, String, &str, &str, &str)> = vec![
+        (
+            "other origin",
+            format!("Origin: http://evil.example\r\nX-Katabatic-Token: {token}\r\n"),
+            &good,
+            "403 Forbidden",
+            "other-origin",
+        ),
+        (
+            "no origin",
+            format!("X-Katabatic-Token: {token}\r\n"),
+            &good,
+            "403 Forbidden",
+            "other-origin",
+        ),
+        (
+            "no token",
+            origin.clone(),
+            &good,
+            "403 Forbidden",
+            "no-token",
+        ),
+        (
+            "stale token",
+            format!("{origin}X-Katabatic-Token: {token}0\r\n"),
+            &good,
+            "403 Forbidden",
+            "stale-page",
+        ),
+        (
+            "not an object",
+            with_token.clone(),
+            "[1]",
+            "400 Bad Request",
+            "bad-body",
+        ),
+        (
+            "not JSON",
+            with_token.clone(),
+            "child=x",
+            "400 Bad Request",
+            "bad-body",
+        ),
+        (
+            "empty target",
+            with_token.clone(),
+            "{\"child\":\"\"}",
+            "400 Bad Request",
+            "bad-body",
+        ),
+        (
+            "wrong field",
+            with_token.clone(),
+            "{\"project\":\"demo\"}",
+            "400 Bad Request",
+            "bad-body",
+        ),
+        (
+            "number target",
+            with_token.clone(),
+            "{\"child\":7}",
+            "400 Bad Request",
+            "bad-body",
+        ),
+        (
+            "too large",
+            with_token.clone(),
+            &big,
+            "413 Content Too Large",
+            "too-large",
+        ),
+    ];
+    for (name, headers, body, status, word) in &cases {
+        let response = post_json(&dashboard, "/api/v0/abort", headers, body);
+        assert_eq!(
+            api_refusal(&response),
+            (status.to_string(), word.to_string()),
+            "{name}: {response}"
+        );
+    }
+    // A form is not JSON, whatever else is right.
+    let response = post_to(
+        &dashboard,
+        "/api/v0/abort",
+        &with_token,
+        &format!("child={}", child_id_of(7)),
+    );
+    assert_eq!(
+        api_refusal(&response),
+        ("415 Unsupported Media Type".into(), "not-json".into()),
+        "{response}"
+    );
+    for content_type in ["Application/JSON; charset=utf-8", "application/json"] {
+        let raw = format!(
+            "POST /api/v0/abort HTTP/1.1\r\nHost: {}\r\n{with_token}Content-Type: {content_type}\r\nConnection: close\r\n\r\n",
+            dashboard.serving
+        );
+        let response = dashboard.request(&raw);
+        assert_eq!(
+            api_refusal(&response),
+            ("400 Bad Request".into(), "no-length".into()),
+            "{content_type}: {response}"
+        );
+    }
+    nothing_requested(&root);
+}
+
+#[test]
+fn a_json_action_with_actions_off_or_katabatic_stopped_is_refused_and_writes_nothing() {
+    let root = scratch("api-action-off");
+    let lock = katabatic::lock::acquire(&root).unwrap();
+    let off = dashboard_with_a_running_child(&root, false);
+    let headers = format!("{}X-Katabatic-Token: anything\r\n", same_origin(&off));
+    for action in ["abort", "check-now", "try-again", "pause", "resume"] {
+        let response = post_json(&off, &format!("/api/v0/{action}"), &headers, "{}");
+        assert_eq!(
+            api_refusal(&response),
+            ("403 Forbidden".into(), "actions-off".into()),
+            "{action}: {response}"
+        );
+    }
+    nothing_requested(&root);
+    drop(lock);
+
+    let root = scratch("api-action-stopped");
+    let on = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&on);
+    let response = post_json(
+        &on,
+        "/api/v0/abort",
+        &json_headers(&on, &token),
+        &format!("{{\"child\":\"{}\"}}", child_id_of(7)),
+    );
+    assert_eq!(
+        api_refusal(&response),
+        ("409 Conflict".into(), "not-running".into()),
+        "{response}"
+    );
+    nothing_requested(&root);
+}
+
+#[test]
+fn a_json_action_to_a_host_that_is_not_loopback_is_refused_and_writes_nothing() {
+    let root = scratch("api-abort-rebinding");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    let body = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    // A rebound domain makes a foreign page same-origin with a Host naming that domain.
+    let response = dashboard.request(&format!(
+        "POST /api/v0/abort HTTP/1.1\r\nHost: rebound.example:80\r\nOrigin: http://rebound.example\r\nX-Katabatic-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    assert_eq!(
+        api_refusal(&response),
+        ("403 Forbidden".into(), "other-origin".into()),
+        "{response}"
+    );
+    nothing_requested(&root);
+}
+
+#[test]
+fn behind_an_authenticating_proxy_a_json_abort_may_name_any_host() {
+    let root = scratch("api-abort-proxied");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child_behind(&root, true, true);
+    let token = page_token(&dashboard);
+    let body = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    let response = dashboard.request(&format!(
+        "POST /api/v0/abort HTTP/1.1\r\nHost: ops.example:8443\r\nOrigin: https://ops.example:8443\r\nX-Katabatic-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    assert!(answer["id"].is_string(), "{response}");
+    let taken = katabatic::requests::take_up(&root).unwrap();
+    assert_eq!(taken.requests.len(), 1, "{taken:?}");
+    assert_eq!(taken.requests[0].id, answer["id"].as_str().unwrap());
+    assert_eq!(taken.requests[0].target, child_id_of(7));
+}
+
+#[test]
+fn a_json_request_that_cannot_be_written_answers_500_cannot_write() {
+    let root = scratch("api-request-cannot-write");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    // A file where the Requests directory should be, so no Request can be written under it.
+    fs::write(katabatic::requests::path(&root), "not a directory").unwrap();
+    let child = format!("{{\"child\":\"{}\"}}", child_id_of(7));
+    for (path, body) in [
+        ("abort", child.as_str()),
+        ("check-now", "{\"project\":\"demo\"}"),
+        ("try-again", "{\"project\":\"demo\"}"),
+    ] {
+        let response = post_json(
+            &dashboard,
+            &format!("/api/v0/{path}"),
+            &json_headers(&dashboard, &token),
+            body,
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("500 Internal Server Error".into(), "cannot-write".into()),
+            "{path}: {response}"
+        );
+    }
+}
+
 #[test]
 fn an_abort_post_from_a_foreign_origin_is_refused_and_writes_nothing() {
     let root = scratch("abort-post-foreign");
