@@ -2416,7 +2416,7 @@ fn the_openapi_document_describes_each_action_and_the_token_it_needs() {
         ("/api/v0/abort", "AbortBody", "202", "Accepted"),
         ("/api/v0/check-now", "ProjectBody", "202", "Accepted"),
         ("/api/v0/try-again", "ProjectBody", "202", "Accepted"),
-        ("/api/v0/pause", "ProjectBody", "200", "ProjectState"),
+        ("/api/v0/pause", "PauseBody", "200", "ProjectState"),
         ("/api/v0/resume", "ProjectBody", "200", "ProjectState"),
     ] {
         let post = &document["paths"][path]["post"];
@@ -2458,11 +2458,39 @@ fn the_openapi_document_describes_each_action_and_the_token_it_needs() {
         "PauseRefused",
         "AbortBody",
         "ProjectBody",
+        "PauseBody",
         "Accepted",
     ] {
         let closed = &document["components"]["schemas"][name];
         assert_eq!(closed["additionalProperties"], false, "{name}: {closed}");
     }
+    let schemas = &document["components"]["schemas"];
+    assert_eq!(
+        schemas["PauseBody"]["required"],
+        serde_json::json!(["project"])
+    );
+    assert_eq!(
+        schemas["PauseBody"]["properties"]["length"]["type"],
+        serde_json::json!(["string", "null"])
+    );
+    assert_eq!(
+        schemas["Accepted"]["properties"]["maxAge"]["type"],
+        "integer"
+    );
+    assert!(
+        schemas["Accepted"]["required"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|name| name == "maxAge")
+    );
+    assert!(
+        schemas["PauseRefused"]["properties"]["refused"]["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|word| word == "not-a-length")
+    );
     let words = &document["components"]["schemas"]["ActionError"]["properties"]["error"]["enum"];
     for word in [
         "actions-off",
@@ -17068,6 +17096,11 @@ fn a_json_pause_answers_200_with_the_project_and_its_pause_and_writes_the_file()
     assert_eq!(answer["project"], "demo", "{response}");
     let pause = &answer["pause"];
     let epoch = |at: SystemTime| at.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs();
+    assert_eq!(
+        answer.as_object().map(|answer| answer.len()),
+        Some(2),
+        "{response}"
+    );
     let made = pause["made"]
         .as_u64()
         .unwrap_or_else(|| panic!("{response}"));
@@ -17433,4 +17466,97 @@ fn the_token_is_in_no_polled_resource_nor_the_inlined_live_block() {
     }
     let page = dashboard.get("/events");
     assert!(!live_block(body_of(&page)).contains(&token), "{page}");
+}
+
+#[test]
+fn an_accepted_json_request_answers_with_the_applied_builds_max_age() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-accepted-max-age", true);
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let token = page_token(&dashboard);
+
+    let response = post_json(
+        &dashboard,
+        "/api/v0/check-now",
+        &json_headers(&dashboard, &token),
+        "{\"project\":\"demo\"}",
+    );
+
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    assert_eq!(answer["maxAge"], 31, "{response}");
+}
+
+#[test]
+fn a_json_pause_with_a_length_pauses_for_that_length() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-length", true);
+    let token = page_token(&dashboard);
+
+    let response = post_json(
+        &dashboard,
+        "/api/v0/pause",
+        &json_headers(&dashboard, &token),
+        "{\"project\":\"demo\",\"length\":\"2h\"}",
+    );
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+    let made = answer["pause"]["made"].as_u64().unwrap();
+    assert_eq!(answer["pause"]["ends"].as_u64().unwrap(), made + 7200);
+    let Some(katabatic::pauses::Found::Known(file)) = katabatic::pauses::read(&root, "demo") else {
+        panic!("no pause file: {response}");
+    };
+    assert_ends_in(file.ends, 7200);
+}
+
+#[test]
+fn a_json_pause_with_a_bad_length_is_refused_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-bad-length", true);
+    let token = page_token(&dashboard);
+    let headers = json_headers(&dashboard, &token);
+    for (length, status, error, refused) in [
+        ("\"soon\"", "400", "refused", Some("not-a-length")),
+        ("\"0h\"", "400", "refused", Some("not-a-length")),
+        ("\"2 hours\"", "400", "refused", Some("not-a-length")),
+        ("\"30d\"", "400", "refused", Some("too-long")),
+        ("7200", "400", "bad-body", None),
+        ("[\"2h\"]", "400", "bad-body", None),
+    ] {
+        let response = post_json(
+            &dashboard,
+            "/api/v0/pause",
+            &headers,
+            &format!("{{\"project\":\"demo\",\"length\":{length}}}"),
+        );
+        assert!(
+            response.starts_with(&format!("HTTP/1.1 {status}")),
+            "{length}: {response}"
+        );
+        let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(answer["error"], error, "{length}: {response}");
+        assert_eq!(
+            answer.get("refused").and_then(|word| word.as_str()),
+            refused,
+            "{length}: {response}"
+        );
+        assert_eq!(katabatic::pauses::read(&root, "demo"), None, "{length}");
+    }
+}
+
+#[test]
+fn a_json_pause_with_a_null_length_pauses_for_the_longest_pause() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-pause-null-length", true);
+    let token = page_token(&dashboard);
+
+    let response = post_json(
+        &dashboard,
+        "/api/v0/pause",
+        &json_headers(&dashboard, &token),
+        "{\"project\":\"demo\",\"length\":null}",
+    );
+
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let Some(katabatic::pauses::Found::Known(file)) = katabatic::pauses::read(&root, "demo") else {
+        panic!("no pause file: {response}");
+    };
+    assert_ends_in(file.ends, LONGEST);
 }

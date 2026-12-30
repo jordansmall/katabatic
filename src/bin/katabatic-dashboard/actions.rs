@@ -1,7 +1,7 @@
 //! What the Dashboard writes: a POST that asks Katabatic to abort a Child or to act on a Project.
 
 use std::path::Path;
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use katabatic::identity::Generator;
 use katabatic::pauses;
@@ -189,19 +189,36 @@ pub fn api_action(
         "/api/v0/pause" => (Action::Pause, "project"),
         _ => (Action::Resume, "project"),
     };
-    let target = serde_json::from_slice::<serde_json::Value>(&body)
-        .ok()
-        .and_then(|body| {
-            body.get(field)?
-                .as_str()
-                .filter(|target| !target.is_empty())
-                .map(str::to_string)
-        });
+    let body = serde_json::from_slice::<serde_json::Value>(&body).ok();
+    let target = body.as_ref().and_then(|body| {
+        body.get(field)?
+            .as_str()
+            .filter(|target| !target.is_empty())
+            .map(str::to_string)
+    });
     let Some(target) = target else {
         return refused(400, "bad-body");
     };
+    // Only a pause has a length; absent or null is the longest pause, as for the form.
+    let length = match (&action, body.as_ref().and_then(|body| body.get("length"))) {
+        (Action::Pause, Some(length)) if !length.is_null() => {
+            let Some(text) = length.as_str() else {
+                return refused(400, "bad-body");
+            };
+            match pauses::parse_length(text) {
+                Some(length) => Some(length),
+                None => {
+                    return api::named_by_build(Response::json(
+                        400,
+                        &serde_json::json!({ "error": "refused", "refused": "not-a-length" }),
+                    ));
+                }
+            }
+        }
+        _ => None,
+    };
     let Action::Request(kind) = action else {
-        return match change_pause(action == Action::Pause, state_root, &target, now) {
+        return match change_pause(action == Action::Pause, state_root, &target, length, now) {
             Ok(()) => api::paused(&target, pauses::read(state_root, &target).as_ref()),
             Err(Unchanged::Refused(why)) => match refusal_word(&why) {
                 Some(word) => api::named_by_build(Response::json(
@@ -216,10 +233,26 @@ pub fn api_action(
     match make_request(kind, state_root, &target, now) {
         Ok(request) => api::named_by_build(Response::json(
             202,
-            &serde_json::json!({ "id": request.id }),
+            &serde_json::json!({ "id": request.id, "maxAge": max_age(state_root) }),
         )),
         Err(failure) => refused(failure.status, failure.word),
     }
+}
+
+/// `requests.maxAge` when no description can be read to say.
+const DEFAULT_MAX_AGE: u64 = 30;
+
+/// The whole seconds the Applied build gives a Request to be answered. The Request is already
+/// written, so an Applied description that cannot be read gives the default rather than an error.
+fn max_age(state_root: &Path) -> u64 {
+    katabatic::state_root::applied_description(state_root).map_or(DEFAULT_MAX_AGE, |description| {
+        whole_seconds(description.host_settings.requests_max_age)
+    })
+}
+
+/// `period` in whole seconds, rounded up and never 0: the API promises at least 1.
+fn whole_seconds(period: Duration) -> u64 {
+    (period.as_secs() + u64::from(period.subsec_nanos() > 0)).max(1)
 }
 
 /// Whether a POST to `path` pauses or resumes a Project, which it does with a file, not a Request.
@@ -244,8 +277,8 @@ pub fn pause_or_resume(
     let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
         return Response::text(400, "The form names no Project.".into());
     };
-    match change_pause(path == "/pause", state_root, project, now) {
-        Ok(()) => {
+    match change_pause(path == "/pause", state_root, project, None, now) {
+        Ok(_) => {
             let mut response = Response::text(303, "Done.\n".into());
             response.headers = vec![("Location", back_to(&form).to_string())];
             response
@@ -276,12 +309,14 @@ fn refusal_word(refused: &pauses::Refused) -> Option<&'static str> {
     }
 }
 
-/// Pauses a Project for the longest pause, or resumes it: the same library calls the commands make,
-/// on the Applied build's description, so the form, the API and the commands refuse alike.
+/// Pauses a Project for `length` (the longest pause when none), or resumes it: the same library
+/// calls the commands make, on the Applied build's description, so the form, the API and the
+/// commands refuse alike.
 fn change_pause(
     pause: bool,
     state_root: &Path,
     project: &str,
+    length: Option<std::time::Duration>,
     now: SystemTime,
 ) -> Result<(), Unchanged> {
     let description =
@@ -291,7 +326,7 @@ fn change_pause(
             state_root,
             &description,
             project,
-            None,
+            length,
             requests::Origin::Dashboard,
             now,
         )
@@ -459,4 +494,19 @@ fn is_loopback(host: &str) -> bool {
 /// Compares without stopping at the first difference, so timing does not reveal the token.
 fn same_bytes(a: &[u8], b: &[u8]) -> bool {
     a.len() == b.len() && a.iter().zip(b).fold(0, |all, (x, y)| all | (x ^ y)) == 0
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::whole_seconds;
+
+    #[test]
+    fn a_max_age_is_rounded_up_to_whole_seconds_and_is_never_below_one() {
+        assert_eq!(whole_seconds(Duration::from_secs(30)), 30);
+        assert_eq!(whole_seconds(Duration::from_millis(1500)), 2);
+        assert_eq!(whole_seconds(Duration::from_millis(1)), 1);
+        assert_eq!(whole_seconds(Duration::ZERO), 1);
+    }
 }
