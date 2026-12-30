@@ -1,4 +1,5 @@
 {
+  "before": null,
   "events": [
     {
       "id": "01945f2c-0000-7000-8000-0000000000ff",
@@ -558,5 +559,11 @@
       "spindriftVersion": ""
     }
   ],
-  "older": false
+  "filter": {
+    "kind": null,
+    "project": null,
+    "routine": true
+  },
+  "older": null,
+  "size": 100
 }

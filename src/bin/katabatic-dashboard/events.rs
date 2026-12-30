@@ -24,7 +24,7 @@ pub(crate) use katabatic::read_model::{Child, History, ProjectEvent, Reading};
 pub(crate) type Filter<'a> = FeedFilter<'a>;
 
 /// Reads the feed's filter from the query.
-trait FromQuery<'a> {
+pub(crate) trait FromQuery<'a> {
     /// An empty `project` or `kind` is absent, and `routine` is on only for exactly `1`.
     fn from_query(query: &Query<'a>) -> Self;
 }

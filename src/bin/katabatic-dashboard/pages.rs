@@ -38,8 +38,8 @@ pub fn route(
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
-        "/api/v0" => api::route(state_root, path),
-        _ if path.starts_with("/api/v0/") => api::route(state_root, path),
+        "/api/v0" => api::route(state_root, path, &query),
+        _ if path.starts_with("/api/v0/") => api::route(state_root, path, &query),
         "/" => root(state_root, &query, actions, now),
         "/projects" => {
             let offset = Offset::from_query(&query);
@@ -75,9 +75,7 @@ pub fn route(
             )
         }
         "/events" => {
-            let projects: Vec<String> = shown(status_reader::read(state_root))
-                .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
-                .unwrap_or_default();
+            let projects = status_projects(state_root);
             let body = match read_model::open(state_root) {
                 Ok(model) => {
                     events::render(&model, now, Offset::from_query(&query), &query, &projects)
@@ -304,6 +302,14 @@ fn usage_section(
         ),
         Err(explanation) => usage::unavailable(&explanation),
     }
+}
+
+/// The Projects the status file names, none when it cannot be read: the names the Events filter
+/// offers besides those of the rows themselves.
+pub(crate) fn status_projects(state_root: &Path) -> Vec<String> {
+    shown(status_reader::read(state_root))
+        .map(|status| status.projects.iter().map(|p| p.name.clone()).collect())
+        .unwrap_or_default()
 }
 
 /// The decoded status, or the page body that says why there is none.
