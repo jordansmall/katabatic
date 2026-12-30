@@ -798,7 +798,7 @@ async function follow() {
   }
 }
 
-// These repeat compact_duration and ago in wording.rs; both sides are tested against
+// These repeat compact_duration and ago in wording.rs (and app/wording.ts); each is tested against
 // tests/fixtures/durations.json.
 function compact(s) {
   if (s < 60) return s + 's';

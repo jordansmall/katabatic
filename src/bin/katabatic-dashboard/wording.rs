@@ -65,7 +65,7 @@ pub(crate) fn duration_text(seconds: u64) -> String {
     }
 }
 
-// ledger.js's `ago` repeats this; tests/fixtures/durations.json is checked against both.
+// ledger.js's `ago` and app/wording.ts repeat this; tests/fixtures/durations.json checks all three.
 pub(crate) fn ago(age: Duration) -> String {
     let secs = age.as_secs();
     let (count, unit) = match secs {
@@ -80,7 +80,7 @@ pub(crate) fn ago(age: Duration) -> String {
 
 /// Elapsed time in the Ledger's compact form: seconds show only under ten
 /// minutes, and whole days take over from hours at 48.
-// ledger.js's `compact` repeats this; tests/fixtures/durations.json is checked against both.
+// ledger.js's `compact` and app/wording.ts repeat this; tests/fixtures/durations.json checks all three.
 pub(crate) fn compact_duration(seconds: u64) -> String {
     if seconds < 60 {
         return format!("{seconds}s");
@@ -267,7 +267,7 @@ mod tests {
         }
     }
 
-    /// The cases the page script's `compact` and `ago` are checked against in the browser too.
+    /// The cases the page script's `compact` and `ago`, and app/wording.ts, are checked against too.
     #[test]
     fn durations_read_as_the_shared_table_says() {
         #[derive(serde::Deserialize)]

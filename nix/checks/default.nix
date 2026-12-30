@@ -5682,6 +5682,15 @@ in
     katabatic = self.packages.${system}.katabatic;
   };
 
+  # The Dashboard app's own tests, run by Node on the crate's sources.
+  dashboard-app-wording =
+    pkgs.runCommand "dashboard-app-wording" { nativeBuildInputs = [ pkgs.nodejs ]; }
+      ''
+        cd ${crate}/src/bin/katabatic-dashboard/app
+        node --test '**/*.test.ts'
+        touch $out
+      '';
+
   # What CI builds for a program-only change (see .github/ci/program-only).
   # A new check that runs the program or the Dashboard, or reads the crate's
   # sources, belongs in this list.
@@ -5694,6 +5703,7 @@ in
       "program-refuses-an-unreadable-description"
       "launcher-base-vars-in-step"
       "dashboard-in-a-browser"
+      "dashboard-app-wording"
     ] (name: self.checks.${system}.${name})
   );
 }
