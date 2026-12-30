@@ -1,0 +1,76 @@
+{
+  "cap": 1000,
+  "capped": false,
+  "filter": {
+    "failed": false,
+    "project": null
+  },
+  "older": "01945f2c-0000-7000-8000-000000000005",
+  "paged": true,
+  "projects": [
+    "demo",
+    "other"
+  ],
+  "rows": [
+    {
+      "duration": 545,
+      "ended": 1767402545,
+      "id": "01945f2c-0000-7000-8000-000000000001",
+      "issue": "212",
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": false,
+      "number": 1,
+      "pr": 41,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": "merged",
+      "started": 1767402000
+    },
+    {
+      "duration": 120,
+      "ended": 1767401880,
+      "id": "01945f2c-0000-7000-8000-000000000005",
+      "issue": "9",
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": true,
+      "number": 5,
+      "pr": 43,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": "manual",
+      "started": 1767401760
+    }
+  ],
+  "size": 2,
+  "through": null,
+  "trackers": {
+    "demo": {
+      "name": "github",
+      "scope": "owner/repo"
+    }
+  }
+}

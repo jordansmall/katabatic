@@ -14,14 +14,14 @@ use katabatic::status_reader::{self, HoldCause, Status, Unread};
 use serde::Serialize;
 use serde_json::{Map, Value};
 
-use crate::events::FromQuery;
+use crate::events::{self, FromQuery};
 use crate::history;
 use crate::http::{Actions, Response};
 use crate::ledger;
 use crate::logs::{self, LogState};
 use crate::markup::is_plain;
 use crate::pages::{status_epoch, status_projects};
-use crate::query::Query;
+use crate::query::{MAX_HISTORY_DEPTH, Query};
 use crate::read_model::{
     self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
     unix_seconds,
@@ -55,6 +55,7 @@ pub fn route(
         "/api/v0/events" => Some(version::events(state_root)),
         "/api/v0/live" => Some(version::live(state_root, now, actions.token.is_some())),
         "/api/v0/projects" => Some(version::projects(state_root)),
+        "/api/v0/history" => Some(version::history(state_root)),
         _ if request_id(path).is_some() => Some(version::events(state_root)),
         _ => child_id(path).map(|id| version::child(state_root, id, now)),
     };
@@ -71,6 +72,7 @@ pub fn route(
             "/api/v0/events" => events(state_root, query),
             "/api/v0/live" => live(state_root, actions, now),
             "/api/v0/projects" => projects(state_root),
+            "/api/v0/history" => history(state_root, query),
             // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
             // Dashboard as a single-page app over its own private API).
             "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
@@ -123,6 +125,8 @@ struct LiveVersions {
     events: String,
     /// The Projects resource, which the Projects page reads.
     projects: String,
+    /// The History resource, which the Ledger's History reads, the same whatever its query.
+    history: String,
 }
 
 /// What became of the status file.
@@ -341,6 +345,7 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
             versions: LiveVersions {
                 events: version::events(state_root).tag(),
                 projects: version::projects(state_root).tag(),
+                history: version::history(state_root).tag(),
             },
         },
     )
@@ -1091,6 +1096,21 @@ struct Ended {
     reason: Option<Word>,
 }
 
+impl Ended {
+    fn of(child: &Child) -> Self {
+        Ended {
+            went: match child.result() {
+                ChildResult::Succeeded => Went::Succeeded,
+                ChildResult::FoundNothing => Went::FoundNothing,
+                ChildResult::Failed => Went::Failed,
+            },
+            verdict: history::verdict(child).map(str::to_string),
+            outcome: child.outcome.as_ref().map(Word::from),
+            reason: child.reason.as_ref().map(Word::from),
+        }
+    }
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]
 enum Went {
@@ -1168,16 +1188,7 @@ fn child_facts(state_root: &Path, id: &str, now: SystemTime) -> Response {
         Err(why) => return unavailable(&why),
     };
     let removal_days = logs::removal_days(state_root);
-    let result = child.ended.then(|| Ended {
-        went: match child.result() {
-            ChildResult::Succeeded => Went::Succeeded,
-            ChildResult::FoundNothing => Went::FoundNothing,
-            ChildResult::Failed => Went::Failed,
-        },
-        verdict: history::verdict(&child).map(str::to_string),
-        outcome: child.outcome.as_ref().map(Word::from),
-        reason: child.reason.as_ref().map(Word::from),
-    });
+    let result = child.ended.then(|| Ended::of(&child));
     let facts = ChildFacts {
         id: id.to_string(),
         project: child.project.clone(),
@@ -1214,6 +1225,174 @@ fn child_facts(state_root: &Path, id: &str, now: SystemTime) -> Response {
         },
     };
     Response::json(200, &facts)
+}
+
+/// History as one resource: the Ledger's History section, as facts. The rows run newest first,
+/// each Child under its own finish and each of the Project's own events among them by when it
+/// happened, as the section lists them.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryPage<'a> {
+    rows: Vec<HistoryRow>,
+    filter: HistoryApplied<'a>,
+    /// The Projects of every finished Child, sorted, before the filter narrowed them: the choices
+    /// a filter offers.
+    projects: Vec<String>,
+    /// The Tracker of each Project the status file names one for, by Project, which a row's issue
+    /// is a page of. Empty when there is no status to read it from.
+    trackers: BTreeMap<String, LiveTracker>,
+    size: usize,
+    /// The `through` Child the query named, as the page's shape allows it; whether it names a row
+    /// is for `older` and `capped` to say.
+    through: Option<&'a str>,
+    /// The id to ask `before` with for the next older page; present exactly when the section
+    /// offers Older.
+    older: Option<String>,
+    /// Whether the page follows a `before` cursor that was accepted.
+    paged: bool,
+    /// Whether reading stopped at `cap` Children with more still to read at or above `through`.
+    capped: bool,
+    /// The most Children one answer holds, whatever `size` and `through` ask.
+    cap: usize,
+}
+
+/// The filter as applied, as the section would have applied it to the query.
+#[derive(Serialize)]
+struct HistoryApplied<'a> {
+    project: Option<&'a str>,
+    failed: bool,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "row", rename_all = "kebab-case")]
+enum HistoryRow {
+    Child(Box<HistoryChild>),
+    /// One of a Project's own Requests or pauses, which only a page narrowed to one Project, and
+    /// not to failures only, has.
+    Event {
+        /// Epoch seconds; `null` when no time reads.
+        at: Option<i64>,
+        event: Entry,
+    },
+}
+
+/// One finished Child's row, with every fact the row's wording rests on.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct HistoryChild {
+    /// `null` for a Child the Events database keys by no identity.
+    id: Option<String>,
+    project: String,
+    number: u64,
+    kind: Option<Word>,
+    /// As written; the Child resource gives only one that is a number.
+    issue: Option<String>,
+    /// Epoch seconds; `null` when no start reads.
+    started: Option<i64>,
+    /// Epoch seconds; `null` when no end reads.
+    ended: Option<i64>,
+    /// Seconds from start to end; `null` when either is missing or the end is before the start.
+    duration: Option<u64>,
+    result: Ended,
+    /// The reason its end settled on, as written, which names what became of its pull request.
+    settle_reason: Option<String>,
+    /// A late `pr-merged` for its Project and issue came after it ended.
+    merged_later: bool,
+    /// The number of its pull request; `null` when it has none, or its URL gives none.
+    pr: Option<u64>,
+}
+
+fn history(state_root: &Path, query: &Query) -> Response {
+    let model = match read_model::open(state_root) {
+        Ok(model) => model,
+        Err(why) => return unavailable(&why),
+    };
+    let filter = history::Filter::from_query(query);
+    let size = query.page_size();
+    let page = match model.history(
+        filter.history_filter(),
+        None,
+        query.before(),
+        query.through(),
+        size,
+    ) {
+        Ok(page) => page,
+        Err(why) => return unavailable(&why),
+    };
+    let mut children = page.children.into_iter().peekable();
+    let mut events = page.events.into_iter().peekable();
+    let mut rows = Vec::new();
+    // The order the section lists them in: an event goes before a Child that finished earlier.
+    loop {
+        let event_first = match (children.peek(), events.peek()) {
+            (None, None) => break,
+            (None, Some(_)) => true,
+            (Some(_), None) => false,
+            (Some(child), Some(event)) => child.ended_at.as_deref() < Some(event.at.as_str()),
+        };
+        if !event_first {
+            rows.extend(children.next().map(|child| {
+                HistoryRow::Child(Box::new(HistoryChild {
+                    id: child.id.clone(),
+                    project: child.project.clone(),
+                    number: child.number,
+                    kind: child.kind.as_ref().map(Word::from),
+                    issue: child.issue.clone(),
+                    started: child.started.as_deref().and_then(unix_seconds),
+                    ended: child.ended_at.as_deref().and_then(unix_seconds),
+                    duration: history::duration(&child),
+                    result: Ended::of(&child),
+                    settle_reason: child.settle_reason.clone(),
+                    merged_later: child.merged_later,
+                    pr: child.pr_url.as_deref().and_then(page_number),
+                }))
+            }));
+        } else if let Some(event) = events.next() {
+            // A line that is not an interpreted event has no row, as in the section.
+            if events::shown_fields(&event.reading).is_some() {
+                rows.push(HistoryRow::Event {
+                    at: unix_seconds(&event.at),
+                    event: entry(event.id, event.reading),
+                });
+            }
+        }
+    }
+    let trackers = status_reader::read_tolerant_or_why(state_root)
+        .map(|status| {
+            status
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    let tracker = project.tracker.as_ref()?;
+                    Some((
+                        project.name.clone(),
+                        LiveTracker {
+                            name: tracker.name.clone(),
+                            scope: tracker.scope.clone(),
+                        },
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    Response::json(
+        200,
+        &HistoryPage {
+            rows,
+            filter: HistoryApplied {
+                project: filter.project,
+                failed: filter.failed,
+            },
+            projects: page.projects,
+            trackers,
+            size,
+            through: query.through(),
+            older: page.older,
+            paged: page.paged,
+            capped: page.capped,
+            cap: MAX_HISTORY_DEPTH,
+        },
+    )
 }
 
 fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {

@@ -88,6 +88,17 @@ fn events_inputs(state_root: &Path, hasher: &mut DefaultHasher) -> Option<read_m
     model
 }
 
+/// The version of the History resource: the events list's inputs, which hold the Children and the
+/// Projects' own events it is read from and the status file's Trackers. It is the same whatever
+/// the query, which the URL tells apart. No log is read, so none moves it.
+pub fn history(state_root: &Path) -> Version {
+    let mut hasher = of_build();
+    // Told apart from the other versions, which hash some of the same inputs.
+    "history".hash(&mut hasher);
+    let _ = events_inputs(state_root, &mut hasher);
+    Version(hasher.finish())
+}
+
 /// The version of a Child resource: the events list's inputs, which hold the Child's rows and its
 /// image builds and the status file's removal days, and each of its logs. A log moves it by what
 /// is on disk (it is read for whether it reads as rows) and by the state it is in, which turns

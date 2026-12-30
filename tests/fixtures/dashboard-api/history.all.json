@@ -1,0 +1,154 @@
+{
+  "cap": 1000,
+  "capped": false,
+  "filter": {
+    "failed": false,
+    "project": null
+  },
+  "older": null,
+  "paged": false,
+  "projects": [
+    "demo",
+    "other"
+  ],
+  "rows": [
+    {
+      "duration": 60,
+      "ended": 1767402720,
+      "id": "01945f2c-0000-7000-8000-000000000003",
+      "issue": null,
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": false,
+      "number": 3,
+      "pr": null,
+      "project": "other",
+      "result": {
+        "outcome": {
+          "case": "unknown",
+          "written": "stalled-for-good"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "failed"
+      },
+      "row": "child",
+      "settleReason": null,
+      "started": 1767402660
+    },
+    {
+      "duration": 30,
+      "ended": 1767402630,
+      "id": "01945f2c-0000-7000-8000-000000000002",
+      "issue": null,
+      "kind": {
+        "case": "known",
+        "word": "research"
+      },
+      "mergedLater": false,
+      "number": 2,
+      "pr": null,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": "recommend",
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": "verdict",
+      "started": 1767402600
+    },
+    {
+      "duration": 545,
+      "ended": 1767402545,
+      "id": "01945f2c-0000-7000-8000-000000000001",
+      "issue": "212",
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": false,
+      "number": 1,
+      "pr": 41,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": "merged",
+      "started": 1767402000
+    },
+    {
+      "duration": 120,
+      "ended": 1767401880,
+      "id": "01945f2c-0000-7000-8000-000000000005",
+      "issue": "9",
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": true,
+      "number": 5,
+      "pr": 43,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": "manual",
+      "started": 1767401760
+    },
+    {
+      "duration": 300,
+      "ended": 1767401700,
+      "id": "01945f2c-0000-7000-8000-000000000004",
+      "issue": null,
+      "kind": {
+        "case": "known",
+        "word": "work"
+      },
+      "mergedLater": false,
+      "number": 4,
+      "pr": null,
+      "project": "demo",
+      "result": {
+        "outcome": null,
+        "reason": {
+          "case": "known",
+          "word": "nothing-to-do"
+        },
+        "verdict": null,
+        "went": "found-nothing"
+      },
+      "row": "child",
+      "settleReason": null,
+      "started": 1767401400
+    }
+  ],
+  "size": 100,
+  "through": null,
+  "trackers": {
+    "demo": {
+      "name": "github",
+      "scope": "owner/repo"
+    }
+  }
+}
