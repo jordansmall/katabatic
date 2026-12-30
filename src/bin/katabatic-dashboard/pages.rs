@@ -3,6 +3,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use katabatic::events::parse_rfc3339;
 
+use crate::api;
 use crate::child;
 use crate::events;
 use crate::history;
@@ -37,6 +38,8 @@ pub fn route(
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
+        "/api/v0" => api::route(state_root, path),
+        _ if path.starts_with("/api/v0/") => api::route(state_root, path),
         "/" => root(state_root, &query, actions, now),
         "/projects" => {
             let offset = Offset::from_query(&query);

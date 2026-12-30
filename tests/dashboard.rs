@@ -19,6 +19,9 @@ use katabatic::status::{
     Status, TrackerStatus, WaitingStatus,
 };
 
+#[path = "support/golden.rs"]
+mod golden;
+
 #[path = "support/events_history.rs"]
 mod events_history;
 
@@ -1036,6 +1039,260 @@ const NOT_BUILT_FOR: &str = "marker this Dashboard was not built for";
 
 fn body_of(response: &str) -> &str {
     response.split_once("\r\n\r\n").unwrap().1
+}
+
+/// The JSON the private API answers `path` with, once its head has said it is JSON.
+fn api_json(dashboard: &Dashboard, path: &str) -> serde_json::Value {
+    let response = dashboard.get(path);
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(
+        response.contains("Content-Type: application/json\r\n"),
+        "{response}"
+    );
+    serde_json::from_str(body_of(&response)).unwrap_or_else(|e| panic!("{e}: {response}"))
+}
+
+/// Two events a build knows, as written.
+fn api_lines() -> Vec<&'static str> {
+    vec![
+        r#"{"schema":1,"at":"2026-01-03T01:00:00Z","event":"child-started","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","kind":"work","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log"}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"child-ended","project":"demo","slot":1,"child":7,"childId":"01945f2c-0000-7000-8000-000000000007","exit":"exited","code":0,"outcome":"complete","childLog":"/var/lib/katabatic/projects/demo/logs/child-7.log","passLogs":[],"stoppedOnRequest":false}"#,
+    ]
+}
+
+#[test]
+fn the_events_resource_answers_each_event_with_its_id_at_and_kind() {
+    let root = scratch("api-events");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let events = api_json(&dashboard, "/api/v0/events");
+
+    assert_eq!(events["older"], false);
+    // Newest first, as the page lists them.
+    assert_eq!(
+        events["events"][0],
+        serde_json::json!({
+            "kind": "child-ended",
+            "id": "01945f2c-0000-7000-8000-000000000002",
+            "at": 1_767_402_001,
+        })
+    );
+    assert_eq!(events["events"][1]["kind"], "child-started");
+    assert_eq!(events["events"][1]["at"], 1_767_402_000);
+    assert_eq!(events["events"].as_array().unwrap().len(), 2);
+}
+
+/// What the API answers for `lines` seeded as the whole Events history, newest first.
+fn api_events_of(lines: &[&str]) -> Vec<serde_json::Value> {
+    let root = scratch("api-lines");
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let events = api_json(&dashboard, "/api/v0/events");
+    events["events"].as_array().unwrap().clone()
+}
+
+#[test]
+fn an_event_of_a_kind_this_build_does_not_know_arrives_as_unknown_with_its_line() {
+    let line = r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"sleeping-on-it","project":"demo","depth":{"layers":3}}"#;
+
+    let events = api_events_of(&[line]);
+
+    assert_eq!(
+        events,
+        [serde_json::json!({
+            "kind": "unknown",
+            "id": "01945f2c-0000-7000-8000-000000000001",
+            "event": "sleeping-on-it",
+            "line": line,
+        })]
+    );
+}
+
+#[test]
+fn an_event_of_a_known_kind_whose_fields_do_not_read_arrives_as_unreadable_with_its_line() {
+    // `child-ended` needs an `exit`, a `childLog` and the rest.
+    let line = r#"{"schema":1,"at":"2026-01-03T01:00:01Z","event":"child-ended","project":"demo"}"#;
+
+    let events = api_events_of(&[line]);
+
+    assert_eq!(
+        events,
+        [serde_json::json!({
+            "kind": "unreadable",
+            "id": "01945f2c-0000-7000-8000-000000000001",
+            "event": "child-ended",
+            "line": line,
+        })]
+    );
+}
+
+#[test]
+fn a_line_that_is_not_an_event_this_build_reads_arrives_as_its_line() {
+    let root = scratch("api-raw");
+    let other_marker = r#"{"schema":2,"at":"2026-01-03T01:00:00Z","event":"child-started"}"#;
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), other_marker.into())]);
+    let id = "01945f2c-0000-7000-8000-000000000009";
+    seed_torn_row(&root, id, "2026-01-03T01:00:01Z", "{\"schema\":1,\"at\":");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let events = api_json(&dashboard, "/api/v0/events");
+
+    assert_eq!(
+        events["events"],
+        serde_json::json!([
+            { "kind": "not-json", "id": id, "line": "{\"schema\":1,\"at\":" },
+            {
+                "kind": "not-built-for",
+                "id": "01945f2c-0000-7000-8000-000000000001",
+                "line": other_marker,
+            },
+        ])
+    );
+}
+
+#[test]
+fn an_event_whose_time_does_not_read_arrives_as_unreadable_not_dropped() {
+    let line = r#"{"schema":1,"at":"yesterday","event":"child-started","project":"demo","slot":1,"child":7,"kind":"work","childLog":"/l/child-7.log"}"#;
+
+    let events = api_events_of(&[line]);
+
+    assert_eq!(events.len(), 1, "{events:?}");
+    assert_eq!(events[0]["kind"], "unreadable");
+    assert_eq!(events[0]["event"], "child-started");
+    let written: serde_json::Value =
+        serde_json::from_str(events[0]["line"].as_str().unwrap()).unwrap();
+    assert_eq!(
+        written,
+        serde_json::from_str::<serde_json::Value>(line).unwrap()
+    );
+}
+
+#[test]
+fn an_unknown_api_path_is_a_json_not_found_and_never_a_page() {
+    let root = scratch("api-not-found");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/api/v0", "/api/v0/", "/api/v0/nowhere"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 404"), "{path}: {response}");
+        assert!(
+            response.contains("Content-Type: application/json\r\n"),
+            "{path}: {response}"
+        );
+        assert!(!response.contains("<html"), "{path}: {response}");
+        let answer: serde_json::Value = serde_json::from_str(body_of(&response)).unwrap();
+        assert_eq!(
+            answer,
+            serde_json::json!({ "error": "not-found" }),
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn the_events_resource_pages_at_the_default_size_and_says_whether_older_events_follow() {
+    let lines: Vec<String> = (0..101)
+        .map(|n| {
+            format!(
+                r#"{{"schema":1,"at":"2026-01-03T01:{:02}:{:02}Z","event":"child-not-started","project":"demo","slot":1,"child":{n},"kind":"work","why":"held"}}"#,
+                n / 60,
+                n % 60
+            )
+        })
+        .collect();
+    let lines: Vec<&str> = lines.iter().map(String::as_str).collect();
+
+    let root = scratch("api-older");
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let page = api_json(&dashboard, "/api/v0/events");
+
+    assert_eq!(page["events"].as_array().unwrap().len(), 100);
+    assert_eq!(page["older"], true);
+}
+
+/// A State root whose Events database holds one line of every shape the events resource answers,
+/// with ids and times that never change.
+fn api_golden_root() -> PathBuf {
+    let root = scratch("api-golden");
+    let lines = [
+        api_lines()[0],
+        api_lines()[1],
+        r#"{"schema":1,"at":"2026-01-03T01:00:02Z","event":"sleeping-on-it","project":"demo","depth":{"layers":3}}"#,
+        r#"{"schema":1,"at":"2026-01-03T01:00:03Z","event":"child-ended","project":"demo"}"#,
+        r#"{"schema":1,"at":"yesterday","event":"child-started","project":"demo","slot":1,"child":8,"kind":"work","childLog":"/l/child-8.log"}"#,
+        r#"{"schema":2,"at":"2026-01-03T01:00:05Z","event":"child-started"}"#,
+    ];
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    seed_torn_row(
+        &root,
+        "01945f2c-0000-7000-8000-000000000009",
+        "2026-01-03T01:00:06Z",
+        "{\"schema\":1,\"at\":",
+    );
+    root
+}
+
+/// The private API's resources, each as its fixture file and its path.
+const API_RESOURCES: &[(&str, &str)] = &[("events.json", "/api/v0/events")];
+
+/// What the Dashboard answers for each resource of the private API, one file per resource, as
+/// pretty JSON so a change to a resource reads as a change to the fixture.
+fn produce_api(root: &PathBuf) -> PathBuf {
+    let dashboard = Dashboard::start(root, &["--listen", "127.0.0.1:0"]);
+    let produced = scratch("api-produced");
+    for (file, path) in API_RESOURCES {
+        let answer = api_json(&dashboard, path);
+        let text = serde_json::to_string_pretty(&answer).unwrap() + "\n";
+        fs::write(produced.join(file), text).unwrap();
+    }
+    produced
+}
+
+#[test]
+fn the_private_api_matches_its_fixtures() {
+    let root = api_golden_root();
+    let produced = produce_api(&root);
+    let result = golden::check("dashboard-api", &produced);
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&produced);
+    if let Err(message) = result {
+        panic!("{message}");
+    }
+}
+
+#[test]
+fn a_stale_api_fixture_fails_in_both_directions() {
+    let root = api_golden_root();
+    let produced = produce_api(&root);
+
+    // The resource changed from what is committed.
+    let events = produced.join("events.json");
+    let changed = fs::read_to_string(&events)
+        .unwrap()
+        .replace("\"older\": false", "\"older\": true");
+    fs::write(&events, changed).unwrap();
+    let stale = golden::check("dashboard-api", &produced).unwrap_err();
+
+    // A resource the API answers that has no fixture, and a fixture its resource no longer has.
+    fs::write(produced.join("projects.json"), "{}\n").unwrap();
+    fs::remove_file(&events).unwrap();
+    let both = golden::check("dashboard-api", &produced).unwrap_err();
+    let _ = fs::remove_dir_all(&root);
+    let _ = fs::remove_dir_all(&produced);
+
+    assert!(
+        stale.starts_with("tests/fixtures/dashboard-api/events.json is out of step"),
+        "{stale}"
+    );
+    assert!(
+        both.contains("dashboard-api/projects.json is out of step"),
+        "{both}"
+    );
+    assert!(both.ends_with("Delete it."), "{both}");
 }
 
 /// Serves `status` as the State root's status file and returns the page at `path`.
