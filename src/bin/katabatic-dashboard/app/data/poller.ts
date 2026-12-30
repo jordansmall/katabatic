@@ -3,6 +3,7 @@
 
 import type { Live } from '../meaning/live.ts';
 import type { PageQuery } from '../meaning/query.ts';
+import { loadChild, type ChildAnswer } from './child.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
 import { loadLive } from './live.ts';
@@ -10,13 +11,14 @@ import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
 /**
  * What the page knows, and whether it is still so. `list` is the Events page's and `projects` the Projects page's;
- * only the one of the page on show is kept up to date. `updated`: a newer build is serving it, or the server answered in
+ * `child` is the Child page's. Only the one of the page on show is kept up to date. `updated`: a newer build is serving it, or the server answered in
  * a shape this build cannot read; what is on show is then what it last trusted, and nothing more is asked.
  */
 export type Snapshot = {
   live: Live | null;
   list: FeedAnswer | null;
   projects: ProjectsAnswer | null;
+  child: ChildAnswer | null;
   current: boolean;
   updated: boolean;
 };
@@ -40,28 +42,41 @@ export type PollerDeps = {
   wantsList?: boolean;
   /** True on the Projects page, which asks for the facts Live leaves out. */
   wantsProjects?: boolean;
+  /** The id of the Child the page on show is of; unset on any other page. */
+  wantsChild?: string;
+  /** The Child's first answer, if the page was served with it. */
+  child?: ChildAnswer | null;
   get?: Fetch;
+  /** The clock, in milliseconds; the Child is asked for again on its interval by it. */
+  now?: () => number;
 };
 
 const PERIOD_MS = 1000;
+// Live carries no version of a Child's logs, which the Child's own version covers by their on-disk state, so
+// a log that appears or becomes readable is learned only by asking.
+const CHILD_REFRESH_MS = 5000;
 
 export function createPoller(deps: PollerDeps) {
   const get = deps.get ?? realFetch;
+  const now = deps.now ?? Date.now;
   // Whether the last ask of each was answered; the page is current only when both were.
   let liveHeard = true;
   const refusedAs = (why: 'failed' | 'unreadable'): boolean =>
     [deps.list, deps.projects].some((answer) => answer?.kind === 'refused' && answer.why === why);
   let listHeard = !refusedAs('failed');
   // Set once, never cleared: the page reloads to be rid of it.
-  let updated = refusedAs('unreadable');
+  let updated = refusedAs('unreadable') || (deps.child?.kind === 'refused' && deps.child.why === 'unreadable');
   // What the page on show asks for; a move to another page changes it.
   let wantsList = deps.wantsList !== false;
   let wantsProjects = deps.wantsProjects === true;
   // Bumped whenever an answer is delivered for the Projects page: a request asked before it is of a page since left and come back to, which `wantsProjects` alone cannot tell.
   let projectsAsk = 0;
+  let wantsChild: string | null = deps.wantsChild ?? null;
+  // The same for the Child page, which is also told apart by which Child it is of.
+  let childAsk = 0;
   // The address the list on show is of; the list is asked for at this one.
   let query = deps.query;
-  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, current: listHeard, updated };
+  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, child: deps.child ?? null, current: listHeard, updated };
   let told = snapshot;
   let liveEtag: string | null = null;
   // The version the list on show is of: its own ETag, which is what the Live view's `versions.events` names.
@@ -72,6 +87,13 @@ export function createPoller(deps: PollerDeps) {
   // The same for the Projects facts, whose version is Live's `versions.projects`.
   let projectsVersion: string | null = deps.projects?.kind === 'page' ? deps.projects.etag : null;
   let sameForProjects: string | null = null;
+  // A Child has no version in the Live view. It is asked for again whenever Live names another version of the events,
+  // and, since its logs can change without that, every CHILD_REFRESH_MS. This is the events version it was last asked
+  // at, or `null` when not yet asked since it was set.
+  let childAt: string | null = null;
+  let childAskedAt = now();
+  // The version the Child on show is of: its own ETag.
+  let childVersion: string | null = deps.child?.kind === 'page' ? deps.child.etag : null;
   let chain: Promise<void> = Promise.resolve();
   let wait: unknown = null;
   let started = false;
@@ -101,6 +123,7 @@ export function createPoller(deps: PollerDeps) {
     const same =
       told.list === snapshot.list &&
       told.projects === snapshot.projects &&
+      told.child === snapshot.child &&
       told.current === snapshot.current &&
       told.updated === snapshot.updated &&
       JSON.stringify(told.live) === JSON.stringify(snapshot.live);
@@ -142,6 +165,7 @@ export function createPoller(deps: PollerDeps) {
     if (answer.kind !== 'failed' && snapshot.live) {
       await syncList(snapshot.live.versions.events);
       await syncProjects(snapshot.live.versions.projects);
+      await syncChild(snapshot.live.versions.events);
     }
     // A whole round that left the page not updated and named no other build (a header-less answer too) counts as its own build answering.
     if (liveHeard && !updated) deps.answered?.();
@@ -187,6 +211,50 @@ export function createPoller(deps: PollerDeps) {
     sameForProjects = null;
     projectsVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
     update({ projects: answer });
+  }
+
+  /** Asks for the Child on show when `wanted`, the version of the events Live now names, is not the one it was last asked at, or it was last asked CHILD_REFRESH_MS ago. */
+  async function syncChild(wanted: string): Promise<void> {
+    const id = wantsChild;
+    if (updated || id === null || (wanted === childAt && now() - childAskedAt < CHILD_REFRESH_MS)) return;
+    const asked = childAsk;
+    const answer = await loadChild(id, childVersion ?? undefined, get);
+    if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;
+    // The page moved to another meanwhile: this answer is of the one it left.
+    if (id !== wantsChild || asked !== childAsk) return;
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    if (failed) {
+      update(snapshot.child === null ? { child: answer } : {});
+      return;
+    }
+    childAt = wanted;
+    childAskedAt = now();
+    if (answer.kind === 'same') {
+      update({});
+      return;
+    }
+    childVersion = answer.kind === 'page' ? answer.etag : null;
+    update({ child: answer });
+  }
+
+  function showChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
+    wantsList = false;
+    wantsProjects = false;
+    wantsChild = id;
+    childAsk++;
+    if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
+      announce();
+      return;
+    }
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    // What the page was told is current as of the events Live names now; a failure is asked for again at the next poll.
+    childAt = failed ? null : (snapshot.live?.versions.events ?? null);
+    childAskedAt = now();
+    childVersion = answer.kind === 'page' ? answer.etag : null;
+    update({ child: answer });
+    announce();
   }
 
   function showProjects(answer: ProjectsAnswer & { build?: string | null }): void {
@@ -257,12 +325,16 @@ export function createPoller(deps: PollerDeps) {
       query = next;
       wantsList = true;
       wantsProjects = false;
+      wantsChild = null;
+      childAsk++;
       show(answer);
     },
     /** The page moved to the Projects page, whose facts `answer` is. */
     navigateProjects(answer: ProjectsAnswer & { build?: string | null }): void {
       wantsList = false;
       wantsProjects = true;
+      wantsChild = null;
+      childAsk++;
       showProjects(answer);
     },
     /** The Projects page's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
@@ -270,6 +342,17 @@ export function createPoller(deps: PollerDeps) {
       if (snapshot.projects !== null) return;
       showProjects(answer);
     },
+    /** The page moved to the Child page of `id`, whose facts `answer` is. */
+    navigateChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
+      showChild(id, answer);
+    },
+    /** The Child page's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
+    seedChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
+      if (snapshot.child !== null) return;
+      showChild(id, answer);
+    },
+    /** The version of the events the Child on show was last known current at, which a page left is held for. */
+    childSeenAt: (): string | null => childAt,
     /** Settles once every request asked for so far has been answered. */
     idle: (): Promise<void> => chain,
   };

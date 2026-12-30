@@ -225,3 +225,75 @@ test('the Projects resource has no query, so addresses differing only in setting
   await router.prefetch('?size=3', '"e1"');
   assert.equal(server.urls.length, 3);
 });
+
+test('a /child/<id> address with a plain id is one the page moves to itself, with its query', () => {
+  const origin = 'http://dash.test';
+  assert.deepEqual(movedPage('/child/abc-1.2_x~y:z', origin), { path: '/child/abc-1.2_x~y:z', search: '' });
+  assert.deepEqual(movedPage('/child/abc?tab=1&log=raw', origin), { path: '/child/abc', search: '?tab=1&log=raw' });
+  assert.deepEqual(movedPage('?tab=2', 'http://dash.test/child/abc'), { path: '/child/abc', search: '?tab=2' });
+  assert.equal(movedPage('/child/', origin), null);
+  assert.equal(movedPage('/child', origin), null);
+  assert.equal(movedPage('/child/a/b', origin), null);
+  // An id the server would not take as plain stays an ordinary load.
+  assert.equal(movedPage('/child/a%20b', origin), null);
+  assert.equal(movedPage('/child/a;b', origin), null);
+  assert.equal(movedPage('/child/abc#logs', origin), null);
+  assert.equal(movedPage('http://other.test/child/abc', origin), null);
+});
+
+/** A server for Children that answers at once, naming each answer by how many have been given. */
+function childServer(unknown: string[] = []) {
+  const server: { urls: string[]; get: Fetch } = {
+    urls: [],
+    get: (async (url) => {
+      server.urls.push(url);
+      if (unknown.some((id) => url.endsWith(`/${id}`))) return { status: 404, headers: { get: () => null }, json: async () => ({ error: 'not-found' }) };
+      return {
+        status: 200,
+        headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? `"child-${server.urls.length}"` : null) },
+        json: async () => fixture('child.running'),
+      };
+    }) as Fetch,
+  };
+  return server;
+}
+
+test('a Child page arrives with the query it asked for, and is held for the version of the events it was current at', async () => {
+  const server = childServer();
+  const router = createRouter({ get: server.get });
+  const arrived = await router.navigate('?tab=1', '"events-1"', '/child/abc');
+  assert.deepEqual(server.urls, ['/api/v0/children/abc']);
+  assert.equal(arrived?.path, '/child/abc');
+  assert.deepEqual(arrived?.query.segments, ['tab=1']);
+  assert.equal(arrived?.list.kind, 'page');
+  // Another tab of the same Child is the same page: nothing is asked while the events are at the version it was current at.
+  await router.navigate('?tab=2', '"events-1"', '/child/abc');
+  assert.equal(server.urls.length, 1);
+  await router.navigate('', '"events-2"', '/child/abc');
+  assert.equal(server.urls.length, 2);
+  // A Child is held under its own address.
+  await router.navigate('', '"events-2"', '/child/other');
+  assert.deepEqual(server.urls.slice(2), ['/api/v0/children/other']);
+});
+
+test('a Child no one has started is an answer, not held, and is asked for again', async () => {
+  const server = childServer(['gone']);
+  const router = createRouter({ get: server.get });
+  const arrived = await router.navigate('', '"events-1"', '/child/gone');
+  assert.deepEqual(arrived?.list, { kind: 'refused', why: 'not-found', build: null });
+  await router.navigate('', '"events-1"', '/child/gone');
+  assert.equal(server.urls.length, 2);
+});
+
+test('a Child page left is remembered at the version the page knew it by, and prefetch skips one that is held', async () => {
+  const server = childServer();
+  const router = createRouter({ get: server.get });
+  const first = await router.navigate('', null, '/child/abc');
+  assert.equal(first?.list.kind, 'page');
+  await router.prefetch('', '"events-1"', '/child/abc');
+  assert.equal(server.urls.length, 2);
+  router.remember('', { kind: 'page', child: (first!.list as any).child, etag: '"x"' }, '/child/abc', '"events-5"');
+  await router.prefetch('', '"events-5"', '/child/abc');
+  await router.navigate('?tab=1', '"events-5"', '/child/abc');
+  assert.equal(server.urls.length, 2);
+});

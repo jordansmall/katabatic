@@ -1,14 +1,16 @@
 import { render } from 'preact';
 import { applyToRoot, remember, remembered } from './data/appearance.ts';
+import { loadChild } from './data/child.ts';
 import { freezable } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { loadProjects, readProjects } from './data/projects.ts';
+import type { ChildAnswer } from './data/child.ts';
 import { createPauses } from './data/pauses.ts';
 import { createRequests } from './data/requests.ts';
 import { readToken } from './data/token.ts';
-import { createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
+import { childId, createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
 import type { PauseAction, RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
@@ -16,14 +18,14 @@ import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
-import { eventsLayout, Layout, projectsLayout } from './presentation/panels.tsx';
+import { childLayout, eventsLayout, Layout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
-// Only `/events` and `/projects` are pages; at any other address the server has none and the app says so. The page on
-// show changes as the app moves between the two.
+// Only `/events`, `/projects` and a Child's are pages; at any other address the server has none and the app says so. The
+// page on show changes as the app moves between them.
 let shownPath: PagePath | null = pagePath(location.pathname);
 // The list the page was served with; only when it carries none this build can read is it asked for, before anything
 // draws, so the answer is on its way while the header is drawn.
@@ -33,6 +35,9 @@ const answer = shownPath === '/events' && inlined === null ? loadEvents(query) :
 const projectsBlock = shownPath === '/projects' ? document.getElementById('projects') : null;
 const inlinedProjects = readProjects(projectsBlock?.textContent ?? null, projectsBlock?.dataset.etag ?? null);
 const projectsAnswer = shownPath === '/projects' && inlinedProjects === null ? loadProjects() : null;
+// A Child's facts are never served with the page: they are asked for.
+const bootChild = shownPath === null ? null : childId(shownPath);
+const childAnswer = bootChild === null ? null : loadChild(bootChild);
 
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
@@ -57,6 +62,7 @@ const poller = createPoller({
   answered: forgetReload,
   wantsList: shownPath === '/events',
   wantsProjects: shownPath === '/projects',
+  wantsChild: bootChild ?? undefined,
 });
 
 // A page served without the token has no actions to offer: the server would refuse each of them.
@@ -93,9 +99,12 @@ function draw(): void {
   // An answer to a pause or resume is shown until the Live view catches up; the poller's own snapshot is left as it is.
   const shown = snapshot.live === null || pauses === null ? snapshot : { ...snapshot, live: pauses.apply(snapshot.live) };
   const view = pageView(shown, query, at, heard, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
+  // A Child that is not there is the app's "no such page", as an address with no page is.
+  const missing = shownPath === null || view.child?.kind === 'missing';
+  if (shownPath !== null) document.title = view.title;
   // The same tree again: what did not change keeps its element, so focus, selection and open menus stay.
   render(
-    shownPath === null ? (
+    missing ? (
       <>
         <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
         <MissingMain {...noSuchPage(location.pathname)} />
@@ -103,9 +112,10 @@ function draw(): void {
       </>
     ) : (
       <Layout
-        layout={shownPath === '/events' ? eventsLayout : projectsLayout}
+        layout={shownPath === '/events' ? eventsLayout : shownPath === '/projects' ? projectsLayout : childLayout}
         values={{
-          heading: shownPath === '/events' ? 'Events' : 'Projects',
+          heading: view.child?.kind === 'view' ? view.child.view.heading : view.title,
+          headingShown: view.child?.kind === 'view',
           current: view.current,
           header: view.header,
           notice: view.notice,
@@ -114,6 +124,7 @@ function draw(): void {
           onTheme: chooseTheme,
           feed: view.feed,
           projects: view.projects,
+          child: view.child,
           requests:
             requests !== null && pauses !== null && snapshot.live?.actions === true
               ? {
@@ -223,7 +234,12 @@ draw();
 
 const router = createRouter();
 // A list's ETag is what the Live view names as its version, so a held page is current when they are equal.
-const versionOf = (path: PagePath): string | null => poller.snapshot().live?.versions[path === '/events' ? 'events' : 'projects'] ?? null;
+// A Child has no version of its own in it: it is held for the version of the events it was asked at.
+const versionOf = (path: PagePath): string | null => poller.snapshot().live?.versions[path === '/projects' ? 'projects' : 'events'] ?? null;
+
+/** The Child on show, as it is now, with the events' version it is current at; `null` on any other page. */
+const shownChild = (): { answer: ChildAnswer; at: string | null } | null =>
+  shownPath !== null && childId(shownPath) !== null && poller.snapshot().child !== null ? { answer: poller.snapshot().child!, at: poller.childSeenAt() } : null;
 
 // The address the page on show is of; Back and Forward change `location` before the page follows it.
 let shownSearch = location.search;
@@ -274,20 +290,27 @@ function waitOver(): void {
 async function moveTo(path: PagePath, search: string, href: string | null): Promise<void> {
   const mine = ++moves;
   waitStarted();
+  // From one tab of a Child's logs to another is the same page: what is known of it is held before it is asked for.
+  const staying = path === shownPath ? shownChild() : null;
+  if (staying !== null) router.remember(shownSearch, staying.answer, path, staying.at);
   const arrival = await router.navigate(search, versionOf(path), path);
   // A navigation put aside by a newer one leaves the wait to it.
   if (mine === moves) waitOver();
   if (arrival === null) return;
-  // A list that could not be read is the browser's to try as an ordinary load.
-  if (arrival.list.kind === 'refused') {
+  // A list that could not be read is the browser's to try as an ordinary load; a Child that is not there is the app's to say.
+  if (arrival.list.kind === 'refused' && !(childId(arrival.path) !== null && arrival.list.why === 'not-found')) {
     if (href === null) location.reload();
     else location.assign(href);
     return;
   }
   // As it is now, not as it was fetched: it may have been brought up to date since.
   if (shownPath !== null) {
-    const leaving = shownPath === '/events' ? poller.snapshot().list : poller.snapshot().projects;
-    if (leaving !== null) router.remember(shownSearch, leaving, shownPath);
+    const child = shownChild();
+    if (child !== null) router.remember(shownSearch, child.answer, shownPath, child.at);
+    else {
+      const leaving = shownPath === '/events' ? poller.snapshot().list : shownPath === '/projects' ? poller.snapshot().projects : null;
+      if (leaving !== null) router.remember(shownSearch, leaving, shownPath);
+    }
   }
   if (shownKey !== null) scrolls.set(shownKey, scrollY);
   if (href !== null && path === shownPath && search === shownSearch && keyOf(history.state) === shownKey) {
@@ -308,8 +331,12 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
   }
   shownPath = arrival.path;
   query = arrival.query;
+  const arrivedChild = childId(arrival.path);
   if (arrival.path === '/events') poller.navigate(arrival.query, arrival.list);
-  else poller.navigateProjects(arrival.list);
+  else if (arrival.path === '/projects') poller.navigateProjects(arrival.list);
+  else if (arrivedChild !== null) poller.navigateChild(arrivedChild, arrival.list);
+  // A move between tabs of one Child brings the very same answer, which tells no one; the query is what changed.
+  draw();
   // So a screen reader announces the new page; the scroll is set below, not by the focus.
   root?.querySelector('h1')?.focus({ preventScroll: true });
   const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
@@ -408,6 +435,14 @@ if (answer !== null) {
       restoreScroll();
     })
     .catch(() => poller.seedProjects({ kind: 'refused', why: 'unreadable' }))
+    .finally(() => poller.start());
+} else if (childAnswer !== null && bootChild !== null) {
+  childAnswer
+    .then((answered) => {
+      poller.seedChild(bootChild, answered);
+      restoreScroll();
+    })
+    .catch(() => poller.seedChild(bootChild, { kind: 'refused', why: 'unreadable' }))
     .finally(() => poller.start());
 } else {
   restoreScroll();

@@ -2,14 +2,20 @@
 
 import type { PageQuery } from '../meaning/query.ts';
 import { parseQuery } from '../meaning/query.ts';
+import { loadChild, type ChildAnswer } from './child.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
 import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
 /** The pages the app draws itself, and moves between without a page load. */
-export type PagePath = '/events' | '/projects';
+export type ChildPath = `/child/${string}`;
+export type PagePath = '/events' | '/projects' | ChildPath;
 
-export const pagePath = (path: string): PagePath | null => (path === '/events' || path === '/projects' ? path : null);
+/** The id a Child's address names, when it is one the server takes as plain (`markup::is_plain`). */
+export const childId = (path: string): string | null => /^\/child\/([A-Za-z0-9._~:-]+)$/.exec(path)?.[1] ?? null;
+
+export const pagePath = (path: string): PagePath | null =>
+  path === '/events' || path === '/projects' ? path : childId(path) === null ? null : (path as ChildPath);
 
 /**
  * The page and query string (with its `?`, or empty) of `href`, resolved against the document's `base`, when it is a
@@ -30,52 +36,63 @@ export function movedPage(href: string, base: string): { path: PagePath; search:
 /** A page that is ready to be shown whole: the page and query it is of, and the list answered to it. */
 export type Arrival =
   | { path: '/events'; query: PageQuery; list: FeedAnswer }
-  | { path: '/projects'; query: PageQuery; list: ProjectsAnswer };
+  | { path: '/projects'; query: PageQuery; list: ProjectsAnswer }
+  | { path: ChildPath; query: PageQuery; list: ChildAnswer };
 
 /** `keep`: how many pages are held at most. */
 export type RouterDeps = { get?: Fetch; keep?: number };
 
-type Held = (FeedAnswer | ProjectsAnswer) & { kind: 'page' };
+type Answer = FeedAnswer | ProjectsAnswer | ChildAnswer;
+
+/** A page held, and the version it is current at: its own ETag for a list, the events' version a Child was asked at. */
+type Held = { page: Answer & { kind: 'page' }; at: string | null };
 
 export function createRouter(deps: RouterDeps = {}) {
   const get = deps.get ?? realFetch;
   const keep = deps.keep ?? 16;
   // Keyed by page and address: a list's version is of the State root and ignores the query, so it cannot tell pages apart.
-  // The Projects resource has no query, so its pages are keyed by path alone.
-  const keyOf = (path: PagePath, search: string): string => (path === '/projects' ? path : path + search);
+  // The Projects resource has no query, and a Child's query only says which of its logs to show, so those pages are keyed by path alone.
+  const keyOf = (path: PagePath, search: string): string => (path === '/events' ? path + search : path);
   const pages = new Map<string, Held>();
   let latest = 0;
 
-  const keepOne = (key: string, page: Held): void => {
+  const keepOne = (key: string, held: Held): void => {
     pages.delete(key);
-    pages.set(key, page);
+    pages.set(key, held);
     for (const oldest of pages.keys()) {
       if (pages.size <= keep) break;
       pages.delete(oldest);
     }
   };
 
-  /** The page held at `key` if its list is still the `version` it is of. */
-  const held = (key: string, version: string | null): Held | null => {
-    const page = pages.get(key);
-    if (page === undefined || version === null || page.etag !== version) return null;
-    // Last in the order is the most recently used.
-    keepOne(key, page);
-    return page;
+  const keepAnswer = (key: string, answer: Answer, at: string | null): void => {
+    if (answer.kind === 'page') keepOne(key, { page: answer, at: at ?? answer.etag });
   };
 
-  const flights = new Map<string, Promise<FeedAnswer | ProjectsAnswer>>();
+  /** The page held at `key` if it is still current at the `version` the page now knows. */
+  const held = (key: string, version: string | null): Answer | null => {
+    const found = pages.get(key);
+    if (found === undefined || version === null || found.at !== version) return null;
+    // Last in the order is the most recently used.
+    keepOne(key, found);
+    return found.page;
+  };
+
+  const flights = new Map<string, Promise<Answer>>();
 
   /** One request per address at a time: whoever asks while it is in flight shares its answer. */
-  const ask = (path: PagePath, search: string): Promise<FeedAnswer | ProjectsAnswer> => {
+  const ask = (path: PagePath, search: string, version: string | null): Promise<Answer> => {
     const key = keyOf(path, search);
     const flying = flights.get(key);
     if (flying !== undefined) return flying;
-    const asked = path === '/events' ? loadEvents(parseQuery(search), undefined, get) : loadProjects(undefined, get);
-    const flight = asked.then((list) => {
+    const id = childId(path);
+    const asked =
+      id !== null ? loadChild(id, undefined, get) : path === '/events' ? loadEvents(parseQuery(search), undefined, get) : loadProjects(undefined, get);
+    const flight = asked.then((answer) => {
       flights.delete(key);
-      if (list.kind === 'page') keepOne(key, list);
-      return list;
+      // A Child's ETag is its own, so what a Child is current at is the version the page knew when it asked.
+      keepAnswer(key, answer, id === null ? null : version);
+      return answer;
     });
     flights.set(key, flight);
     return flight;
@@ -86,23 +103,25 @@ export function createRouter(deps: RouterDeps = {}) {
     cancel(): void {
       latest++;
     },
-    /** Keeps the page at `search` as it is when it is left, so that coming back to it can be at once. */
-    remember(search: string, list: FeedAnswer | ProjectsAnswer, path: PagePath = '/events'): void {
-      if (list.kind === 'page') keepOne(keyOf(path, search), list);
+    /** Keeps the page at `search` as it is when it is left, so that coming back to it can be at once; `at` is the version it is current at, if not its own. */
+    remember(search: string, list: Answer, path: PagePath = '/events', at: string | null = null): void {
+      keepAnswer(keyOf(path, search), list, at);
     },
-    /** Asks for the page at `search` ahead of a click, unless it is already held for the list's `version`. */
+    /** Asks for the page at `search` ahead of a click, unless it is already held for the `version` the page knows. */
     prefetch(search: string, version: string | null, path: PagePath = '/events'): Promise<void> {
       if (held(keyOf(path, search), version) !== null) return Promise.resolve();
-      return ask(path, search).then(() => undefined);
+      return ask(path, search, version).then(() => undefined);
     },
     /** Asks for the page at `search`; settles `null` when a later navigation began before this one was answered. */
     async navigate(search: string, version: string | null, path: PagePath = '/events'): Promise<Arrival | null> {
       const mine = ++latest;
       const query = parseQuery(search);
-      const list = held(keyOf(path, search), version) ?? (await ask(path, search));
+      const list = held(keyOf(path, search), version) ?? (await ask(path, search, version));
       if (mine !== latest) return null;
       // `ask` answers each path with its own kind of list.
-      return path === '/events' ? { path, query, list: list as FeedAnswer } : { path, query, list: list as ProjectsAnswer };
+      if (path === '/events') return { path, query, list: list as FeedAnswer };
+      if (path === '/projects') return { path, query, list: list as ProjectsAnswer };
+      return { path, query, list: list as ChildAnswer };
     },
   };
 }

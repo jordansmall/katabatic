@@ -6,7 +6,9 @@ import { decodeLive, type Live } from '../meaning/live.ts';
 import { parseQuery } from '../meaning/query.ts';
 import type { FeedAnswer } from './feed.ts';
 import { decodeProjects } from '../meaning/projects.ts';
+import { decodeChild } from '../meaning/child.ts';
 import type { ProjectsAnswer } from './projects.ts';
+import type { ChildAnswer } from './child.ts';
 import type { Fetch } from './fetch.ts';
 import { createPoller, type Snapshot } from './poller.ts';
 
@@ -20,6 +22,7 @@ function fakeServer() {
     liveVersion: 1,
     listVersion: 1,
     projectsVersion: 1,
+    childVersion: 1,
     down: false,
     build: 'build-1' as string | null,
     /** Replaces the body of a 200 from the Live view or the list: how a test says "this build answers in another shape". */
@@ -28,13 +31,15 @@ function fakeServer() {
     liveEtag: () => `"live-${server.liveVersion}-${server.listVersion}"`,
     listEtag: () => `"list-${server.listVersion}"`,
     projectsEtag: () => `"projects-${server.projectsVersion}"`,
+    childEtag: () => `"child-${server.childVersion}"`,
     get: (async (url, init) => {
       const ifNoneMatch = init?.headers['If-None-Match'];
       server.requests.push({ url, ifNoneMatch });
       if (server.down) throw new TypeError('Failed to fetch');
       const live = url === '/api/v0/live';
-      const etag = live ? server.liveEtag() : url === '/api/v0/projects' ? server.projectsEtag() : server.listEtag();
-      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag(), projects: server.projectsEtag() } } : url === '/api/v0/projects' ? fixture('projects') : fixture('events'));
+      const child = url.startsWith('/api/v0/children/');
+      const etag = live ? server.liveEtag() : url === '/api/v0/projects' ? server.projectsEtag() : child ? server.childEtag() : server.listEtag();
+      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag(), projects: server.projectsEtag() } } : url === '/api/v0/projects' ? fixture('projects') : child ? fixture('child.running') : fixture('events'));
       const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? server.build : null);
       return ifNoneMatch === etag
         ? { status: 304, headers: { get: header }, json: async () => JSON.parse('') }
@@ -71,6 +76,8 @@ function setup(
     list?: FeedAnswer | null;
     projects?: ProjectsAnswer | null;
     wantsProjects?: boolean;
+    child?: ChildAnswer | null;
+    wantsChild?: string;
     build?: string | null;
     wantsList?: boolean;
     through?: (get: Fetch) => Fetch;
@@ -80,7 +87,9 @@ function setup(
   const server = fakeServer();
   const timers = fakeTimers();
   const view = { visible: options.visible ?? true };
+  const clock = { now: 0 };
   const poller = createPoller({
+    now: () => clock.now,
     query: parseQuery(''),
     get: options.through?.(server.get) ?? server.get,
     timer: timers,
@@ -89,13 +98,15 @@ function setup(
     list: options.list ?? null,
     projects: options.projects ?? null,
     wantsProjects: options.wantsProjects,
+    child: options.child ?? null,
+    wantsChild: options.wantsChild,
     build: 'build' in options ? options.build! : server.build,
     answered: options.answered,
     wantsList: options.wantsList,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
-  return { server, timers, view, poller, notified };
+  return { server, timers, view, clock, poller, notified };
 }
 
 const urls = (server: ReturnType<typeof fakeServer>): string[] => server.requests.map((request) => request.url);
@@ -637,4 +648,113 @@ test('Projects facts still in flight when the page left for Events and came back
   await context.poller.idle();
   const shown = context.poller.snapshot().projects;
   assert.equal(shown?.kind === 'page' && shown.etag, '"projects-9"');
+});
+
+const seededChild = (etag: string): ChildAnswer => ({ kind: 'page', child: decodeChild(fixture('child.running')), etag });
+
+test('a Child is asked for when Live says the events moved, naming the version held, and not before', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false });
+  context.poller.start();
+  await tick(context);
+  await tick(context);
+  // Once for the version of the events the first Live view names, which the 304 finds the Child is current at; then no more.
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/children/abc', '/api/v0/live']);
+
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  context.server.childVersion = 2;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(3), [
+    { url: '/api/v0/live', ifNoneMatch: '"live-1-1"' },
+    { url: '/api/v0/children/abc', ifNoneMatch: '"child-1"' },
+  ]);
+  const shown = context.poller.snapshot().child;
+  assert.equal(shown?.kind === 'page' && shown.etag, '"child-2"');
+  assert.equal(context.poller.snapshot().list, null, 'the Events list is not asked for on a Child page');
+});
+
+test('a Child is asked for again, with its version, about every 5 seconds even when the events have not moved, so a log that appears shows', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false });
+  context.poller.start();
+  await tick(context);
+  const childAsks = (): Array<{ url: string; ifNoneMatch: string | undefined }> => context.server.requests.filter((request) => request.url === '/api/v0/children/abc');
+  assert.equal(childAsks().length, 1);
+
+  // Only a log moved: Live's events version stays as it was.
+  context.server.childVersion = 2;
+  context.clock.now = 4999;
+  await tick(context);
+  assert.equal(childAsks().length, 1, 'not before the interval');
+
+  context.clock.now = 5000;
+  await tick(context);
+  assert.deepEqual(childAsks().at(-1), { url: '/api/v0/children/abc', ifNoneMatch: '"child-1"' });
+  const shown = context.poller.snapshot().child;
+  assert.equal(shown?.kind === 'page' && shown.etag, '"child-2"');
+
+  // Asked again only when another interval has gone by, answered "same" or not.
+  await tick(context);
+  assert.equal(childAsks().length, 2);
+  context.clock.now = 10000;
+  await tick(context);
+  assert.deepEqual(childAsks().at(-1), { url: '/api/v0/children/abc', ifNoneMatch: '"child-2"' });
+  assert.equal(childAsks().length, 3);
+
+  context.view.visible = false;
+  context.clock.now = 60000;
+  context.poller.visibilityChanged();
+  await context.poller.idle();
+  assert.equal(childAsks().length, 3, 'a hidden page asks for nothing');
+});
+
+test('a Child that was not found is asked for again, with no version, when the events move', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), child: { kind: 'refused', why: 'not-found' }, wantsChild: 'abc', wantsList: false });
+  context.poller.start();
+  await tick(context);
+  assert.deepEqual(context.server.requests[1], { url: '/api/v0/children/abc', ifNoneMatch: undefined });
+  assert.equal(context.poller.snapshot().child?.kind, 'page');
+});
+
+test('a page that moved away from the Child, or to another, asks for no Child it left', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false });
+  context.poller.start();
+  await tick(context);
+  context.poller.navigateChild('def', seededChild('"child-1"'));
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(2), ['/api/v0/live', '/api/v0/children/def']);
+  context.poller.navigateProjects(seededProjects('"projects-1"'));
+  context.server.liveVersion = 3;
+  context.server.listVersion = 3;
+  context.server.projectsVersion = 3;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(4), ['/api/v0/live', '/api/v0/projects']);
+});
+
+test('a Child a newer build answers in another shape makes the page updated, and one that cannot be reached keeps what was shown', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-9"'), wantsChild: 'abc', wantsList: false });
+  context.poller.start();
+  await tick(context);
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  context.server.childVersion = 2;
+  context.server.bodies['/api/v0/children/abc'] = { child: 'x' };
+  await tick(context);
+  assert.equal(context.poller.snapshot().updated, true);
+
+  const down = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false, through: (get) => ((url, init) => (url.startsWith('/api/v0/children/') ? Promise.reject(new TypeError('Failed to fetch')) : get(url, init))) as Fetch });
+  down.poller.start();
+  await tick(down);
+  assert.equal(down.poller.snapshot().child?.kind, 'page');
+  assert.equal(down.poller.snapshot().current, false);
+});
+
+test('the Child page\'s first answer, arriving after the poller started, is kept unless the poller already has one', () => {
+  const late = setup({ wantsList: false, wantsChild: 'abc' });
+  late.poller.start();
+  late.poller.seedChild('abc', seededChild('"child-1"'));
+  assert.equal(late.notified.length, 1);
+  late.poller.seedChild('abc', { kind: 'refused', why: 'failed' });
+  assert.equal(late.poller.snapshot().child?.kind, 'page');
 });

@@ -142,8 +142,8 @@ export function pageHeader(
   return {
     nav: navLinks(query, current, inForce, defaultLook),
     age: status === null ? null : statusAge(status, now, zone),
-    // The Events and Projects pages read their theme from storage, so a `theme` in a link would be dead.
-    look: lookMenu(path, current === 'events' || current === 'projects' ? query.without('theme') : query, inForce.look, defaultLook),
+    // The Events, Projects and Child pages read their theme from storage, so a `theme` in a link would be dead.
+    look: lookMenu(path, current === 'events' || current === 'projects' || path.startsWith('/child/') ? query.without('theme') : query, inForce.look, defaultLook),
     theme: themeControl(inForce),
   };
 }
@@ -176,3 +176,9 @@ export const noSuchPage = (path: string): { heading: string; sentence: string } 
 
 /** `path` as a link may carry it: a leading `//` or `/\` would make the link another host's. */
 export const ownPath = (path: string): string => `/${path.replace(/^[/\\]+/, '')}`;
+
+export const childLoading = 'Loading the Child.';
+
+/** A Child that cannot be drawn: `unreadable` is an answer of another shape, `failed` no answer. */
+export const childRefused = (why: 'unreadable' | 'failed'): string =>
+  `The Child is not shown: the Dashboard ${why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'}.`;
