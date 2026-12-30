@@ -16,25 +16,15 @@ import {
 } from './chrome.ts';
 import { parseQuery } from './query.ts';
 
-test('the nav carries the look and theme in force to the page not yet moved, and only the settings of the query', () => {
+test('the nav carries only the settings of the query, never the look or theme, which every page reads from storage', () => {
   const query = parseQuery('?look=nord&theme=dark&tz=60&project=a&before=x&live=off');
-  assert.deepEqual(navLinks(query, 'events', { look: 'gruvbox', theme: 'dark' }, 'ledger'), [
-    { text: 'Katabatic', href: '/?look=gruvbox&theme=dark&live=off', current: false },
-    // The moved pages read their look and theme from storage, so their links carry neither.
+  assert.deepEqual(navLinks(query, 'events'), [
+    { text: 'Katabatic', href: '/?live=off', current: false },
     { text: 'Projects', href: '/projects?live=off', current: false },
     { text: 'Events', href: '/events?live=off', current: true },
   ]);
-  const plain = { look: 'ledger', theme: 'auto' } as const;
-  assert.deepEqual(navLinks(parseQuery(''), 'events', plain, 'ledger').map((link) => link.href), ['/', '/projects', '/events']);
-  assert.deepEqual(navLinks(parseQuery(''), null, plain, 'ledger').map((link) => link.current), [false, false, false]);
-});
-
-test('the nav leaves out the default look and the auto theme, as a page without them shows them', () => {
-  const hrefs = (look: string, theme: 'auto' | 'light', defaultLook: string) =>
-    navLinks(parseQuery('?live=off'), 'events', { look, theme }, defaultLook).map((link) => link.href.split('?')[1]);
-  assert.deepEqual(hrefs('dracula', 'auto', 'dracula'), ['live=off', 'live=off', 'live=off']);
-  assert.deepEqual(hrefs('ledger', 'light', 'dracula'), ['look=ledger&theme=light&live=off', 'live=off', 'live=off']);
-  assert.deepEqual(hrefs('ledger', 'auto', 'ledger'), ['live=off', 'live=off', 'live=off']);
+  assert.deepEqual(navLinks(parseQuery(''), 'events').map((link) => link.href), ['/', '/projects', '/events']);
+  assert.deepEqual(navLinks(parseQuery(''), null).map((link) => link.current), [false, false, false]);
 });
 
 test('the look menu lists every look with its value, the default one linked without look and the others with it', () => {
@@ -125,7 +115,7 @@ test('the header is the nav, the age line when there is a status, the Look menu 
   const written = Date.parse('2026-01-02T12:00:00Z') / 1000;
   const header = pageHeader('/events', query, { written, age: 0 }, written + 5, 'UTC', 'events', inForce, 'ledger');
   assert.deepEqual(header.nav.map((link) => [link.text, link.href, link.current]), [
-    ['Katabatic', '/?look=gruvbox', false],
+    ['Katabatic', '/', false],
     ['Projects', '/projects', false],
     ['Events', '/events', true],
   ]);
@@ -141,10 +131,8 @@ test('the header is the nav, the age line when there is a status, the Look menu 
 
 test('the Events page reads no theme from its query, so its Look menu links do not carry one', () => {
   const inForce = { look: 'nord', theme: 'dark' } as const;
-  const hrefs = (current: 'events' | 'ledger') =>
-    pageHeader('/events', parseQuery('?theme=dark&live=off'), null, 0, undefined, current, inForce, 'ledger').look.entries.map((entry) => entry.href);
-  assert.equal(hrefs('events')[1], '/events?live=off&look=solarized');
-  assert.equal(hrefs('ledger')[1], '/events?theme=dark&live=off&look=solarized');
+  const header = pageHeader('/events', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'events', inForce, 'ledger');
+  assert.equal(header.look.entries[1]?.href, '/events?live=off&look=solarized');
 });
 
 test('the Projects page reads no theme from its query either', () => {
@@ -154,17 +142,14 @@ test('the Projects page reads no theme from its query either', () => {
 });
 
 
-test('once the Ledger is the app, its link carries no look or theme either, as it reads them from storage', () => {
+test('the Ledger reads no look or theme from its query either, nor does its link carry them', () => {
   const query = parseQuery('?look=nord&theme=dark&live=off');
   const inForce = { look: 'gruvbox', theme: 'dark' } as const;
-  assert.deepEqual(navLinks(query, 'ledger', inForce, 'ledger', true).map((link) => link.href), ['/?live=off', '/projects?live=off', '/events?live=off']);
-  assert.equal(navLinks(query, 'ledger', inForce, 'ledger', true)[0]?.current, true);
-  // Without it, the server's Ledger still takes them from the link.
-  assert.equal(navLinks(query, 'ledger', inForce, 'ledger', false)[0]?.href, '/?look=gruvbox&theme=dark&live=off');
-  const header = (moved: boolean) => pageHeader('/', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'ledger', inForce, 'ledger', moved);
-  assert.equal(header(true).look.entries[1]?.href, '/?live=off&look=solarized');
-  assert.equal(header(false).look.entries[1]?.href, '/?theme=dark&live=off&look=solarized');
-  assert.equal(header(true).nav[0]?.href, '/?live=off');
+  assert.deepEqual(navLinks(query, 'ledger').map((link) => link.href), ['/?live=off', '/projects?live=off', '/events?live=off']);
+  assert.equal(navLinks(query, 'ledger')[0]?.current, true);
+  const header = pageHeader('/', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'ledger', inForce, 'ledger');
+  assert.equal(header.look.entries[1]?.href, '/?live=off&look=solarized');
+  assert.equal(header.nav[0]?.href, '/?live=off');
 });
 test('a feed that is loading, unreadable or not answered says so in a plain sentence', () => {
   assert.equal(eventsLoading, 'Loading events.');

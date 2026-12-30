@@ -69,7 +69,7 @@ export type PageView = {
  * `now` is epoch seconds; ages and day headings are worked out from it, so a later `now` is a later page.
  * `heard` is when the snapshot's Live view arrived: the status age in it is the server's as of then.
  * `at` is the path the page is served at; only `/events` is the Events page, `/projects` the Projects page and `/` the Ledger.
- * The nav's link to the Ledger is the app's own, with no look or theme to carry, once the page is at `/` or Live offers no actions.
+ * The nav's link to the Ledger is the app's own, with no look or theme to carry.
  */
 export function pageView(
   snapshot: Snapshot,
@@ -139,7 +139,6 @@ export function pageView(
       at === '/' ? 'ledger' : at === '/events' ? 'events' : at === '/projects' ? 'projects' : null,
       inForce,
       defaultLook,
-      at === '/' || live?.actions === false,
     ),
     feed,
     projects,

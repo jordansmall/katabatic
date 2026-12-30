@@ -16,7 +16,6 @@ test('only a same-origin /events or /projects address is one the page moves to i
   assert.deepEqual(movedPage('/projects?look=nord', origin), { path: '/projects', search: '?look=nord' });
   assert.equal(movedPage('http://other.test/events', origin), null);
   assert.equal(movedPage('http://other.test/projects', origin), null);
-  assert.equal(movedPage('/', origin), null);
   assert.equal(movedPage('/events/more', origin), null);
   assert.equal(movedPage('/projects/more', origin), null);
   assert.equal(movedPage('/events?size=2#top', origin), null);
@@ -33,19 +32,14 @@ test('a relative address is resolved against the document, as the browser follow
   assert.deepEqual(movedPage('?look=nord', 'http://dash.test/projects'), { path: '/projects', search: '?look=nord' });
 });
 
-test('the Ledger at / is a page the app moves to only once the Dashboard offers no actions', () => {
+test('the Ledger at / is a page the app moves to', () => {
   const origin = 'http://dash.test';
-  assert.deepEqual(movedPage('/', origin, true), { path: '/', search: '' });
-  assert.deepEqual(movedPage('/?before=abc&project=demo', origin, true), { path: '/', search: '?before=abc&project=demo' });
-  assert.deepEqual(movedPage('http://dash.test/?look=nord', origin, true), { path: '/', search: '?look=nord' });
-  assert.equal(movedPage('/', origin, false), null);
-  assert.equal(movedPage('/', origin), null);
-  assert.equal(movedPage('http://other.test/', origin, true), null);
-  assert.equal(movedPage('/#top', origin, true), null);
-  assert.equal(pagePath('/', true), '/');
-  assert.equal(pagePath('/', false), null);
-  // The other pages are the same either way.
-  assert.deepEqual(movedPage('/events', origin, true), { path: '/events', search: '' });
+  assert.deepEqual(movedPage('/', origin), { path: '/', search: '' });
+  assert.deepEqual(movedPage('/?before=abc&project=demo', origin), { path: '/', search: '?before=abc&project=demo' });
+  assert.deepEqual(movedPage('http://dash.test/?look=nord', origin), { path: '/', search: '?look=nord' });
+  assert.equal(movedPage('http://other.test/', origin), null);
+  assert.equal(movedPage('/#top', origin), null);
+  assert.equal(pagePath('/'), '/');
 });
 
 /** A server for the list whose answers are held until the test lets each go. */
