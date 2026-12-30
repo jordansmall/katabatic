@@ -22,6 +22,19 @@ use crate::read_model::{
 };
 use crate::usage;
 
+pub fn is_api_path(path: &str) -> bool {
+    path == "/api/v0" || path.starts_with("/api/v0/")
+}
+
+/// Answers a method the API does not take, in the API's own shape: the build header is on
+/// every API response whatever its status, and this one never reaches `route`.
+pub fn method_not_allowed() -> Response {
+    named_by_build(Response::json(
+        405,
+        &serde_json::json!({ "error": "method-not-allowed" }),
+    ))
+}
+
 pub fn route(
     state_root: &Path,
     path: &str,
@@ -29,14 +42,23 @@ pub fn route(
     actions: &Actions,
     now: SystemTime,
 ) -> Response {
-    match path {
+    let response = match path {
         "/api/v0/events" => events(state_root, query),
         "/api/v0/live" => live(state_root, actions, now),
         // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
         // Dashboard as a single-page app over its own private API).
         "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
         _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
-    }
+    };
+    // Stable within one build, so a client that sees it change knows a new build is serving.
+    named_by_build(response)
+}
+
+fn named_by_build(mut response: Response) -> Response {
+    response
+        .headers
+        .push(("X-Katabatic-Build", env!("KATABATIC_BUILD").to_string()));
+    response
 }
 
 /// The Live view as one resource, so a page reads it as one thing.

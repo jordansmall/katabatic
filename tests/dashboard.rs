@@ -15454,3 +15454,57 @@ fn the_live_resource_gives_a_leftover_as_the_holder_with_the_kind_the_events_dat
         }])
     );
 }
+
+#[test]
+fn every_api_response_names_the_serving_build_the_same_way() {
+    let root = scratch("api-build-header");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let mut builds = Vec::new();
+    for path in [
+        "/api/v0/live",
+        "/api/v0/events",
+        "/api/v0/openapi.json",
+        "/api/v0/nothing-here",
+        "/api/v0/live",
+    ] {
+        let response = dashboard.get(path);
+        let build = header_of(&response, "X-Katabatic-Build")
+            .unwrap_or_else(|| panic!("{path} names no build: {response}"));
+        assert!(
+            build.len() == 16 && build.bytes().all(|b| b.is_ascii_hexdigit()),
+            "{path}: {build}"
+        );
+        builds.push(build.to_string());
+    }
+    assert!(builds.iter().all(|b| *b == builds[0]), "{builds:?}");
+}
+
+#[test]
+fn a_refused_method_under_the_api_still_names_the_build_and_answers_in_json() {
+    let root = scratch("api-405-build-header");
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let served = dashboard.get("/api/v0/live");
+    let build = header_of(&served, "X-Katabatic-Build").expect("the live view names a build");
+    for (method, path) in [("POST", "/api/v0/live"), ("DELETE", "/api/v0/events")] {
+        let response = dashboard.request(&format!(
+            "{method} {path} HTTP/1.1\r\nHost: {}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            dashboard.serving
+        ));
+        assert!(response.starts_with("HTTP/1.1 405 "), "{response}");
+        assert_eq!(
+            header_of(&response, "X-Katabatic-Build"),
+            Some(build),
+            "{method} {path}: {response}"
+        );
+        assert!(
+            header_of(&response, "Content-Type").is_some_and(|t| t.starts_with("application/json")),
+            "{response}"
+        );
+        assert_eq!(
+            header_of(&response, "Allow"),
+            Some("GET, HEAD"),
+            "{response}"
+        );
+        assert!(response.contains("method-not-allowed"), "{response}");
+    }
+}
