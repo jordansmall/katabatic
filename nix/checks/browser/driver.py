@@ -205,6 +205,11 @@ class Harness:
             raise RuntimeError(f"no serving line from the Dashboard, got {line!r}")
         return "http://" + line[len(prefix):]
 
+    def serve_with_actions(self, state_root):
+        """Starts the Dashboard with the Project actions on, which still answers the Ledger with
+        the server's own page; with them off `/` is the app's."""
+        return self.serve(state_root, self.applied_build(state_root))
+
     def page(self, width, reduced_motion=True, timezone_id=None):
         """A page in a fresh context. It stays visible, as the Ledger pauses refreshes while hidden.
         `timezone_id` is the browser's time zone, an IANA name; the machine's when absent."""
@@ -321,10 +326,241 @@ def test_a_slot_taken_between_refreshes_shows_without_a_reload(harness):
 
     root.write_status(size=2, busy={0: ("demo", 1)})
 
-    # The page refreshes every 5 seconds.
+    # The app polls the Live view, so the change arrives within the timeout.
     expect(headline).to_have_text("One of two slots in use.", timeout=10_000)
     assert page.locator('section[data-part="slots"] li', has_text="free").count() == 1
     assert page.evaluate("window.__loaded === true"), "the page reloaded"
+
+
+def test_the_apps_ledger_has_one_top_level_heading_and_named_sections_at_320_pixels(harness):
+    root = harness.state_root("ledger-outline")
+    log = root.write_log("demo-1.log", "a line\n")
+    running_child(root, child_log=str(log))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(
+        size=2, busy={0: ("demo", 1)}, children=[running], projects=[{"name": "demo"}]
+    )
+    seeded_history(root, 2)
+    url = harness.serve(root)
+    page = harness.page(width=320)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="running"] li')).to_have_count(1)
+    expect(page.locator('section[data-part="history"] li')).to_have_count(2)
+
+    snapshot = page.locator("body").aria_snapshot()
+    lines = [line.strip() for line in snapshot.splitlines()]
+    top_level = [line for line in lines if re.search(r"\bheading\b.*\[level=1\]", line)]
+    assert len(top_level) == 1 and '"Katabatic"' in top_level[0], f"{top_level}\n{snapshot}"
+    regions = ("Headline", "Slots", "Projects", "Last 24 hours", "Running", "History")
+    for landmark in (*(f'region "{name}"' for name in regions), "banner", "main"):
+        assert any(line.startswith(f"- {landmark}") for line in lines), f"no {landmark}\n{snapshot}"
+
+    expect(page.get_by_role("heading", level=1)).to_have_count(1)
+    for name in regions:
+        expect(page.get_by_role("region", name=name, exact=True)).to_be_attached()
+    width = page.evaluate("document.documentElement.scrollWidth")
+    assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
+    assert not refused, refused
+
+
+HISTORY_TIMES = """() => [...document.querySelectorAll('section[data-part="history"] li time')]
+    .map((el) => el.getAttribute('datetime'))"""
+
+
+def test_the_apps_ledger_pages_older_history_in_place(harness):
+    root = harness.state_root("ledger-older")
+    seeded_history(root, 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?size=3")
+    older = page.locator('section[data-part="history"] a[data-older]')
+    expect(older).to_have_count(1)
+    first = ["2026-01-01T08:30:00Z", "2026-01-01T07:30:00Z", "2026-01-01T06:30:00Z"]
+    assert page.evaluate(HISTORY_TIMES) == first
+    page.evaluate("window.__marker = 'same document'")
+
+    older.click()
+    expect(page).to_have_url(url + f"/?size=3&before={child_id(6)}")
+    assert page.evaluate(HISTORY_TIMES) == [
+        "2026-01-01T05:30:00Z", "2026-01-01T04:30:00Z", "2026-01-01T03:30:00Z",
+    ]
+    older.click()
+    expect(older).to_have_count(0)
+    assert page.evaluate(HISTORY_TIMES) == ["2026-01-01T02:30:00Z", "2026-01-01T01:30:00Z"]
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+
+    page.go_back()
+    page.go_back()
+    expect(page).to_have_url(url + "/?size=3")
+    expect(older).to_have_count(1)
+    assert page.evaluate(HISTORY_TIMES) == first
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+
+
+def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger(harness):
+    root = harness.state_root("ledger-card-link")
+    log = root.write_log("demo-1.log", "first peeked line\nsecond peeked line\n")
+    running_child(root, child_log=str(log))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="running"] li')
+    peek = card.locator("pre.peek")
+    expect(peek).to_contain_text("second peeked line")
+    link = card.locator('a[aria-label="Open Child"]')
+    expect(link).to_have_attribute("href", "/child/demo-1")
+
+    line, peeked = card.locator(".run-line").bounding_box(), peek.bounding_box()
+    # Where the card is hit: the line opens the Child, the peek under it is not a link.
+    on_line = card.locator(".run-line").evaluate(
+        "el => document.elementFromPoint(el.getBoundingClientRect().left + 2,"
+        " el.getBoundingClientRect().top + 2).closest('a')?.getAttribute('href')"
+    )
+    on_peek = peek.evaluate(
+        "el => document.elementFromPoint(el.getBoundingClientRect().left + 2,"
+        " el.getBoundingClientRect().top + 2).closest('a')"
+    )
+    assert on_line == "/child/demo-1", on_line
+    assert on_peek is None, "the peek is inside the link"
+    assert line["y"] + line["height"] <= peeked["y"] + 1, (line, peeked)
+
+
+def test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token(harness):
+    root = harness.state_root("ledger-no-controls")
+    log = root.write_log("demo-1.log", "a line\n")
+    running_child(root, child_log=str(log))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(
+        size=2, busy={0: ("demo", 1)}, children=[running], projects=[{"name": "demo"}]
+    )
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    projects = page.locator('section[data-part="projects"]')
+    expect(projects).to_contain_text("demo")
+    expect(projects.locator("button, form, input, select")).to_have_count(0)
+    expect(page.locator('section[data-part="running"] li')).to_have_count(1)
+    expect(page.locator("main form, main button, main input")).to_have_count(0)
+    expect(page.locator('meta[name="katabatic-token"]')).to_have_count(0)
+    assert "katabatic-token" not in page.content()
+
+
+def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
+    root = harness.state_root("ledger-moves-actions-off")
+    log = root.write_log("demo-1.log", "a line\n")
+    running_child(root, child_log=str(log))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(
+        size=2, busy={0: ("demo", 1)}, children=[running], projects=[{"name": "demo"}]
+    )
+    seeded_history(root, 2)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    page.evaluate("window.__marker = 'same document'")
+
+    def stayed(where):
+        assert page.evaluate("window.__marker") == "same document", f"{where} loaded the page again"
+
+    def on_the_ledger(where):
+        expect(page).to_have_url(url + "/")
+        expect(page.locator('section[data-part="running"] li')).to_have_count(1)
+        expect(page.locator('section[data-part="history"] li')).to_have_count(2)
+        stayed(where)
+
+    def on_the_child(path, where):
+        page.wait_for_url(url + path)
+        expect(page.locator('section[data-part="child"]')).to_be_visible()
+        stayed(where)
+
+    katabatic = page.locator("header nav").get_by_role("link", name="Katabatic", exact=True)
+
+    katabatic.click()
+    on_the_ledger("the Katabatic link from Events")
+    page.go_back()
+    expect(page).to_have_url(url + "/events")
+    stayed("Back from the Ledger to Events")
+    page.go_forward()
+    on_the_ledger("Forward from Events to the Ledger")
+
+    page.locator('section[data-part="running"] a[aria-label="Open Child"]').click()
+    on_the_child("/child/demo-1", "a Running card")
+    page.go_back()
+    on_the_ledger("Back from a Running card's Child")
+
+    page.locator('section[data-part="slots"] li a[href="/child/demo-1"]').click()
+    on_the_child("/child/demo-1", "a Slot")
+    page.go_back()
+    on_the_ledger("Back from a Slot's Child")
+
+    page.locator(f'section[data-part="history"] a[data-open][href="/child/{child_id(2)}"]').first.click()
+    on_the_child(f"/child/{child_id(2)}", "a History row")
+    page.go_back()
+    on_the_ledger("Back from a History row's Child")
+
+    page.locator("header nav").get_by_role("link", name="Projects", exact=True).click()
+    page.wait_for_url(url + "/projects")
+    expect(page.locator("section[aria-label=\"Pool\"]")).to_be_visible()
+    stayed("the Projects link from the Ledger")
+    katabatic.click()
+    on_the_ledger("the Katabatic link from Projects")
+
+    page.go_back()
+    expect(page).to_have_url(url + "/projects")
+    stayed("Back from the Ledger to Projects")
+    page.go_forward()
+    on_the_ledger("Forward from Projects to the Ledger")
+
+
+def test_back_to_a_ledger_the_server_now_draws_loads_the_page_again(harness):
+    root = harness.state_root("ledger-back-after-actions-on")
+    seeded_history(root, 2)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    actions_on = []
+    served = []
+
+    def live(route):
+        if not actions_on:
+            route.continue_()
+            return
+        # No conditional header, so the Dashboard answers a whole body that can be rewritten.
+        headers = {k: v for k, v in route.request.headers.items() if k.lower() != "if-none-match"}
+        response = route.fetch(headers=headers)
+        body = response.json()
+        body["actions"] = True
+        reply = {k: v for k, v in response.headers.items() if k.lower() != "content-length"}
+        route.fulfill(status=200, headers=reply, body=json.dumps(body))
+        served.append(1)
+
+    page.route("**/api/v0/live", live)
+    page.goto(url + "/events")
+    feed_has_come(page)
+    page.evaluate("window.__marker = 'same document'")
+    nav = page.locator("header nav")
+    nav.get_by_role("link", name="Katabatic", exact=True).click()
+    expect(page).to_have_url(url + "/")
+    nav.get_by_role("link", name="Events", exact=True).click()
+    expect(page).to_have_url(url + "/events")
+    assert page.evaluate("window.__marker") == "same document", "the in-app moves loaded the page"
+
+    # The Dashboard restarts with actions on: the server draws `/` itself from here on. A second
+    # rewritten answer arriving means the app has taken the first.
+    actions_on.append(1)
+    for _ in range(100):
+        if len(served) >= 2:
+            break
+        page.wait_for_timeout(100)
+    assert len(served) >= 2, "the app was never told actions are on"
+
+    page.go_back()
+    expect(page).to_have_url(url + "/")
+    page.wait_for_load_state("load")
+    assert page.evaluate("window.__marker") is None, "Back to `/` did not load the page again"
 
 
 def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
@@ -335,7 +571,7 @@ def test_focus_stays_on_a_focused_link_through_a_timed_refresh(harness):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=3, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -369,7 +605,7 @@ def test_the_open_childs_log_follows_appended_lines(harness):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     page.locator('section[data-part="slots"] a[href]').click()
@@ -441,7 +677,7 @@ def test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels(harness)
         "ends": "2026-01-02T05:00:00Z",
     })
     root.insert_event(id="paused-1", at=at, kind="paused", project=project, event=line)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=320)
     page.goto(f"{url}/?project={project}")
     section = page.locator('section[data-part="history"]')
@@ -1978,7 +2214,7 @@ def test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its
 def test_a_modified_or_middle_click_on_an_events_link_is_left_to_the_browser_and_the_ledger_loads_whole(harness):
     root = harness.state_root("events-left-to-the-browser")
     box_built(root, "box-1", "2026-01-02T10:00:00Z")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/events")
     feed_has_come(page)
@@ -2593,7 +2829,7 @@ def test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings(
         for n in (0, 1)
     ]
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=both)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -2654,7 +2890,7 @@ def test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one
     root.write_status(
         size=3, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[1], entries[3]]
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -2707,7 +2943,7 @@ def test_the_open_child_finishing_leaves_the_other_running_cards_in_place(harnes
     root.write_status(
         size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[entries[1], entries[2]]
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     page.locator('section[data-part="running"] [data-key="demo-1"] a[href]').click()
@@ -2753,7 +2989,7 @@ def test_the_open_childs_card_changing_keeps_its_log_scroll_and_selection(harnes
     root.write_status(
         size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[entries[1], entries[2]]
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     page.locator('section[data-part="running"] [data-key="demo-1"] a[href]').click()
@@ -2802,7 +3038,7 @@ def test_the_open_childs_card_changing_keeps_its_log_scroll_and_selection(harnes
 def test_a_slot_taken_and_freed_updates_only_that_slots_card(harness):
     root = harness.state_root("slots-keyed")
     root.write_status(size=3)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -2845,7 +3081,7 @@ def test_focus_stays_on_a_log_tab_activated_by_keyboard(harness):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     page.locator('section[data-part="slots"] a[href]').click()
@@ -2870,7 +3106,7 @@ def test_focus_stays_on_a_history_filter_activated_by_keyboard(harness):
         id="demo-1", number=1, project="demo", kind="issue", slot=0, state="ended",
         started_at="2026-01-02T03:00:00Z", ended_at="2026-01-02T03:10:00Z", outcome="merged",
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -2920,7 +3156,7 @@ def test_focus_moves_to_the_log_view_when_a_running_card_is_opened_by_keyboard(h
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -2943,7 +3179,7 @@ def test_focus_returns_to_the_card_when_an_open_child_is_closed_by_keyboard(harn
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?open=demo-1")
 
@@ -2967,7 +3203,7 @@ def test_focus_on_the_card_shows_no_ring_after_a_mouse_close_of_a_link_reached_b
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?open=demo-1")
 
@@ -2994,16 +3230,16 @@ def test_clicking_an_open_cards_run_line_closes_it_and_clicking_it_again_reopens
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?open=demo-1")
 
     section = page.locator('[data-part="open-child"]')
     expect(section.locator("pre[data-log]")).to_contain_text("first line")
-    page.locator('[data-part="running"] a:has(.run-line)').click()
+    page.locator('[data-part="running"] :is(a:has(.run-line), a.card-open)').click()
     expect(section).to_have_count(0)
 
-    page.locator('[data-part="running"] a:has(.run-line)').click()
+    page.locator('[data-part="running"] :is(a:has(.run-line), a.card-open)').click()
     expect(section.locator("pre[data-log]")).to_contain_text("first line")
 
 
@@ -3016,11 +3252,11 @@ def test_focus_on_the_card_shows_no_ring_after_a_mouse_close_from_its_run_line_r
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?open=demo-1")
 
-    run_line = page.locator('[data-part="running"] a:has(.run-line)')
+    run_line = page.locator('[data-part="running"] :is(a:has(.run-line), a.card-open)')
     expect(run_line).to_be_visible()
     # The ring carries over only from a link already showing one, so the run line is first reached by keyboard.
     run_line.focus()
@@ -3043,7 +3279,7 @@ def test_focus_moves_to_the_log_view_when_a_slot_card_is_activated_by_keyboard(h
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -3067,7 +3303,7 @@ def test_focus_on_the_log_view_shows_no_ring_after_a_mouse_click_on_a_slot_card_
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -3099,7 +3335,7 @@ def slot_click_fixture(harness, name, reduced_motion, logless=()):
         )
         children.append({"slot": n - 1, "project": "demo", "child": n, "started": started})
     root.write_status(size=6, busy={n - 1: ("demo", n) for n in range(1, 7)}, children=children)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=320, reduced_motion=reduced_motion)
     page.set_viewport_size({"width": 320, "height": 300})
     page.goto(url + "/")
@@ -3238,7 +3474,7 @@ def test_clicking_the_slot_card_of_a_child_that_finished_shows_its_log_in_histor
 
 def test_focus_stays_on_the_look_menu_through_the_first_refresh(harness):
     root = harness.state_root("look-menu")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     # The first refresh adds `tz`, dropping the UTC note, which swaps the whole page, Look menu
     # included. Hold its fetch until focus is set, so it cannot land first.
@@ -3267,7 +3503,7 @@ def test_focus_stays_on_a_link_through_a_refresh_that_swaps_the_whole_page(harne
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     held = []
     page.route("**/*tz=*", lambda route: held.append(route))
@@ -3298,7 +3534,7 @@ def test_focus_moved_during_a_clicks_fetch_is_left_alone(harness):
             id=f"{project}-1", number=number, project=project, kind="issue", slot=0, state="ended",
             started_at="2026-01-02T03:00:00Z", ended_at="2026-01-02T03:10:00Z", outcome="merged",
         )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
@@ -3327,7 +3563,7 @@ def test_focus_moves_into_the_open_child_when_it_has_no_log_view(harness):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -3355,7 +3591,7 @@ def test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child
 
 def test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu(harness):
     root = harness.state_root("look-entry-mouse")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
 
@@ -3382,7 +3618,7 @@ def test_focus_still_moves_to_the_log_view_when_a_tick_supersedes_the_clicks_fet
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/")
     expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
@@ -3415,7 +3651,7 @@ def open_child_with_a_log(harness, name):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    return log, harness.serve(root)
+    return log, harness.serve_with_actions(root)
 
 
 def open_child_at(harness, name, suffix):
@@ -3503,7 +3739,7 @@ def test_the_scripts_duration_wording_is_the_servers(harness):
     """Both wordings are held to the table the server's own test reads, so a ticking time never
     flickers between two."""
     cases = json.loads(Path(os.environ["KATABATIC_DURATIONS"]).read_text())
-    url = harness.serve(harness.state_root("durations"))
+    url = harness.serve_with_actions(harness.state_root("durations"))
     page = harness.page(width=800)
     page.clock.install()
     page.goto(url + "/")
@@ -3568,7 +3804,7 @@ HISTORY_KEYS = """() => [...document.querySelectorAll('section[data-part="histor
 def test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history(harness):
     root = harness.state_root("older")
     seeded_history(root, 8)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=3")
@@ -3591,7 +3827,7 @@ def test_the_older_link_loads_older_rows_in_place_and_keeps_focus_in_history(har
 def test_loaded_older_rows_survive_a_refresh_and_a_reload(harness):
     root = harness.state_root("older-kept")
     seeded_history(root, 8)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=3")
@@ -3620,7 +3856,7 @@ def test_loaded_older_rows_survive_a_refresh_and_a_reload(harness):
 def test_scrolling_the_older_link_into_view_loads_older_rows_in_place(harness):
     root = harness.state_root("older-scroll")
     seeded_history(root, 30)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?size=20")
     page.evaluate("window.__loaded = true")
@@ -3641,7 +3877,7 @@ def test_scrolling_the_older_link_into_view_loads_older_rows_in_place(harness):
 def test_a_load_is_announced_in_a_polite_live_region(harness):
     root = harness.state_root("older-announce")
     seeded_history(root, 8)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=3")
@@ -3657,7 +3893,7 @@ def test_a_load_is_announced_in_a_polite_live_region(harness):
 def test_a_load_that_runs_into_the_cap_announces_the_cap(harness):
     root = harness.state_root("older-capped")
     seeded_history(root, 1001)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.add_init_script(NO_SCROLL_LOADING)
     page.goto(url + "/?size=1000")
@@ -3690,7 +3926,7 @@ def _count_requests_failing(page, needle):
 def test_a_failed_older_fetch_is_not_retried_back_to_back(harness):
     root = harness.state_root("older-down")
     seeded_history(root, 30)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?size=20")
     seen = _count_requests_failing(page, "before=")
@@ -3705,7 +3941,7 @@ def test_a_failed_older_fetch_is_not_retried_back_to_back(harness):
 def test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back(harness):
     root = harness.state_root("older-refresh-down")
     seeded_history(root, 30)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?size=20")
     seen = _count_requests_failing(page, "through=")
@@ -3721,7 +3957,7 @@ def test_failed_refreshes_after_an_older_fetch_are_not_retried_back_to_back(harn
 def test_older_rows_load_once_the_server_is_back(harness):
     root = harness.state_root("older-back")
     seeded_history(root, 30)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     page.goto(url + "/?size=20")
     seen = _count_requests_failing(page, "before=")
@@ -3770,7 +4006,7 @@ def shade_fixture(harness, name):
 
 def test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size(harness):
     root, _ = shade_fixture(harness, "shade-open")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     expect(page.locator('section[data-part="slots"] a[href]')).to_have_count(1)
@@ -3801,7 +4037,7 @@ def test_opening_a_child_runs_a_height_transition_that_ends_at_its_full_size(har
 
 def test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_removed(harness):
     root, _ = shade_fixture(harness, "shade-close")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     page.locator('section[data-part="slots"] a[href]').click()
@@ -3825,7 +4061,7 @@ def test_closing_a_child_runs_the_height_transition_back_before_its_log_view_is_
 
 def test_closing_a_child_from_its_run_line_runs_the_height_transition_back(harness):
     root, _ = shade_fixture(harness, "shade-close-run-line")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     page.locator('section[data-part="slots"] a[href]').click()
@@ -3837,7 +4073,7 @@ def test_closing_a_child_from_its_run_line_runs_the_height_transition_back(harne
     )
 
     page.evaluate(RECORD_SHADES)
-    page.locator('[data-part="running"] a:has(.run-line)').click()
+    page.locator('[data-part="running"] :is(a:has(.run-line), a.card-open)').click()
     expect(section).to_have_count(0)
 
     events = page.evaluate("window.shades")
@@ -3849,7 +4085,7 @@ def test_closing_a_child_from_its_run_line_runs_the_height_transition_back(harne
 
 def test_a_refresh_with_the_child_still_open_runs_no_transition(harness):
     root, running = shade_fixture(harness, "shade-refresh")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     page.locator('section[data-part="slots"] a[href]').click()
@@ -3873,7 +4109,7 @@ def test_a_refresh_with_the_child_still_open_runs_no_transition(harness):
 
 def test_loading_the_ledger_with_a_child_open_runs_no_transition(harness):
     root, running = shade_fixture(harness, "shade-load")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     href = page.locator('section[data-part="slots"] a[href]').get_attribute("href")
@@ -3895,7 +4131,7 @@ def test_loading_the_ledger_with_a_child_open_runs_no_transition(harness):
 
 def test_with_reduced_motion_emulated_opening_and_closing_run_no_transition(harness):
     root, _ = shade_fixture(harness, "shade-reduced")
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=True)
     page.goto(url + "/")
     expect(page.locator('section[data-part="slots"] a[href]')).to_have_count(1)
@@ -3914,7 +4150,7 @@ def test_with_reduced_motion_emulated_opening_and_closing_run_no_transition(harn
 def test_a_slot_taken_between_refreshes_fades_in_only_that_slots_card(harness):
     root = harness.state_root("slots-fade")
     root.write_status(size=3)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     page.goto(url + "/")
@@ -3943,7 +4179,7 @@ def test_a_child_starting_fades_in_its_new_running_card(harness):
     root.write_status(
         size=3, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[1], entries[3]]
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     page.goto(url + "/")
@@ -3982,7 +4218,7 @@ def test_a_child_finishing_fades_in_its_new_history_row(harness):
         started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
     )
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     page.goto(url + "/")
@@ -4005,7 +4241,7 @@ def test_the_only_running_child_finishing_fades_in_the_first_history_row(harness
         started_at="2026-01-02T01:00:00Z",
     )
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     page.goto(url + "/")
@@ -4029,7 +4265,7 @@ def test_the_only_running_child_finishing_fades_out_its_card_before_nothing_is_r
         started_at="2026-01-02T01:00:00Z",
     )
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_departures(page)
     page.goto(url + "/")
@@ -4057,7 +4293,7 @@ def test_a_failed_refresh_during_a_fade_out_does_not_strand_the_part_without_its
         started_at="2026-01-02T01:00:00Z",
     )
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[entry])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     running = page.locator('section[data-part="running"]')
@@ -4103,7 +4339,7 @@ def test_a_finished_childs_running_card_fades_out_before_it_is_removed(harness):
         started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
     )
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_departures(page)
     page.goto(url + "/")
@@ -4142,7 +4378,7 @@ def test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed(h
             state="running", started_at=started.format(number),
         )
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     card = page.locator('section[data-part="running"] li[data-key="demo-1"]')
@@ -4182,7 +4418,7 @@ def test_focus_stays_on_a_history_link_when_the_history_swaps_whole_after_a_fade
     )
     entry = {"slot": 0, "project": "demo", "child": 999, "started": "2026-01-03T12:00:00Z"}
     root.write_status(size=3, busy={0: ("demo", 999)}, children=[entry])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     history = page.locator('section[data-part="history"]')
@@ -4217,7 +4453,7 @@ def test_focus_moves_to_the_history_link_when_the_history_swaps_whole_after_a_fa
     )
     entry = {"slot": 0, "project": "demo", "child": 999, "started": "2026-01-03T12:00:00Z"}
     root.write_status(size=3, busy={0: ("demo", 999)}, children=[entry])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     card = page.locator('section[data-part="running"] li[data-key="demo-999"]')
@@ -4257,7 +4493,7 @@ def test_reduced_motion_runs_no_fade_and_changes_show_at_once(harness):
         started_at="2026-01-02T05:00:00Z", ended_at="2026-01-02T08:00:00Z", outcome="complete",
     )
     root.write_status(size=3, busy={0: ("demo", 1), 1: ("demo", 2)}, children=list(entries.values()))
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800)
     record_fades(page)
     page.goto(url + "/")
@@ -4280,7 +4516,7 @@ def test_reduced_motion_runs_no_fade_and_changes_show_at_once(harness):
 def test_loading_the_ledger_runs_no_fade(harness):
     root = harness.state_root("load-no-fade")
     root.write_status(size=3)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
 
@@ -4319,7 +4555,7 @@ def test_a_running_cards_changing_log_does_not_fade_it(harness):
     )
     running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
     root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     page.goto(url + "/")
@@ -4337,7 +4573,7 @@ def test_a_running_cards_changing_log_does_not_fade_it(harness):
 def test_a_page_loaded_hidden_runs_no_fade_when_first_shown(harness):
     root = harness.state_root("hidden-load-no-fade")
     root.write_status(size=3)
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=800, reduced_motion=False)
     record_fades(page)
     # Reads as hidden until the test flips the flag, from before the page's own scripts run.
@@ -4454,7 +4690,7 @@ def test_the_external_links_hidden_wording_changes_no_look_and_only_they_open_a_
         started_at="2026-01-02T01:00:00Z", ended_at="2026-01-02T01:30:00Z",
         outcome="complete", issue="201", pr_url="https://example.com/demo/pull/1",
     )
-    url = harness.serve(root)
+    url = harness.serve_with_actions(root)
     page = harness.page(width=320)
     row = page.locator('section[data-part="history"] li')
     links = {"PR": row.locator("a[data-pr]"), "#201": row.locator('a[href*="/issues/201"]')}
@@ -4723,6 +4959,12 @@ def test_the_abort_glyph_is_disabled_while_katabatic_is_not_running(harness):
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
+    test_the_apps_ledger_has_one_top_level_heading_and_named_sections_at_320_pixels,
+    test_the_apps_ledger_pages_older_history_in_place,
+    test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
+    test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
+    test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app,
+    test_back_to_a_ledger_the_server_now_draws_loads_the_page_again,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
     test_focus_moves_to_the_history_link_when_a_fading_running_card_is_removed,
     test_the_open_childs_log_follows_appended_lines,
