@@ -496,9 +496,26 @@ pub fn read(state_root: &Path) -> Reading {
 /// than judge it: `None` when it is absent, unreadable or not JSON, else what `tolerant` makes of
 /// it.
 pub fn read_tolerant(state_root: &Path) -> Option<Status> {
-    let text = file_text(state_root).ok()?;
-    let document = serde_json::from_str(&text).ok()?;
-    Some(tolerant(&document))
+    read_tolerant_or_why(state_root).ok()
+}
+
+/// Why `read_tolerant_or_why` has no status, as the fact and not the operating system's or the
+/// parser's wording.
+#[derive(Debug, PartialEq, Eq, Clone, Copy)]
+pub enum Unread {
+    Absent,
+    Unreadable,
+    NotJson,
+}
+
+/// `read_tolerant` that keeps the reason there is no status.
+pub fn read_tolerant_or_why(state_root: &Path) -> Result<Status, Unread> {
+    let text = file_text(state_root).map_err(|reading| match reading {
+        Reading::Absent => Unread::Absent,
+        _ => Unread::Unreadable,
+    })?;
+    let document = serde_json::from_str(&text).map_err(|_| Unread::NotJson)?;
+    Ok(tolerant(&document))
 }
 
 /// Reads a status document field by field, never refusing it: another marker reads, and a field
@@ -1521,6 +1538,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(read_tolerant(&root).unwrap().pool.size, Some(2));
+        fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_tolerant_read_says_why_a_file_is_not_read() {
+        let root = std::env::temp_dir().join(format!("katabatic-unread-{}", std::process::id()));
+        fs::create_dir_all(&root).unwrap();
+        let why = |root: &Path| read_tolerant_or_why(root).err();
+        assert_eq!(why(&root), Some(Unread::Absent));
+        fs::write(root.join(crate::status::FILE), "{not json").unwrap();
+        assert_eq!(why(&root), Some(Unread::NotJson));
+        fs::remove_file(root.join(crate::status::FILE)).unwrap();
+        // A directory where the file belongs is found but cannot be read.
+        fs::create_dir(root.join(crate::status::FILE)).unwrap();
+        assert_eq!(why(&root), Some(Unread::Unreadable));
+        fs::remove_dir(root.join(crate::status::FILE)).unwrap();
+        fs::write(root.join(crate::status::FILE), r#"{"pool":{"size":2}}"#).unwrap();
+        assert_eq!(read_tolerant_or_why(&root).unwrap().pool.size, Some(2));
         fs::remove_dir_all(&root).unwrap();
     }
 
