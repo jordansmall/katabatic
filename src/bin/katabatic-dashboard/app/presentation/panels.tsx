@@ -6,7 +6,7 @@ import type { Feed, ProjectsPage } from '../view.ts';
 import { EventsPanel } from './events.tsx';
 import { Header } from './header.tsx';
 import { Progress } from './progress.tsx';
-import { PoolPanel, ProjectsPanel } from './projects.tsx';
+import { PoolPanel, ProjectsPanel, type RequestsView } from './projects.tsx';
 
 /** Every plain value a page can offer its panels; a panel takes the ones it draws and never fetches. */
 export type PageValues = {
@@ -21,6 +21,8 @@ export type PageValues = {
   onTheme: (theme: Theme) => void;
   feed: Feed;
   projects: ProjectsPage | null;
+  /** Only when the Dashboard offers actions and the page carries its token; `null` offers none. */
+  requests: RequestsView | null;
   /** Whether the bar for a wait on a page is drawn. */
   waiting: boolean;
 };
@@ -35,7 +37,7 @@ export const panels = {
   },
   events: { place: 'main', draw: (v) => <EventsPanel feed={v.feed} /> },
   pool: { place: 'main', draw: (v) => <PoolPanel page={v.projects} /> },
-  projects: { place: 'main', draw: (v) => <ProjectsPanel page={v.projects} /> },
+  projects: { place: 'main', draw: (v) => <ProjectsPanel page={v.projects} requests={v.requests} /> },
   progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
 } satisfies Record<string, Panel>;
 

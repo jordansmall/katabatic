@@ -5,7 +5,10 @@ import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { loadProjects, readProjects } from './data/projects.ts';
-import { createRouter, draws, movedPage, pagePath, type PagePath } from './data/router.ts';
+import { createRequests } from './data/requests.ts';
+import { readToken } from './data/token.ts';
+import { createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
+import type { RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
@@ -55,6 +58,19 @@ const poller = createPoller({
   wantsProjects: shownPath === '/projects',
 });
 
+// A page served without the token has no actions to offer: the server would refuse each of them.
+const token = readToken(document);
+const requests =
+  token === null
+    ? null
+    : createRequests({
+        token,
+        timer: { set: (fn, ms) => setTimeout(fn, ms), clear: (handle) => clearTimeout(handle as number) },
+        now: () => Date.now(),
+        changed: () => draw(),
+      });
+const askRequest = (kind: RequestKind, project: string): void => void requests?.ask(kind, project);
+
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
 let heard = now();
 let heardLive: Snapshot['live'] = poller.snapshot().live;
@@ -93,6 +109,7 @@ function draw(): void {
           onTheme: chooseTheme,
           feed: view.feed,
           projects: view.projects,
+          requests: requests !== null && snapshot.live?.actions === true ? { stages: requests.stages(), ask: askRequest } : null,
           waiting: barOn,
         }}
       />
@@ -195,8 +212,6 @@ draw();
 const router = createRouter();
 // A list's ETag is what the Live view names as its version, so a held page is current when they are equal.
 const versionOf = (path: PagePath): string | null => poller.snapshot().live?.versions[path === '/events' ? 'events' : 'projects'] ?? null;
-// What the Live view says of the server: with actions on, the Projects page is the server's (see `draws`).
-const actionsOn = (): boolean => poller.snapshot().live?.actions === true;
 
 // The address the page on show is of; Back and Forward change `location` before the page follows it.
 let shownSearch = location.search;
@@ -275,6 +290,7 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
     shownKey = keyOf(history.state);
   }
   shownSearch = search;
+  if (arrival.path !== shownPath) requests?.leave();
   shownPath = arrival.path;
   query = arrival.query;
   if (arrival.path === '/events') poller.navigate(arrival.query, arrival.list);
@@ -292,7 +308,7 @@ function movingLink(target: EventTarget | null): { anchor: Element; path: PagePa
   // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
-  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI, actionsOn());
+  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI);
   return moved === null ? null : { anchor, ...moved };
 }
 
@@ -312,11 +328,6 @@ addEventListener('popstate', () => {
   // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
   const path = pagePath(location.pathname);
   if (shownPath === null || path === null) return;
-  // An entry of this document for a page the server draws: the browser's to load whole, not the app's to draw.
-  if (!draws(path, actionsOn())) {
-    location.reload();
-    return;
-  }
   // Back or Forward to the page already on show (a quick Back then Forward, or a fragment move): nothing to fetch.
   if (path === shownPath && location.search === shownSearch) router.cancel();
   else void moveTo(path, location.search, null);

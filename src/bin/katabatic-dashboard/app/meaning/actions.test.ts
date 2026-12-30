@@ -124,6 +124,14 @@ test('a pause or resume is busy while asked, shows no mark once done, and says w
   });
 });
 
+test('an answer that could not be read says the action may have been done, and a bare status names the status', () => {
+  assert.equal(
+    failureText({ failed: 'error', word: 'unreadable-answer' }),
+    "The Dashboard's answer could not be read, so it may already have been done. Look at the page, then try again if it was not.",
+  );
+  assert.equal(failureText({ failed: 'error', word: 'http-502' }), 'The Dashboard answered with status 502 and no reason, so nothing was done.');
+});
+
 test('a Request whose POST failed says why, settled, and a lost answer is a failure', () => {
   assert.deepEqual(requestMark('check-now', 'demo', { stage: 'failed', failure: { failed: 'error', word: 'stale-page' } }), {
     text: 'Could not ask Katabatic to check demo for work now. This page is out of date. Reload it and try again.',

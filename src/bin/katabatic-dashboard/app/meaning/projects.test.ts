@@ -346,6 +346,15 @@ test('the page is the Pool block and a card for each Project, from the golden an
   assert.equal(busy?.settings?.snippet.split('\n')[0], 'projects.busy = {');
 });
 
+test('every card offers check now, and try again only while its Project is backing off, whatever its state word says', () => {
+  const view = goldenView();
+  assert.ok(view.kind === 'cards');
+  assert.deepEqual(
+    view.cards.map((card) => [card.name, card.requests]),
+    [['quiet', ['check-now']], ['held', ['check-now']], ['napping', ['check-now']], ['partial', ['check-now']], ['busy', ['check-now', 'try-again']], ['odd', ['check-now']]],
+  );
+});
+
 test('a card is anchored, coloured and linked only for a plain name, and the links keep the settings', () => {
   const [card] = (goldenView('?look=nord&theme=dark&live=off&project=x&before=y') as { cards: any[] }).cards;
   assert.equal(card.id, 'quiet');

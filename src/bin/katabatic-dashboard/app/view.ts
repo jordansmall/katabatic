@@ -77,7 +77,7 @@ export function pageView(
         ? { kind: 'sentence', text: snapshot.updated ? projectsNotShown : projectsLoading }
         : { kind: 'view', view: projectsView(live, more, query, now) };
   return {
-    header: pageHeader(at, query, aged, now, undefined, at === '/events' ? 'events' : at === '/projects' ? 'projects' : null, inForce, defaultLook, live?.actions === true),
+    header: pageHeader(at, query, aged, now, undefined, at === '/events' ? 'events' : at === '/projects' ? 'projects' : null, inForce, defaultLook),
     feed,
     projects,
     current: snapshot.current,

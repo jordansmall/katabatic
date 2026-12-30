@@ -102,6 +102,7 @@ const ERRORS: Record<string, string> = {
   'too-large': 'The Dashboard refused an action that was too large.',
   'no-length': 'The Dashboard refused an action that gave no length.',
   'bad-body': 'The Dashboard did not understand the action.',
+  'unreadable-answer': "The Dashboard's answer could not be read, so it may already have been done. Look at the page, then try again if it was not.",
 };
 
 const PAUSE_REFUSALS: Record<string, string> = {
@@ -117,6 +118,9 @@ export function failureText(failure: Failure): string {
     case 'network':
       return 'The Dashboard did not answer. Check that it is still running, then try again.';
     case 'error':
+      if (/^http-\d+$/.test(failure.word)) {
+        return `The Dashboard answered with status ${failure.word.slice('http-'.length)} and no reason, so nothing was done.`;
+      }
       return Object.hasOwn(ERRORS, failure.word)
         ? (ERRORS[failure.word] as string)
         : `The Dashboard failed it for a reason this page has no wording for: ${failure.word}.`;

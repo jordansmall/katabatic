@@ -551,6 +551,9 @@ article.project .settings { margin: 0.75rem 0 0; }
   font-size: 0.8125rem; }
 .project-actions form { display: inline-flex; gap: 0.35rem; align-items: center; }
 .project-actions .note { color: var(--warning); }
+/* Always in the card, empty or not, so that a screen reader hears what is put in it. */
+.request-mark { margin: 0.25rem 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.request-mark:empty { margin: 0; }
 button.glyph { position: relative; display: inline-flex; align-items: center;
   justify-content: center; min-width: 1.75rem; min-height: 1.75rem; padding: 0;
   border: 1px solid var(--hairline); border-radius: 4px; background: transparent;
