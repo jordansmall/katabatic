@@ -502,6 +502,8 @@ fn unknown_methods_and_paths_are_refused() {
     assert!(post.starts_with("HTTP/1.1 405"), "{post}");
     let unknown = dashboard.get("/nowhere");
     assert!(unknown.starts_with("HTTP/1.1 404"), "{unknown}");
+    let old_asset = dashboard.get("/assets/app-0000000000000000.js");
+    assert!(old_asset.starts_with("HTTP/1.1 404"), "{old_asset}");
 }
 
 #[test]

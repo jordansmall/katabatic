@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::actions;
+use crate::assets;
 use crate::pages;
 use crate::query::Look;
 
@@ -188,7 +189,14 @@ fn answer(
     // The one read of the clock for this request, so its page or Request agrees on now. It is
     // taken when the head arrives, before any body is read.
     let now = SystemTime::now();
-    let response = if method == "GET" || head_only {
+    let reading = method == "GET" || head_only;
+    // Ahead of the page routes so `route`'s arguments need not grow for a file that is no page.
+    let asset = reading
+        .then(|| assets::serve(path, head.accept_encoding.as_deref()))
+        .flatten();
+    let response = if let Some(asset) = asset {
+        asset
+    } else if reading {
         pages::route(
             state_root,
             default_look,
@@ -283,6 +291,8 @@ fn answer(
 pub struct Head {
     pub line: String,
     pub range: Option<String>,
+    /// The `Accept-Encoding` header's value.
+    pub accept_encoding: Option<String>,
     /// Whether a `Log-View: readable` header came.
     pub readable: bool,
     pub host: Option<String>,
@@ -356,6 +366,7 @@ fn request_head(
         line,
         keep_alive,
         range: header_value(headers, "range"),
+        accept_encoding: header_value(headers, "accept-encoding"),
         readable: log_view_readable(headers),
         host: header_value(headers, "host"),
         origin: header_value(headers, "origin"),
@@ -474,4 +485,82 @@ fn connection_has(headers: &[u8], token: &str) -> bool {
                     .any(|listed| listed.trim().eq_ignore_ascii_case(token))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::assets::APP;
+
+    /// The bytes of the one answer `handle` gives to `request`, split into head and body.
+    fn exchange(request: &str) -> (String, Vec<u8>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        let state_root = std::env::temp_dir();
+        let serving = thread::spawn(move || {
+            handle(server, &state_root, Look::Ledger, &Actions::off());
+        });
+        client.write_all(request.as_bytes()).unwrap();
+        let mut answer = Vec::new();
+        client.read_to_end(&mut answer).unwrap();
+        serving.join().unwrap();
+        let blank = answer.windows(4).position(|w| w == b"\r\n\r\n").unwrap() + 4;
+        (
+            String::from_utf8(answer[..blank].to_vec()).unwrap(),
+            answer[blank..].to_vec(),
+        )
+    }
+
+    fn get(method: &str, path: &str, headers: &str) -> (String, Vec<u8>) {
+        exchange(&format!(
+            "{method} {path} HTTP/1.1\r\nHost: x\r\n{headers}Connection: close\r\n\r\n"
+        ))
+    }
+
+    #[test]
+    fn the_bundle_is_answered_gzipped_to_a_client_that_accepts_it() {
+        let (head, body) = get("GET", APP.path, "Accept-Encoding: br, GZIP;q=0.8\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(head.contains("\r\nContent-Encoding: gzip\r\n"), "{head}");
+        assert!(head.contains("\r\nVary: Accept-Encoding\r\n"), "{head}");
+        assert!(head.contains("\r\nContent-Type: text/javascript"), "{head}");
+        assert_eq!(body, APP.gzip);
+    }
+
+    #[test]
+    fn the_bundle_is_answered_raw_without_a_gzip_the_client_accepts() {
+        for headers in ["", "Accept-Encoding: gzip;q=0, *\r\n"] {
+            let (head, body) = get("GET", APP.path, headers);
+            assert!(!head.contains("Content-Encoding"), "{head}");
+            assert!(head.contains("\r\nVary: Accept-Encoding\r\n"), "{head}");
+            assert_eq!(body, APP.raw);
+        }
+    }
+
+    #[test]
+    fn head_names_the_encoded_length_and_sends_no_body() {
+        let (head, body) = get("HEAD", APP.path, "Accept-Encoding: gzip\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(
+            head.contains(&format!("\r\nContent-Length: {}\r\n", APP.gzip.len())),
+            "{head}"
+        );
+        assert!(body.is_empty());
+    }
+
+    #[test]
+    fn a_range_is_ignored_and_the_whole_asset_sent() {
+        let (head, body) = get("GET", APP.path, "Range: bytes=0-9\r\n");
+        assert!(head.starts_with("HTTP/1.1 200 OK\r\n"), "{head}");
+        assert!(!head.contains("Content-Range"), "{head}");
+        assert_eq!(body, APP.raw);
+    }
+
+    #[test]
+    fn a_name_from_another_build_is_not_found_and_not_cached() {
+        let (head, _) = get("GET", "/assets/app-0123456789abcdef.js", "");
+        assert!(head.starts_with("HTTP/1.1 404 Not Found\r\n"), "{head}");
+        assert!(!head.contains("Cache-Control"), "{head}");
+    }
 }
