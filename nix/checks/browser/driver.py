@@ -172,11 +172,13 @@ class Harness:
             raise RuntimeError(f"no serving line from the Dashboard, got {line!r}")
         return "http://" + line[len(prefix):]
 
-    def page(self, width, reduced_motion=True):
-        """A page in a fresh context. It stays visible, as the Ledger pauses refreshes while hidden."""
+    def page(self, width, reduced_motion=True, timezone_id=None):
+        """A page in a fresh context. It stays visible, as the Ledger pauses refreshes while hidden.
+        `timezone_id` is the browser's time zone, an IANA name; the machine's when absent."""
         context = self.browser.new_context(
             viewport={"width": width, "height": 700},
             reduced_motion="reduce" if reduced_motion else "no-preference",
+            timezone_id=timezone_id,
         )
         self.contexts.append(context)
         return context.new_page()
@@ -361,12 +363,19 @@ def seed_history_and_events(root, project):
         line = json.dumps({
             "schema": 1, "at": f"2026-01-02T0{n}:00:00Z", "event": "child-started",
             "project": project, "child": n, "childId": f"{project}-{n}", "issue": str(200 + n),
-            "slot": 0, "kind": "work",
+            "slot": 0, "kind": "work", "childLog": "/nonexistent/child.log",
+            "pin": "0123456789abcdef", "spindriftVersion": "1.4.2",
         })
         root.insert_event(
             id=f"event-{n}", at=f"2026-01-02T0{n}:00:00Z", kind="child-started",
             project=project, slot=0, child_id=f"{project}-{n}", child=n, event=line,
         )
+
+
+def feed_has_come(page):
+    """Waits until the Events page has drawn its feed, or the sentence that takes its place; the
+    other pages are drawn by the time they load."""
+    expect(page.get_by_text("Loading events.")).to_have_count(0)
 
 
 def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
@@ -376,6 +385,7 @@ def test_history_and_events_do_not_scroll_sideways_at_320_pixels(harness):
     page = harness.page(width=320)
     for path, section in (("/", "history"), ("/events", "events")):
         page.goto(url + path)
+        feed_has_come(page)
         rows = page.locator(f'section[data-part="{section}"] li')
         assert rows.count() >= 3, f"{path}: {rows.count()} rows"
         width = page.evaluate("document.documentElement.scrollWidth")
@@ -415,9 +425,64 @@ def test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels(harness)
     assert width <= 320, f"scrolls sideways: scrollWidth {width} > innerWidth 320"
 
 
+def watch_for_refusals(page):
+    """Collects, from before the page's own scripts run, what the browser reports as broken:
+    uncaught errors and console errors, which is where Chromium reports a Content Security Policy
+    refusal. Read the returned list after the page has drawn. The favicon's 404 is the browser's
+    own request, not the page's, so it is left out."""
+    refused = []
+    page.on("pageerror", lambda error: refused.append(f"page error: {error}"))
+    page.on(
+        "console",
+        lambda message: message.type == "error"
+        and not message.location.get("url", "").endswith("/favicon.ico")
+        and refused.append(message.text),
+    )
+    return refused
+
+
+def test_the_events_page_draws_the_feed_in_the_browsers_time_zone(harness):
+    root = harness.state_root("events-zone")
+    # 15:30 and 01:30 the next day in Kolkata, UTC+5:30: the clock and the day both differ from UTC.
+    for id, at in (("box-1", "2026-01-02T10:00:00Z"), ("box-2", "2026-01-02T20:00:00Z")):
+        line = json.dumps({
+            "schema": 1, "event": "box-built", "at": at, "project": "demo",
+            "result": "succeeded", "output": "", "seconds": 3,
+        })
+        root.insert_event(id=id, at=at, kind="box-built", project="demo", event=line)
+    url = harness.serve(root)
+    page = harness.page(width=800, timezone_id="Asia/Kolkata")
+    refused = watch_for_refusals(page)
+    page.goto(url + "/events")
+
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(2)
+    # The newest first.
+    expect(rows.nth(0).locator("[data-sentence]")).to_have_text("Box build succeeded")
+    clock = rows.nth(0).locator("time")
+    expect(clock).to_have_text("01:30")
+    assert clock.get_attribute("datetime") == "2026-01-02T20:00:00Z"
+    title = clock.get_attribute("title")
+    assert title.startswith("2026-01-03 01:30:00 "), title
+    expect(rows.nth(1).locator("time")).to_have_text("15:30")
+    headings = page.locator('section[data-part="events"] h3').all_inner_texts()
+    assert headings == ["Saturday 3 January", "Friday 2 January"], headings
+    assert page.locator("h1").all_inner_texts() == ["Events"]
+    assert not refused, refused
+
+
 # WCAG 1.4.12 text spacing, the most a reader may impose without losing content.
 TEXT_SPACING = """* { line-height: 1.5 !important; letter-spacing: 0.12em !important;
   word-spacing: 0.16em !important; } p { margin-bottom: 2em !important; }"""
+
+
+def add_text_spacing(page):
+    """Imposes TEXT_SPACING. A constructed stylesheet, as the app's page refuses an inline style."""
+    page.evaluate(
+        "css => { const sheet = new CSSStyleSheet(); sheet.replaceSync(css);"
+        " document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet]; }",
+        TEXT_SPACING,
+    )
 
 # A cell cuts text off when it clips (overflow other than visible) content wider or taller than its
 # box; scrollWidth and scrollHeight count the clipped part. An ellipsis only appears on such a cell.
@@ -437,7 +502,8 @@ def test_history_and_events_cells_wrap_instead_of_cutting_text_off(harness):
         page = harness.page(width=width)
         for path, section in (("/", "history"), ("/events", "events")):
             page.goto(url + path)
-            page.add_style_tag(content=TEXT_SPACING)
+            feed_has_come(page)
+            add_text_spacing(page)
             cut_off = page.locator(f'section[data-part="{section}"]').evaluate(CLIPPED_CELLS)
             assert not cut_off, f"{path} at {width}px cuts off: {cut_off}"
             if width == 1280:
@@ -485,8 +551,9 @@ def test_every_header_control_is_reachable_at_320_pixels(harness):
                 if root is without_status:
                     where += " without a status file"
                 page.goto(url + path)
+                feed_has_come(page)
                 if spacing:
-                    page.add_style_tag(content=TEXT_SPACING)
+                    add_text_spacing(page)
                 controls = page.evaluate(HEADER_CONTROLS)
                 assert len(controls) >= least_controls, f"{where}: {controls}"
                 outside = [c["name"] for c in controls
@@ -1182,29 +1249,6 @@ def test_clicking_the_slot_card_of_a_child_that_finished_shows_its_log_in_histor
     expect(shown).to_be_focused()
     expect(shown).to_be_in_viewport()
     assert errors == [], errors
-
-
-def test_focus_stays_on_an_event_rows_disclosure_through_a_refresh(harness):
-    root = harness.state_root("event-row")
-    root.insert_note("e1", "2026-01-02T03:00:00Z", detail="first")
-    url = harness.serve(root)
-    page = harness.page(width=800)
-    page.goto(url + "/events")
-
-    # The first refresh swaps the whole page; once the UTC note is gone, a part swap is next.
-    expect(page.get_by_text("Times are in UTC.")).to_have_count(0, timeout=10_000)
-    summary = page.locator("li.event summary", has_text="details")
-    summary.focus()
-    page.evaluate("window.__old = document.activeElement")
-
-    root.insert_note("e2", "2026-01-02T03:01:00Z", detail="second")
-    expect(page.locator("li.event")).to_have_count(2, timeout=10_000)
-
-    assert page.evaluate("!window.__old.isConnected"), "the row was not swapped"
-    focused = page.evaluate(
-        "[document.activeElement.localName, document.activeElement.parentElement.textContent]"
-    )
-    assert focused[0] == "summary" and "first" in focused[1], focused
 
 
 def test_focus_stays_on_the_look_menu_through_the_first_refresh(harness):
@@ -2702,6 +2746,7 @@ TESTS = [
     test_a_project_filtered_history_stacks_its_event_rows_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
+    test_the_events_page_draws_the_feed_in_the_browsers_time_zone,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
     test_the_open_child_finishing_leaves_the_other_running_cards_in_place,
@@ -2726,7 +2771,6 @@ TESTS = [
     test_focus_moves_into_the_open_child_when_it_has_no_log_view,
     test_clicking_a_slot_card_of_a_child_with_no_log_view_focuses_the_open_child,
     test_focus_goes_to_the_look_summary_when_a_mouse_click_shuts_the_menu,
-    test_focus_stays_on_an_event_rows_disclosure_through_a_refresh,
     test_focus_stays_on_the_look_menu_through_the_first_refresh,
     test_focus_stays_on_a_link_through_a_refresh_that_swaps_the_whole_page,
     test_focus_moved_during_a_clicks_fetch_is_left_alone,
