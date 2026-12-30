@@ -4105,8 +4105,8 @@ instance to read what happened after a crash.
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
   Ledger's too when it is not the default. The switch's links keep `look`.
-  On the Events page (`/events`), and on the Projects page (`/projects`) when
-  actions are off, the Look and theme are the reader's own,
+  On the Events page (`/events`) and the Projects page (`/projects`) the Look
+  and theme are the reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4118,27 +4118,23 @@ instance to read what happened after a crash.
   the choice the reader's own and drops `look` from the address. Those
   pages do not read `theme` from the query. Their nav link to the Ledger
   carries the Look and theme in force as `look` and `theme`, since the Ledger
-  still reads them from the query; their link to `/events` carries neither,
-  and so does their link to `/projects` with actions off. With actions on,
-  `/projects` is today's page, which reads them from the query: the nav's
-  link to it carries them as the Ledger's does, and following it, or going
-  Back or Forward to it, loads it whole rather than moving in place.
+  still reads them from the query; their links to `/events` and `/projects`
+  carry neither.
   Every page carries this header and reads `live` as the Ledger does; every
-  page but `/events` and, with actions off, `/projects` reads `look`, `theme`
-  and `tz` that way too, and those two show times in the browser's own time
-  zone. The `404` page, the app's own like `/events`, takes the Look
+  page but `/events` and `/projects` reads `look`, `theme` and `tz` that way
+  too, and those two show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
   and theme from the reader the same way. `/projects`, `/events`, a Child's
   drill-in and the `404` and `405` pages show the nav, the status file's age
   (when it can be shown), the Look menu and the switch or fixed pill, and the
   Look menu and switch link back to the page they are on, with its query; on
-  `/events`, the `404` page and, with actions off, `/projects` the Look menu's
+  `/events`, `/projects` and the `404` page the Look menu's
   links drop `theme` and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events` and, with
-  actions off, `/projects`, only `live`, and the link to the Ledger also the
-  Look and theme in force), never another page's
+  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events` and
+  `/projects`, only `live`, and the link to the Ledger also the Look and theme
+  in force), never another page's
   parameters such as `project`, `failed`, `open` or `tab`, and the link to the
   current page has `aria-current="page"`. The header also holds a live updates
   control, after the theme control: a `Pause updates` link to the page it is on
@@ -4343,21 +4339,17 @@ instance to read what happened after a crash.
   scroll load stops. A drill-in carries the same script: it refreshes its
   own path and query, with `tz` set as above, rewrites a running Child's
   elapsed time and follows the open log; its tab links are ordinary page
-  loads. `/projects` served with actions on carries the same
-  script: it refreshes the page's own path and query, with `tz` set as above,
-  every five seconds while the tab is visible and once on load, and swaps in
-  only the status age and each Project card, when they differ. The status age ticks between refreshes, and an
-  open disclosure (an event row's fields, the Look menu) and the scroll
-  position survive a swap. On that page every link stays an ordinary page
-  load, and while updates are paused it neither refreshes nor ticks. Without
-  the script, the page is as served. With actions off, `/projects` is the
-  app's page, like `/events`: drawn from Panels registered by name, from the
+  loads. `/projects`, whether actions are on or off, is the app's page, like
+  `/events`: drawn from Panels registered by name, from the
   Live view and the Projects facts, both served inside the page so the first
   view arrives filled in. It asks for the Live view about once a second while
   the tab is visible, and for the Projects facts only when their version in it
-  moves, so a pause written to a Project shows in about a second. Its links
-  move the page in place (below), and it has none of the Project actions,
-  which only the page served with actions on offers. `/projects` shows one card
+  moves. The Live view gives each Project's pause from its pause file, not the
+  status file, so a pause or resume made on the Dashboard, in another tab or
+  with the pause command shows in about a second, before Katabatic has read it
+  and while Katabatic is not running; Katabatic acts on it at its next check.
+  A pause whose end has passed is none there. Its links move the page in place
+  (below). `/projects` shows one card
   per Project, in the status file's order, in its palette colour, headed by
   its name and the same word and tone as the Ledger's Project line; a disabled
   Project's card says only that, besides its settings block (below).
@@ -4390,9 +4382,10 @@ instance to read what happened after a crash.
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
   Events to `/events?project=<name>`, each keeping only `look`, `theme`, `tz`
   and `live`; a name that is not plain gets neither the anchor nor the links.
-  With actions on, a card, a disabled one too, also offers the Project's actions
-  between its facts and its settings block, and says what became of one just
-  asked (see below). The time
+  With actions on, a card also offers the Project's actions between its facts
+  and its settings block, and says what became of one just asked in a status
+  region of its own (see below); a disabled Project's card offers a check now
+  only. The time
   Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
   claim was stamped show as a clock time at the `tz` offset, naming the day
   when more than a day away, with the full time on hover. When the status file
@@ -4459,7 +4452,7 @@ instance to read what happened after a crash.
   without the script; a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme`, `tz` and `live`.
-- Within the pages it draws, `/events` and `/projects` with actions off, the app
+- Within the pages it draws, `/events` and `/projects`, the app
   moves between its own addresses without a page load. A plain click on a
   filter link, the `Older` and `Newest` links, the link that clears the
   filters, or the nav's link to `/events` or `/projects`, from either page,
@@ -4583,7 +4576,9 @@ instance to read what happened after a crash.
 Actions are off unless `dashboard.actions.enable` is set. Off, no page renders
 an action or a form and every `POST` is answered `405`. On, there is an abort,
 made on the Ledger, and four actions on a Project, each offered on the
-Project's place on the Ledger and on its card on the Projects page:
+Project's place on the Ledger and on its card on the Projects page. The Ledger's
+are forms the server draws and the Projects page's are the app's own buttons,
+which ask under `/api/v0` (below):
 
 - Each Running card ends its run line, after the timer, with an abort button, a
   trash can glyph drawn like the Project actions' below, named `Abort` for a
@@ -4597,25 +4592,39 @@ Project's place on the Ledger and on its card on the Projects page:
   and the refresh leaves an open dialog open. While Katabatic is not running
   (the test `status` uses, read on each render) the button is disabled and
   `Katabatic is not running with the State root <root>` shows as a line under the card.
-- A Project's place offers each action as a small glyph button, drawn in the
-  text colour: `↻` (a circular arrow) for a check for work now, always, and
-  `⏭` (skip forward) for a try again now, only while the Project is Backing
-  off (see A check now and A try again). It offers `⏸` (pause bars) while the
-  Project is not Paused and `▶` (play) in its place while it is. `⏸` is a
-  lone button with no field for a length: a Pause from the Dashboard always
-  lasts `pause.longest`, and a shorter one is made with `katabatic pause`. A
-  disabled Project offers neither `⏸` nor `▶`. Each button is named for a
-  screen reader by its wording (`Check for work now`, `Try again now`,
-  `Pause`, `Resume`) and shows that wording as a tooltip on hover and on
-  keyboard focus. Each submits a form to `POST /check-now`, `/try-again`,
-  `/pause` or `/resume` with the fields `project` and `token`. `/pause`
-  ignores a `length` field, as a form from an older page may still carry one:
-  that pause lasts `pause.longest` too, and is neither refused nor shortened. A
-  form on the Projects page also carries `page`, so that it comes back to the
-  Projects page and not the Ledger.
-- `↻` and `⏭` are Requests, written as the abort's is. While Katabatic is not
-  running they are disabled in the same way, with a dashed border, and say
-  `Katabatic is not running with the State root <root>`. `⏸` and `▶` are not Requests: they write and
+- A Project's place on the Ledger offers each action as a small glyph button,
+  drawn in the text colour: `↻` (a circular arrow) for a check for work now,
+  always, and `⏭` (skip forward) for a try again now, only while the Project
+  is Backing off (see A check now and A try again). It offers `⏸` (pause
+  bars) while the Project is not Paused and `▶` (play) in its place while it
+  is. `⏸` is a lone button with no field for a length: a Pause from the
+  Ledger always lasts `pause.longest`. A disabled Project offers neither `⏸`
+  nor `▶`. Each button is named for a screen reader by its wording (`Check
+  for work now`, `Try again now`, `Pause`, `Resume`) and shows that wording
+  as a tooltip on hover and on keyboard focus. Each submits a form to `POST
+  /check-now`, `/try-again`, `/pause` or `/resume` with the fields `project`
+  and `token`. `/pause` ignores a `length` field: that pause lasts
+  `pause.longest` too, and is neither refused nor shortened. A form that also
+  names `page` as `projects` comes back to the Projects page and not the
+  Ledger; no page the Dashboard draws sends one now.
+- A Project's card on the Projects page offers the same four under the same
+  names, as text and glyph buttons, with these differences. The check for work
+  now is offered to every Project, a disabled one too, and `⏭` only while it
+  is Backing off. `Pause` comes with a text field, `Pause for`, taking a whole
+  number of `s`, `m`, `h` or `d`, such as `2h` (or bare seconds), as `katabatic
+  pause` does; left empty it is the longest pause the description allows. The
+  field and `Pause` are replaced by `Resume` while the Project is Paused, and a
+  disabled Project offers neither. These buttons make no form post: they ask
+  under `/api/v0` and write what came of it in place, without moving the
+  page. While an action waits on an answer its button stays where it is,
+  marked unavailable, so keyboard focus is not lost; Enter in the length's
+  field pauses; what was typed is kept until the pause is made and when it is
+  refused.
+- `↻` and `⏭` are Requests, written as the abort's is. On the Ledger, while
+  Katabatic is not running, they are disabled in the same way, with a dashed
+  border, and say `Katabatic is not running with the State root <root>`; on
+  the Projects page they are offered and the ask is refused, and says so in
+  place (see below). `⏸` and `▶` are not Requests: they write and
   remove the pause file as `katabatic pause` and `resume` do (see The pause and
   resume commands), with origin `{"via": "dashboard"}`, from the Applied
   build's description. They work whether or not Katabatic runs, so they are
@@ -4634,7 +4643,17 @@ Project's place on the Ledger and on its card on the Projects page:
   and also needs a JSON content type and the page's token in an
   `X-Katabatic-Token` header, so a plain form from another site cannot make
   it. It is turned away with a typed reason in JSON rather than a sentence,
-  and with actions off it is answered `403`.
+  and with actions off it is answered `403`. A `POST` to `/api/v0/check-now`,
+  `/try-again` or `/abort` that writes a Request answers `202` with the
+  Request's `id` and its `maxAge`, the Applied build's `requests.maxAge` in
+  whole seconds, which is how long the page waits for an answer before it
+  calls the Request stale. A `POST` to `/api/v0/pause` takes the Project and
+  an optional `length`, written as for `katabatic pause`; absent or `null`, it
+  is the longest pause the description allows. A `length` that does not parse
+  is refused with `not-a-length`, beside the reasons `undeclared`,
+  `disabled`, `too-long` and `ends-too-far`. A `POST` to `/api/v0/pause` or
+  `/resume` that is done answers `200` with the Project and the `pause` it has
+  now (`null` for none).
 - Every other `POST` is checked before anything is written, in this order, and
   turned away with a plain-text sentence saying why: `403` when it names
   neither `Origin` nor `Referer` (the first is used when both are sent), or the
@@ -4667,7 +4686,8 @@ Project's place on the Ledger and on its card on the Projects page:
   the Projects page, and the Request's id also in `X-Katabatic-Request`.
   Katabatic takes the Request up as for the command (see The abort command),
   so it waits for the next tick of the link watcher. An accepted `/pause` or
-  `/resume` writes no Request and answers `303` to `/` or `/projects` with
+  `/resume` writes no Request and answers `303` to `/` or, when the form
+  names `page`, `/projects` with
   nothing in the query; a pause made on the Dashboard reads `made on the
   Dashboard` in the sentence of its `paused` event, as a Request does.
 - The page at that address says what became of the Request, read from the
@@ -4685,6 +4705,26 @@ Project's place on the Ledger and on its card on the Projects page:
   back to shows the Project `Paused until <time>`, or not, as the status file
   last written by a running Katabatic has it, so a pause made while Katabatic
   is down shows only once it next writes that file.
+- On the Projects page the same is told in the card's status region, which is
+  announced as its text changes, and is in the app's own words and not the
+  Ledger's. A check or a try again shows `Asking Katabatic to <do it>.` at once,
+  `Request to <do it> written. Waiting for Katabatic to take it up.` once the
+  Request is written, then, from the Events database, `Katabatic took up the
+  request to <do it>.` or `Katabatic refused the request to <do it>.` with the
+  reason in words. A Request nothing answers within the `maxAge` it was
+  accepted with is shown stale (`Katabatic did not answer the request ... in
+  time. It may not be running; try again.`), which is not a refusal. A Request
+  that could not be written says why in place, as does a pause that was
+  refused or could not be written (a length that is not a length, a page
+  that is out of date, no Katabatic running for a Request). A pause or a
+  resume says `Pausing <project>.` or `Resuming <project>.` while it waits,
+  and when the answer arrives the card shows the new state at once, from the
+  answer, until a Live view that came after the answer says the same, a
+  second such view has come, or three seconds have passed. The cover only
+  bridges a poll already under way when the answer arrived, as the Live view
+  reads the pause file itself; it leaves no mark. A mark stays
+  beside the controls until the next action on that Project or until the page
+  is left, and a reload drops it.
 
 Run from a build, the Dashboard follows the Applied build:
 
@@ -5279,11 +5319,17 @@ click on a resting pointer, on focus and on press, that the progress bar shows
 only after 300 ms and pulses only without reduced motion, that focus lands on
 the heading after a change and the page is usable by keyboard alone, and that a
 modified or middle click, and a link to another page, are left to the browser.
-On the Projects page, with actions off, it checks that moving between Projects
+On the Projects page it checks that moving between Projects
 and Events is in place and that Back and Forward follow, that a pause written
 to a Project shows without a reload, that the page has one top-level heading
 and named sections at 320 pixels, and that a settings block's `Copy` puts its
-flake text on the clipboard and says so for a moment.
+flake text on the clipboard and says so for a moment. With actions on it also
+checks that a check now and a try again show their mark at once, announced, then
+taken up, refused with its reason or stale, and that a pause with a typed length
+and a resume show the new state as the answer arrives, that a bad length, a
+page out of date and a pause that cannot be written say so in place, that
+keyboard focus stays on a waiting control, that a half-typed length survives
+the page's updates, and that a disabled Project offers neither pause nor resume.
 It also checks that an address with no page is answered `404` with the app's
 `Not found` page, which asks for no Events list, and that its Look links stay on
 the host.
