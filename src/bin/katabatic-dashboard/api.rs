@@ -830,6 +830,13 @@ struct Written {
     line: Option<String>,
 }
 
+/// The Projects resource and the `ETag` it is served under, the version taken first as in
+/// `events_with_etag`.
+pub(crate) fn projects_with_etag(state_root: &Path) -> (String, Vec<u8>) {
+    let etag = version::projects(state_root).tag();
+    (etag, projects(state_root).body)
+}
+
 /// The Events list as `route` answers it and the `ETag` it gives, for a page that carries the
 /// list it asks for; `None` unless the answer is a 200, which is the only one that has an `ETag`.
 pub(crate) fn events_with_etag(state_root: &Path, query: &Query) -> Option<(String, Vec<u8>)> {
