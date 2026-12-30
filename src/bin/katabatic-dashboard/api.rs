@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use katabatic::events::{Event, Open, kinds};
+use katabatic::events::{Event, HeldCause, HoldEndedCause, Open, kinds};
 use katabatic::read_model::{Child, SlotChildren};
 use katabatic::status_reader::{self, HoldCause, Status, Unread};
 use serde::Serialize;
@@ -222,6 +222,7 @@ struct LiveStartingTurn {
     child: Option<u64>,
     since: Option<i64>,
 }
+
 fn epoch(time: SystemTime) -> Option<u64> {
     Some(time.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
@@ -297,10 +298,8 @@ struct LiveBlocker {
     blocker: String,
     /// The configured Project that owns the blocker, when one does.
     project: Option<String>,
-    /// `open` or `unreadable`.
+    /// `open` or `unreadable`; what the launcher said of an unreadable one is not given.
     state: String,
-    /// What the launcher said, only for `unreadable`.
-    error: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -365,7 +364,6 @@ impl From<&status_reader::Project> for LiveProject {
                     blocker: blocker.blocker.clone(),
                     project: blocker.project.clone(),
                     state: blocker.state.clone(),
-                    error: blocker.error.clone(),
                 })
                 .collect(),
             held_on_route: project.held_on_route,
@@ -394,7 +392,8 @@ impl From<&status_reader::Project> for LiveProject {
     }
 }
 
-/// Why a Project is Held, by `cause`.
+/// Why a Project is Held, by `cause`. What a failed Runtime check or an unreadable blocker's
+/// launcher said is left out: an external tool's own text is not a fact.
 #[derive(Serialize)]
 #[serde(
     tag = "cause",
@@ -412,12 +411,11 @@ enum Hold {
         stamped_at: Option<i64>,
     },
     Box,
-    Runtime {
-        reason: Option<String>,
-    },
+    Runtime,
     ModelAccount,
     /// A cause this build has no case for, by the word it was written with (`null` when it was
-    /// written with none). What else it carried is not given: it is whatever a newer build wrote.
+    /// written with none, or with more than a word). What else it carried is not given: it is
+    /// whatever a newer build wrote.
     Unknown {
         name: Option<String>,
     },
@@ -467,11 +465,11 @@ impl From<&HoldCause> for Hold {
                 stamped_at: stamped_at.as_deref().and_then(unix_seconds),
             },
             HoldCause::Box => Hold::Box,
-            HoldCause::Runtime { reason } => Hold::Runtime {
-                reason: reason.clone(),
-            },
+            HoldCause::Runtime { .. } => Hold::Runtime,
             HoldCause::ModelAccount => Hold::ModelAccount,
-            HoldCause::Unknown { name, .. } => Hold::Unknown { name: name.clone() },
+            HoldCause::Unknown { name, .. } => Hold::Unknown {
+                name: name.as_deref().and_then(cause_word).map(str::to_string),
+            },
         }
     }
 }
@@ -578,7 +576,9 @@ struct Raw {
 struct Written {
     id: String,
     event: Option<String>,
-    line: String,
+    /// `null` for a line the read model read as an event: it keeps no text for one, and its
+    /// fields written out again would carry what `typed` leaves out.
+    line: Option<String>,
 }
 
 fn events(state_root: &Path, query: &Query) -> Response {
@@ -587,6 +587,7 @@ fn events(state_root: &Path, query: &Query) -> Response {
         Err(why) => return unavailable(&why),
     };
     let size = query.page_size();
+    // The strict read the Events page makes, so a project filter selects what the page selects.
     let projects = status_projects(state_root);
     let page = match model.feed(
         FeedFilter::from_query(query),
@@ -600,40 +601,40 @@ fn events(state_root: &Path, query: &Query) -> Response {
     let events = page
         .entries
         .into_iter()
-        .filter_map(|FeedEntry { id, reading, .. }| match reading {
+        .map(|FeedEntry { id, reading, .. }| match reading {
             Reading::Known { event, fields } => {
-                let kind = word(&fields, "event")?;
+                let kind = word(&fields, "event");
                 let at = word(&fields, "at").as_deref().and_then(unix_seconds);
-                match at.zip(typed(&event)) {
-                    Some((at, typed)) => Some(Entry::Event(Known {
+                match (kind, at.zip(typed(&event))) {
+                    (Some(kind), Some((at, typed))) => Entry::Event(Known {
                         kind,
                         id,
                         at,
                         fields: typed,
-                    })),
-                    // The read model keeps no text for an event it read, so this is its fields
-                    // written out again, not the bytes of the line.
-                    None => Some(Entry::Other(Other::Unreadable(Written {
+                    }),
+                    (event, _) => Entry::Other(Other::Unreadable(Written {
                         id,
-                        event: Some(kind),
-                        line: Value::Object(fields).to_string(),
-                    }))),
+                        event,
+                        line: None,
+                    })),
                 }
             }
             Reading::Unknown { fields, line } => {
                 let event = word(&fields, "event");
                 let known = event.as_deref().is_some_and(|kind| kinds().contains(&kind));
-                let written = Written { id, event, line };
-                Some(Entry::Other(if known {
+                let written = Written {
+                    id,
+                    event,
+                    line: Some(line),
+                };
+                Entry::Other(if known {
                     Other::Unreadable(written)
                 } else {
                     Other::Unknown(written)
-                }))
+                })
             }
-            Reading::NotBuiltFor { line } => {
-                Some(Entry::Other(Other::NotBuiltFor(Raw { id, line })))
-            }
-            Reading::NotJson { line } => Some(Entry::Other(Other::NotJson(Raw { id, line }))),
+            Reading::NotBuiltFor { line } => Entry::Other(Other::NotBuiltFor(Raw { id, line })),
+            Reading::NotJson { line } => Entry::Other(Other::NotJson(Raw { id, line })),
         })
         .collect();
     Response::json(
@@ -656,6 +657,13 @@ fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {
     fields.get(key)?.as_str().map(str::to_string)
 }
 
+/// A cause this build has no case for, when it is written as a cause's word is; anything else a
+/// newer build put there may be wording, markup or a URL.
+fn cause_word(written: &str) -> Option<&str> {
+    let bare = |c: char| c.is_ascii_alphanumeric() || c == '-' || c == '_';
+    (!written.is_empty() && written.chars().all(bare)).then_some(written)
+}
+
 /// The fields an event writes as RFC 3339 text, which the API gives as epoch seconds.
 const TIMES: [&str; 5] = ["startedAt", "reset", "stampedAt", "made", "ends"];
 
@@ -676,7 +684,10 @@ fn typed(event: &Event) -> Option<Map<String, Value>> {
     } = event
     {
         // As the Live view does: the word the cause was written with, and nothing else of it.
-        let name = written.get("cause").and_then(Value::as_str);
+        let name = written
+            .get("cause")
+            .and_then(Value::as_str)
+            .and_then(cause_word);
         return Some(Map::from_iter([
             ("project".into(), project.as_str().into()),
             ("cause".into(), "unknown".into()),
@@ -690,6 +701,9 @@ fn typed(event: &Event) -> Option<Map<String, Value>> {
         return None;
     };
     fields.remove("event");
+    for key in prose(event) {
+        fields.remove(*key);
+    }
     // `kind` tags the union, so an event's own kind goes by another name.
     let own = match event {
         Event::RequestAccepted { .. } | Event::RequestRefused { .. } => "requestKind",
@@ -716,9 +730,35 @@ fn typed(event: &Event) -> Option<Map<String, Value>> {
         .into_iter()
         .flatten()
     {
-        numbered(claimed.as_object_mut()?)?;
+        let claimed = claimed.as_object_mut()?;
+        // The launcher's text, on a blocker that is `unreadable`; a claimed issue has no `error`.
+        claimed.remove("error");
+        numbered(claimed)?;
     }
     Some(fields)
+}
+
+/// The fields of `event` that carry an external tool's or the OS's own text, which the API leaves
+/// out as it does the database's (see `Case`): the typed fact beside each (`why: launch-failed`,
+/// `cause: exited`, `cause: runtime`) stays. A `reason` is prose only for a Runtime hold; for a
+/// Child's end or a refused Request it is one of the program's own words.
+fn prose(event: &Event) -> &'static [&'static str] {
+    match event {
+        Event::ChildNotStarted { .. } => &["error"],
+        Event::ChildEnded { .. } => &["why", "settleReason"],
+        Event::ReportLineUndecodable { .. } => &["line"],
+        Event::ProbeFailed { .. } => &["class", "message"],
+        Event::ReplacementFailed { .. } => &["why"],
+        Event::Held {
+            cause: Open::Known(HeldCause::Runtime { .. }),
+            ..
+        }
+        | Event::HoldEnded {
+            cause: Open::Known(HoldEndedCause::Runtime { .. }),
+            ..
+        } => &["reason"],
+        _ => &[],
+    }
 }
 
 /// `issue` as the number it reads as; `None` when it is not one.

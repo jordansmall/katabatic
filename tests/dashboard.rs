@@ -1254,6 +1254,8 @@ fn a_field_that_names_an_identity_or_time_but_does_not_read_as_one_leaves_the_ev
         assert_eq!(events.len(), 1, "{line}");
         assert_eq!(events[0]["kind"], "unreadable", "{line}: {events:?}");
         assert!(events[0]["event"].is_string(), "{line}");
+        // Its fields written out again would carry what `typed` leaves out, such as a URL.
+        assert_eq!(events[0]["line"], serde_json::Value::Null, "{line}");
     }
 }
 
@@ -1291,6 +1293,7 @@ fn a_hold_of_a_cause_a_newer_build_wrote_arrives_as_a_hold_with_an_unknown_cause
             Some("mood"),
         ),
         ("hold-ended", r#""cause":"mood""#, Some("mood")),
+        ("held", r#""cause":"see https://x.test/<b>h</b>""#, None),
         ("held", r#""cause":7,"detail":"x""#, None),
         ("hold-ended", r#""detail":"x""#, None),
     ];
@@ -1397,12 +1400,7 @@ fn an_event_whose_time_does_not_read_arrives_as_unreadable_not_dropped() {
     assert_eq!(events.len(), 1, "{events:?}");
     assert_eq!(events[0]["kind"], "unreadable");
     assert_eq!(events[0]["event"], "child-started");
-    let written: serde_json::Value =
-        serde_json::from_str(events[0]["line"].as_str().unwrap()).unwrap();
-    assert_eq!(
-        written,
-        serde_json::from_str::<serde_json::Value>(line).unwrap()
-    );
+    assert_eq!(events[0]["line"], serde_json::Value::Null);
 }
 
 #[test]
@@ -15463,7 +15461,7 @@ fn the_live_resource_gives_each_project_with_its_holds_and_pause_as_facts() {
                         "stampedAt": 1_767_323_045,
                     },
                     { "cause": "box" },
-                    { "cause": "runtime", "reason": "docker is down" },
+                    { "cause": "runtime" },
                     { "cause": "model-account" },
                 ],
             },
@@ -15493,6 +15491,7 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
             "held":[
                 {"cause":"from-the-future","see":"https://forge.test/x","since":"2026-01-02T03:04:05Z"},
                 {"cause":7},
+                {"cause":"see https://forge.test/<b>x</b>"},
                 {"no":"cause"}
             ],
             "pause":{"made":"2026-01-02T00:00:00Z","origin":{"via":"pigeon","user":"grey"},
@@ -15506,6 +15505,7 @@ fn the_live_resource_gives_a_hold_cause_or_pause_origin_it_has_no_case_for_as_un
         live["projects"][0]["held"],
         serde_json::json!([
             { "cause": "unknown", "name": "from-the-future" },
+            { "cause": "unknown", "name": null },
             { "cause": "unknown", "name": null },
             { "cause": "unknown", "name": null },
         ])
@@ -15597,6 +15597,86 @@ fn the_live_resource_gives_each_running_child_with_its_typed_facts() {
     );
 }
 
+/// What an external tool or the OS said, as a launcher error can: a URL and markup around words.
+const HOSTILE: &str = "pull https://registry.test/x: <denied>";
+
+#[test]
+fn no_text_an_external_tool_wrote_reaches_the_live_or_events_resource() {
+    let root = scratch("api-hostile");
+    let child = r#""project":"demo","slot":1,"child":7"#;
+    let lines: Vec<String> = [
+        format!(
+            r#""event":"child-not-started",{child},"kind":"work","why":"launch-failed","error":"{HOSTILE}""#
+        ),
+        format!(
+            r#""event":"child-ended",{child},"exit":"exited","code":1,"childLog":"/l/c.log","passLogs":[],"stoppedOnRequest":false,"why":"{HOSTILE}","settleReason":"{HOSTILE}""#
+        ),
+        format!(r#""event":"report-line-undecodable",{child},"line":"{HOSTILE}""#),
+        format!(
+            r#""event":"external-blockers-changed","project":"demo","issues":[{{"issue":"7","blocker":"other#9","state":"unreadable","error":"{HOSTILE}"}}]"#
+        ),
+        format!(r#""event":"held","project":"demo","cause":"runtime","reason":"{HOSTILE}""#),
+        format!(r#""event":"hold-ended","project":"demo","cause":"runtime","reason":"{HOSTILE}""#),
+        format!(
+            r#""event":"probe-failed","project":"demo","cause":"exited","code":1,"class":"{HOSTILE}","message":"{HOSTILE}""#
+        ),
+        format!(
+            r#""event":"replacement-failed","running":"build-a","applied":"build-b","why":"{HOSTILE}""#
+        ),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(second, tail)| format!(r#"{{"schema":1,"at":"2026-01-03T01:00:{second:02}Z",{tail}}}"#))
+    .collect();
+    seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let status = status_of_projects(vec![ProjectStatus {
+        held: vec![HeldCause::Runtime {
+            reason: HOSTILE.into(),
+        }],
+        external_blockers: vec![BlockedIssue {
+            issue: "7".into(),
+            blocker: "other#9".into(),
+            project: Some("other".into()),
+            state: "unreadable".into(),
+            error: Some(HOSTILE.into()),
+        }],
+        ..project_status("demo")
+    }]);
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let live = api_json(&dashboard, "/api/v0/live");
+    let events = api_json(&dashboard, "/api/v0/events?routine=1");
+    let _ = fs::remove_dir_all(&root);
+
+    // Every line read as its own kind, so none is quoted as written.
+    let kinds: Vec<&str> = events["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|event| event["kind"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        kinds,
+        [
+            "replacement-failed",
+            "probe-failed",
+            "hold-ended",
+            "held",
+            "external-blockers-changed",
+            "report-line-undecodable",
+            "child-ended",
+            "child-not-started",
+        ]
+    );
+    for (name, answer) in [("live", live), ("events", events)] {
+        let body = answer.to_string();
+        for word in ["://", "<", "denied", "registry"] {
+            assert!(!body.contains(word), "{name} carries {word:?}: {body}");
+        }
+    }
+}
+
 /// A Project with every part of the state the Live resource gives besides its holds and pause.
 fn api_full_project() -> ProjectStatus {
     ProjectStatus {
@@ -15681,7 +15761,7 @@ fn the_live_resource_gives_each_projects_state_beyond_its_holds_and_pause() {
             },
             "externalBlockers": [{
                 "issue": "7", "blocker": "other#9", "project": "other",
-                "state": "unreadable", "error": "launcher failed",
+                "state": "unreadable",
             }],
             "heldOnRoute": 2,
             "olderBuildChildren": [{ "child": 5, "slot": 1, "build": "/nix/store/old-katabatic" }],
