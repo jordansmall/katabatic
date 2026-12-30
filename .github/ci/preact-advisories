@@ -11,7 +11,6 @@ version=$1
 
 # An empty version would query `affects=preact@`, which means something else, hence the check
 # above. A gh failure exits 3 rather than reading as "no advisories" or as a covered version.
-# gh applies --jq itself, so each advisory is one TSV line.
 found=$(gh api --method GET /advisories \
   -f ecosystem=npm -f "affects=preact@$version" --paginate \
   --jq '.[] | [.ghsa_id, .severity, .summary, .html_url] | @tsv') || {
