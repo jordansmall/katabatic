@@ -5,36 +5,42 @@ import { parseQuery } from '../meaning/query.ts';
 import { loadChild, type ChildAnswer } from './child.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
+import { historyUrl, loadHistory, type HistoryAnswer } from './history.ts';
 import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
 /** The pages the app draws itself, and moves between without a page load. */
 export type ChildPath = `/child/${string}`;
-export type PagePath = '/events' | '/projects' | ChildPath;
+export type PagePath = '/' | '/events' | '/projects' | ChildPath;
 
 /** The id a Child's address names, when it is one the server takes as plain (`markup::is_plain`). */
 export const childId = (path: string): string | null => /^\/child\/([A-Za-z0-9._~:-]+)$/.exec(path)?.[1] ?? null;
 
-export const pagePath = (path: string): PagePath | null =>
-  path === '/events' || path === '/projects' ? path : childId(path) === null ? null : (path as ChildPath);
+/**
+ * `ledger`: whether `/` is the app's Ledger. The server keeps its own Ledger there while it offers actions, so
+ * a move to `/` is then a page load.
+ */
+export const pagePath = (path: string, ledger = false): PagePath | null =>
+  path === '/' ? (ledger ? path : null) : path === '/events' || path === '/projects' ? path : childId(path) === null ? null : (path as ChildPath);
 
 /**
  * The page and query string (with its `?`, or empty) of `href`, resolved against the document's `base`, when it is a
  * same-origin address of a page the app draws; else `null`. An address with a fragment is the browser's: it scrolls to it.
  */
-export function movedPage(href: string, base: string): { path: PagePath; search: string } | null {
+export function movedPage(href: string, base: string, ledger = false): { path: PagePath; search: string } | null {
   let url;
   try {
     url = new URL(href, base);
   } catch {
     return null;
   }
-  const path = pagePath(url.pathname);
+  const path = pagePath(url.pathname, ledger);
   if (url.origin !== new URL(base).origin || path === null || url.hash !== '') return null;
   return { path, search: url.search };
 }
 
 /** A page that is ready to be shown whole: the page and query it is of, and the list answered to it. */
 export type Arrival =
+  | { path: '/'; query: PageQuery; list: HistoryAnswer }
   | { path: '/events'; query: PageQuery; list: FeedAnswer }
   | { path: '/projects'; query: PageQuery; list: ProjectsAnswer }
   | { path: ChildPath; query: PageQuery; list: ChildAnswer };
@@ -42,7 +48,7 @@ export type Arrival =
 /** `keep`: how many pages are held at most. */
 export type RouterDeps = { get?: Fetch; keep?: number };
 
-type Answer = FeedAnswer | ProjectsAnswer | ChildAnswer;
+type Answer = FeedAnswer | ProjectsAnswer | ChildAnswer | HistoryAnswer;
 
 /** A page held, and the version it is current at: its own ETag for a list, the events' version a Child was asked at. */
 type Held = { page: Answer & { kind: 'page' }; at: string | null };
@@ -52,7 +58,9 @@ export function createRouter(deps: RouterDeps = {}) {
   const keep = deps.keep ?? 16;
   // Keyed by page and address: a list's version is of the State root and ignores the query, so it cannot tell pages apart.
   // The Projects resource has no query, and a Child's query only says which of its logs to show, so those pages are keyed by path alone.
-  const keyOf = (path: PagePath, search: string): string => (path === '/events' ? path + search : path);
+  // History's rows are picked by its own parameters, not by the settings a link carries, so it is keyed by the address it is asked at.
+  const keyOf = (path: PagePath, search: string): string =>
+    path === '/events' ? path + search : path === '/' ? historyUrl(parseQuery(search)) : path;
   const pages = new Map<string, Held>();
   let latest = 0;
 
@@ -87,7 +95,13 @@ export function createRouter(deps: RouterDeps = {}) {
     if (flying !== undefined) return flying;
     const id = childId(path);
     const asked =
-      id !== null ? loadChild(id, undefined, get) : path === '/events' ? loadEvents(parseQuery(search), undefined, get) : loadProjects(undefined, get);
+      id !== null
+        ? loadChild(id, undefined, get)
+        : path === '/'
+          ? loadHistory(parseQuery(search), undefined, get)
+          : path === '/events'
+            ? loadEvents(parseQuery(search), undefined, get)
+            : loadProjects(undefined, get);
     const flight = asked.then((answer) => {
       flights.delete(key);
       // A Child's ETag is its own, so what a Child is current at is the version the page knew when it asked.
@@ -119,6 +133,7 @@ export function createRouter(deps: RouterDeps = {}) {
       const list = held(keyOf(path, search), version) ?? (await ask(path, search, version));
       if (mine !== latest) return null;
       // `ask` answers each path with its own kind of list.
+      if (path === '/') return { path, query, list: list as HistoryAnswer };
       if (path === '/events') return { path, query, list: list as FeedAnswer };
       if (path === '/projects') return { path, query, list: list as ProjectsAnswer };
       return { path, query, list: list as ChildAnswer };

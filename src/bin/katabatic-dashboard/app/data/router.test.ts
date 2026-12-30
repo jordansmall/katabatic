@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fetch } from './fetch.ts';
-import { createRouter, movedPage } from './router.ts';
+import { createRouter, movedPage, pagePath } from './router.ts';
 
 const fixture = (name: string): any =>
   JSON.parse(readFileSync(new URL(`../../../../../tests/fixtures/dashboard-api/${name}.json`, import.meta.url), 'utf8'));
@@ -31,6 +31,21 @@ test('a relative address is resolved against the document, as the browser follow
   assert.deepEqual(movedPage('events?size=2', base), { path: '/events', search: '?size=2' });
   assert.deepEqual(movedPage('projects', base), { path: '/projects', search: '' });
   assert.deepEqual(movedPage('?look=nord', 'http://dash.test/projects'), { path: '/projects', search: '?look=nord' });
+});
+
+test('the Ledger at / is a page the app moves to only once the Dashboard offers no actions', () => {
+  const origin = 'http://dash.test';
+  assert.deepEqual(movedPage('/', origin, true), { path: '/', search: '' });
+  assert.deepEqual(movedPage('/?before=abc&project=demo', origin, true), { path: '/', search: '?before=abc&project=demo' });
+  assert.deepEqual(movedPage('http://dash.test/?look=nord', origin, true), { path: '/', search: '?look=nord' });
+  assert.equal(movedPage('/', origin, false), null);
+  assert.equal(movedPage('/', origin), null);
+  assert.equal(movedPage('http://other.test/', origin, true), null);
+  assert.equal(movedPage('/#top', origin, true), null);
+  assert.equal(pagePath('/', true), '/');
+  assert.equal(pagePath('/', false), null);
+  // The other pages are the same either way.
+  assert.deepEqual(movedPage('/events', origin, true), { path: '/events', search: '' });
 });
 
 /** A server for the list whose answers are held until the test lets each go. */
@@ -296,4 +311,35 @@ test('a Child page left is remembered at the version the page knew it by, and pr
   await router.prefetch('', '"events-5"', '/child/abc');
   await router.navigate('?tab=1', '"events-5"', '/child/abc');
   assert.equal(server.urls.length, 2);
+});
+
+/** A server for History that answers at once, naming every answer `"h1"`. */
+function historyServer() {
+  const server = {
+    urls: [] as string[],
+    get: (async (url) => {
+      server.urls.push(url);
+      return { status: 200, headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? '"h1"' : null) }, json: async () => fixture('history') };
+    }) as Fetch,
+  };
+  return server;
+}
+
+test('a navigation to / asks for History at the page own parameters and arrives as the Ledger, held for the version it is of', async () => {
+  const server = historyServer();
+  const router = createRouter({ get: server.get });
+  const arrived = await router.navigate('?before=abc&look=nord', '"h1"', '/');
+  assert.deepEqual(server.urls, ['/api/v0/history?before=abc']);
+  assert.equal(arrived?.path, '/');
+  assert.deepEqual(arrived?.query.segments, ['before=abc', 'look=nord']);
+  assert.equal(arrived?.list.kind === 'page' && arrived.list.etag, '"h1"');
+  // The settings do not pick the rows, so a link differing in them is the page held; another `before` is another page.
+  await router.navigate('?before=abc&theme=dark', '"h1"', '/');
+  assert.equal(server.urls.length, 1);
+  await router.navigate('?before=def', '"h1"', '/');
+  await router.navigate('', '"h1"', '/');
+  assert.deepEqual(server.urls.slice(1), ['/api/v0/history?before=def', '/api/v0/history']);
+  // Once Live names another version of History the held page is not current.
+  await router.navigate('', '"h2"', '/');
+  assert.equal(server.urls.length, 4);
 });

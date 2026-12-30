@@ -153,6 +153,19 @@ test('the Projects page reads no theme from its query either', () => {
   assert.equal(header.look.entries[1]?.href, '/projects?live=off&look=solarized');
 });
 
+
+test('once the Ledger is the app, its link carries no look or theme either, as it reads them from storage', () => {
+  const query = parseQuery('?look=nord&theme=dark&live=off');
+  const inForce = { look: 'gruvbox', theme: 'dark' } as const;
+  assert.deepEqual(navLinks(query, 'ledger', inForce, 'ledger', true).map((link) => link.href), ['/?live=off', '/projects?live=off', '/events?live=off']);
+  assert.equal(navLinks(query, 'ledger', inForce, 'ledger', true)[0]?.current, true);
+  // Without it, the server's Ledger still takes them from the link.
+  assert.equal(navLinks(query, 'ledger', inForce, 'ledger', false)[0]?.href, '/?look=gruvbox&theme=dark&live=off');
+  const header = (moved: boolean) => pageHeader('/', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'ledger', inForce, 'ledger', moved);
+  assert.equal(header(true).look.entries[1]?.href, '/?live=off&look=solarized');
+  assert.equal(header(false).look.entries[1]?.href, '/?theme=dark&live=off&look=solarized');
+  assert.equal(header(true).nav[0]?.href, '/?live=off');
+});
 test('a feed that is loading, unreadable or not answered says so in a plain sentence', () => {
   assert.equal(eventsLoading, 'Loading events.');
   assert.equal(

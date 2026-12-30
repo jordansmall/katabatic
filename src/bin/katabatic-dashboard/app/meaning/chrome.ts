@@ -15,9 +15,10 @@ export type InForce = { look: string; theme: Theme };
 /**
  * The links carry only the settings, never another page's own parameters. A page not yet moved
  * still reads its Look and theme from its query, so its link carries the ones in force, minus what
- * it would show anyway; the Events and Projects pages read them from storage, so their links carry neither.
+ * it would show anyway; the Events and Projects pages read them from storage, so their links carry neither,
+ * and nor does the Ledger's once `ledgerMoved`.
  */
-export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string): NavLink[] {
+export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string, ledgerMoved = false): NavLink[] {
   const live = query.without('look').without('theme').settings().slice(1);
   const joined = (...segments: string[]): string => {
     const all = [...segments, ...(live === '' ? [] : [live])].join('&');
@@ -28,7 +29,7 @@ export function navLinks(query: PageQuery, current: NavEntry | null, inForce: In
     ...(inForce.theme === 'auto' ? [] : [`theme=${inForce.theme}`]),
   );
   const pages: [NavEntry, string, string, string][] = [
-    ['ledger', '/', 'Katabatic', carried],
+    ['ledger', '/', 'Katabatic', ledgerMoved ? joined() : carried],
     ['projects', '/projects', 'Projects', joined()],
     ['events', '/events', 'Events', joined()],
   ];
@@ -138,12 +139,13 @@ export function pageHeader(
   current: NavEntry | null,
   inForce: InForce,
   defaultLook: string,
+  ledgerMoved = false,
 ): PageHeader {
   return {
-    nav: navLinks(query, current, inForce, defaultLook),
+    nav: navLinks(query, current, inForce, defaultLook, ledgerMoved),
     age: status === null ? null : statusAge(status, now, zone),
-    // The Events, Projects and Child pages read their theme from storage, so a `theme` in a link would be dead.
-    look: lookMenu(path, current === 'events' || current === 'projects' || path.startsWith('/child/') ? query.without('theme') : query, inForce.look, defaultLook),
+    // The Events, Projects, Child and (moved) Ledger pages read their theme from storage, so a `theme` in a link would be dead.
+    look: lookMenu(path, current === 'events' || current === 'projects' || path.startsWith('/child/') || (current === 'ledger' && ledgerMoved) ? query.without('theme') : query, inForce.look, defaultLook),
     theme: themeControl(inForce),
   };
 }
@@ -182,3 +184,14 @@ export const childLoading = 'Loading the Child.';
 /** A Child that cannot be drawn: `unreadable` is an answer of another shape, `failed` no answer. */
 export const childRefused = (why: 'unreadable' | 'failed'): string =>
   `The Child is not shown: the Dashboard ${why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'}.`;
+
+export const ledgerLoading = 'Loading the Ledger.';
+
+/** Said in place of the Ledger on a page the server has left behind: it will never be given the Live view. */
+export const ledgerNotShown = 'The Ledger is not shown: the Dashboard answered in a form this page does not understand.';
+
+export const historyLoading = 'Loading History.';
+
+/** A History that cannot be drawn: `unreadable` is an answer of another shape, `failed` no answer. */
+export const historyRefused = (why: 'unreadable' | 'failed'): string =>
+  `History is not shown: the Dashboard ${why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'}.`;

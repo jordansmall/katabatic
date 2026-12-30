@@ -8,6 +8,10 @@ import {
   eventsLoading,
   eventsRefused,
   eventsUnavailable,
+  historyLoading,
+  historyRefused,
+  ledgerLoading,
+  ledgerNotShown,
   noSuchPage,
   notCurrent,
   pageHeader,
@@ -20,6 +24,8 @@ import {
 } from './meaning/chrome.ts';
 import { childView, type ChildView } from './meaning/child.ts';
 import { eventsView, type EventsView } from './meaning/events-page.ts';
+import { historyView, type HistoryView } from './meaning/history.ts';
+import { ledgerView, type LedgerView } from './meaning/ledger.ts';
 import { projectsView, type ProjectsView } from './meaning/projects.ts';
 import type { PageQuery } from './meaning/query.ts';
 
@@ -35,6 +41,12 @@ export type ProjectsPage = { kind: 'sentence'; text: string } | { kind: 'view'; 
 /** What the Child page's main draws: the Child once it has come, a sentence in its place, or the word that there is no such Child. */
 export type ChildPage = { kind: 'sentence'; text: string } | { kind: 'view'; view: ChildView } | { kind: 'missing' };
 
+/** What the Ledger's two parts draw: each its view once it has come, otherwise a sentence (or, for History, an explanation) in its place. */
+export type LedgerPage = {
+  ledger: { kind: 'sentence'; text: string } | { kind: 'view'; view: LedgerView };
+  history: { kind: 'sentence'; text: string } | { kind: 'explanation'; explanation: Explanation } | { kind: 'view'; view: HistoryView };
+};
+
 export type PageView = {
   header: PageHeader;
   feed: Feed;
@@ -42,6 +54,8 @@ export type PageView = {
   projects: ProjectsPage | null;
   /** Only on a Child's page; `null` at any other address. */
   child: ChildPage | null;
+  /** Only on the Ledger, at `/`; `null` at any other address. */
+  ledger: LedgerPage | null;
   /** The page's title, as the server titles it. */
   title: string;
   current: boolean;
@@ -54,7 +68,8 @@ export type PageView = {
 /**
  * `now` is epoch seconds; ages and day headings are worked out from it, so a later `now` is a later page.
  * `heard` is when the snapshot's Live view arrived: the status age in it is the server's as of then.
- * `at` is the path the page is served at; only `/events` is the Events page and `/projects` the Projects page.
+ * `at` is the path the page is served at; only `/events` is the Events page, `/projects` the Projects page and `/` the Ledger.
+ * The nav's link to the Ledger is the app's own, with no look or theme to carry, once the page is at `/` or Live offers no actions.
  */
 export function pageView(
   snapshot: Snapshot,
@@ -88,6 +103,20 @@ export function pageView(
       : live === null
         ? { kind: 'sentence', text: snapshot.updated ? projectsNotShown : projectsLoading }
         : { kind: 'view', view: projectsView(live, more, query, now) };
+  const ledger: LedgerPage | null =
+    at !== '/'
+      ? null
+      : {
+          ledger: live === null ? { kind: 'sentence', text: snapshot.updated ? ledgerNotShown : ledgerLoading } : { kind: 'view', view: ledgerView(live, query, now) },
+          history:
+            snapshot.history === null
+              ? { kind: 'sentence', text: snapshot.updated ? historyRefused('unreadable') : historyLoading }
+              : snapshot.history.kind === 'page'
+                ? { kind: 'view', view: historyView(snapshot.history.page, query, now) }
+                : snapshot.history.kind === 'unavailable'
+                  ? { kind: 'explanation', explanation: eventsUnavailable(snapshot.history.why) }
+                  : { kind: 'sentence', text: historyRefused(snapshot.history.why) },
+        };
   const id = childId(at);
   const shown = snapshot.child;
   const child: ChildPage | null =
@@ -101,11 +130,22 @@ export function pageView(
             ? { kind: 'missing' }
             : { kind: 'sentence', text: childRefused(shown.why) };
   return {
-    header: pageHeader(at, query, aged, now, undefined, at === '/events' ? 'events' : at === '/projects' ? 'projects' : null, inForce, defaultLook),
+    header: pageHeader(
+      at,
+      query,
+      aged,
+      now,
+      undefined,
+      at === '/' ? 'ledger' : at === '/events' ? 'events' : at === '/projects' ? 'projects' : null,
+      inForce,
+      defaultLook,
+      at === '/' || live?.actions === false,
+    ),
     feed,
     projects,
     child,
-    title: child?.kind === 'view' ? child.view.title : child?.kind === 'missing' ? noSuchPage(at).heading : id !== null ? 'Child' : at === '/projects' ? 'Projects' : 'Events',
+    ledger,
+    title: child?.kind === 'view' ? child.view.title : child?.kind === 'missing' ? noSuchPage(at).heading : id !== null ? 'Child' : at === '/projects' ? 'Projects' : at === '/' ? 'Katabatic' : 'Events',
     current: snapshot.current,
     notice: snapshot.updated ? updated : snapshot.current ? null : notCurrent,
     updated: snapshot.updated,
