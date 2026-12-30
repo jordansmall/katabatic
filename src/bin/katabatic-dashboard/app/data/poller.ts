@@ -6,12 +6,13 @@ import type { PageQuery } from '../meaning/query.ts';
 import { loadChild, type ChildAnswer } from './child.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
+import { loadHistory, type HistoryAnswer } from './history.ts';
 import { loadLive } from './live.ts';
 import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
 /**
  * What the page knows, and whether it is still so. `list` is the Events page's and `projects` the Projects page's;
- * `child` is the Child page's. Only the one of the page on show is kept up to date. `updated`: a newer build is serving it, or the server answered in
+ * `child` is the Child page's and `history` the Ledger's. Only the one of the page on show is kept up to date. `updated`: a newer build is serving it, or the server answered in
  * a shape this build cannot read; what is on show is then what it last trusted, and nothing more is asked.
  */
 export type Snapshot = {
@@ -19,6 +20,7 @@ export type Snapshot = {
   list: FeedAnswer | null;
   projects: ProjectsAnswer | null;
   child: ChildAnswer | null;
+  history: HistoryAnswer | null;
   current: boolean;
   updated: boolean;
 };
@@ -46,6 +48,10 @@ export type PollerDeps = {
   wantsChild?: string;
   /** The Child's first answer, if the page was served with it. */
   child?: ChildAnswer | null;
+  /** True on the Ledger, which asks for History, at `query`, when Live names another version of it. */
+  wantsHistory?: boolean;
+  /** History's first answer, if the page was served with it. */
+  history?: HistoryAnswer | null;
   get?: Fetch;
   /** The clock, in milliseconds; the Child is asked for again on its interval by it. */
   now?: () => number;
@@ -62,7 +68,7 @@ export function createPoller(deps: PollerDeps) {
   // Whether the last ask of each was answered; the page is current only when both were.
   let liveHeard = true;
   const refusedAs = (why: 'failed' | 'unreadable'): boolean =>
-    [deps.list, deps.projects].some((answer) => answer?.kind === 'refused' && answer.why === why);
+    [deps.list, deps.projects, deps.history].some((answer) => answer?.kind === 'refused' && answer.why === why);
   let listHeard = !refusedAs('failed');
   // Set once, never cleared: the page reloads to be rid of it.
   let updated = refusedAs('unreadable') || (deps.child?.kind === 'refused' && deps.child.why === 'unreadable');
@@ -72,11 +78,14 @@ export function createPoller(deps: PollerDeps) {
   // Bumped whenever an answer is delivered for the Projects page: a request asked before it is of a page since left and come back to, which `wantsProjects` alone cannot tell.
   let projectsAsk = 0;
   let wantsChild: string | null = deps.wantsChild ?? null;
+  let wantsHistory = deps.wantsHistory === true;
+  // Bumped whenever an answer is delivered for the Ledger, so one asked before it is told apart from one of the page now on show.
+  let historyAsk = 0;
   // The same for the Child page, which is also told apart by which Child it is of.
   let childAsk = 0;
   // The address the list on show is of; the list is asked for at this one.
   let query = deps.query;
-  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, child: deps.child ?? null, current: listHeard, updated };
+  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, child: deps.child ?? null, history: deps.history ?? null, current: listHeard, updated };
   let told = snapshot;
   let liveEtag: string | null = null;
   // The version the list on show is of: its own ETag, which is what the Live view's `versions.events` names.
@@ -94,6 +103,9 @@ export function createPoller(deps: PollerDeps) {
   let childAskedAt = now();
   // The version the Child on show is of: its own ETag.
   let childVersion: string | null = deps.child?.kind === 'page' ? deps.child.etag : null;
+  // History's own ETag is the version Live's `versions.history` names, whatever the query; `sameForHistory` is `sameFor` for it.
+  let historyVersion: string | null = deps.history?.kind === 'page' ? deps.history.etag : null;
+  let sameForHistory: string | null = null;
   let chain: Promise<void> = Promise.resolve();
   let wait: unknown = null;
   let started = false;
@@ -124,6 +136,7 @@ export function createPoller(deps: PollerDeps) {
       told.list === snapshot.list &&
       told.projects === snapshot.projects &&
       told.child === snapshot.child &&
+      told.history === snapshot.history &&
       told.current === snapshot.current &&
       told.updated === snapshot.updated &&
       JSON.stringify(told.live) === JSON.stringify(snapshot.live);
@@ -166,6 +179,7 @@ export function createPoller(deps: PollerDeps) {
       await syncList(snapshot.live.versions.events);
       await syncProjects(snapshot.live.versions.projects);
       await syncChild(snapshot.live.versions.events);
+      await syncHistory(snapshot.live.versions.history);
     }
     // A whole round that left the page not updated and named no other build (a header-less answer too) counts as its own build answering.
     if (liveHeard && !updated) deps.answered?.();
@@ -236,6 +250,46 @@ export function createPoller(deps: PollerDeps) {
     }
     childVersion = answer.kind === 'page' ? answer.etag : null;
     update({ child: answer });
+  }
+
+  /** Asks for History at the page's query when `wanted`, the version the server now names, is not the one on show. */
+  async function syncHistory(wanted: string): Promise<void> {
+    if (updated || !wantsHistory || wanted === historyVersion || wanted === sameForHistory) return;
+    const asked = historyAsk;
+    const answer = await loadHistory(query, historyVersion ?? undefined, get);
+    if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;
+    // The page moved to another address, or another page, meanwhile: this answer is of the one it left.
+    if (!wantsHistory || asked !== historyAsk) return;
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    if (answer.kind === 'same') sameForHistory = wanted;
+    if (answer.kind === 'same' || failed) {
+      update(failed && snapshot.history === null ? { history: answer } : {});
+      return;
+    }
+    sameForHistory = null;
+    historyVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
+    update({ history: answer });
+  }
+
+  function showHistory(answer: HistoryAnswer & { build?: string | null }): void {
+    historyAsk++;
+    if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
+      announce();
+      return;
+    }
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    sameForHistory = null;
+    historyVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.history ?? null);
+    update({ history: answer });
+    announce();
+  }
+
+  /** A page that is not the Ledger: what is still out for History is of a page left. */
+  function leaveHistory(): void {
+    wantsHistory = false;
+    historyAsk++;
   }
 
   function showChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
@@ -326,6 +380,7 @@ export function createPoller(deps: PollerDeps) {
       wantsList = true;
       wantsProjects = false;
       wantsChild = null;
+      leaveHistory();
       childAsk++;
       show(answer);
     },
@@ -334,6 +389,7 @@ export function createPoller(deps: PollerDeps) {
       wantsList = false;
       wantsProjects = true;
       wantsChild = null;
+      leaveHistory();
       childAsk++;
       showProjects(answer);
     },
@@ -344,12 +400,31 @@ export function createPoller(deps: PollerDeps) {
     },
     /** The page moved to the Child page of `id`, whose facts `answer` is. */
     navigateChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
+      leaveHistory();
       showChild(id, answer);
     },
     /** The Child page's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
     seedChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
       if (snapshot.child !== null) return;
       showChild(id, answer);
+    },
+    /**
+     * The page moved to the Ledger at `next`, whose History `answer` is; a move to another query of it comes here too.
+     * Taken at once, as `navigate` is: an ask still out is of the address it left.
+     */
+    navigateHistory(next: PageQuery, answer: HistoryAnswer & { build?: string | null }): void {
+      query = next;
+      wantsList = false;
+      wantsProjects = false;
+      wantsChild = null;
+      childAsk++;
+      wantsHistory = true;
+      showHistory(answer);
+    },
+    /** The Ledger's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
+    seedHistory(answer: HistoryAnswer & { build?: string | null }): void {
+      if (snapshot.history !== null) return;
+      showHistory(answer);
     },
     /** The version of the events the Child on show was last known current at, which a page left is held for. */
     childSeenAt: (): string | null => childAt,

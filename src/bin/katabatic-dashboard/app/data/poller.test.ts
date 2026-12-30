@@ -9,6 +9,8 @@ import { decodeProjects } from '../meaning/projects.ts';
 import { decodeChild } from '../meaning/child.ts';
 import type { ProjectsAnswer } from './projects.ts';
 import type { ChildAnswer } from './child.ts';
+import { decodeHistory } from '../meaning/history.ts';
+import type { HistoryAnswer } from './history.ts';
 import type { Fetch } from './fetch.ts';
 import { createPoller, type Snapshot } from './poller.ts';
 
@@ -23,23 +25,37 @@ function fakeServer() {
     listVersion: 1,
     projectsVersion: 1,
     childVersion: 1,
+    historyVersion: 1,
     down: false,
     build: 'build-1' as string | null,
     /** Replaces the body of a 200 from the Live view or the list: how a test says "this build answers in another shape". */
     bodies: {} as Record<string, unknown>,
     requests: [] as Array<{ url: string; ifNoneMatch: string | undefined }>,
-    liveEtag: () => `"live-${server.liveVersion}-${server.listVersion}"`,
+    // History's version joins the tag only once it has moved, so the tags of the other tests stay as they read.
+    liveEtag: () => `"live-${server.liveVersion}-${server.listVersion}${server.historyVersion === 1 ? '' : `-h${server.historyVersion}`}"`,
     listEtag: () => `"list-${server.listVersion}"`,
     projectsEtag: () => `"projects-${server.projectsVersion}"`,
     childEtag: () => `"child-${server.childVersion}"`,
+    historyEtag: () => `"history-${server.historyVersion}"`,
     get: (async (url, init) => {
       const ifNoneMatch = init?.headers['If-None-Match'];
       server.requests.push({ url, ifNoneMatch });
       if (server.down) throw new TypeError('Failed to fetch');
       const live = url === '/api/v0/live';
       const child = url.startsWith('/api/v0/children/');
-      const etag = live ? server.liveEtag() : url === '/api/v0/projects' ? server.projectsEtag() : child ? server.childEtag() : server.listEtag();
-      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag(), projects: server.projectsEtag() } } : url === '/api/v0/projects' ? fixture('projects') : child ? fixture('child.running') : fixture('events'));
+      const history = url.startsWith('/api/v0/history');
+      const etag = live ? server.liveEtag() : url === '/api/v0/projects' ? server.projectsEtag() : child ? server.childEtag() : history ? server.historyEtag() : server.listEtag();
+      const body =
+        server.bodies[url] ??
+        (live
+          ? { ...fixture('live'), versions: { events: server.listEtag(), projects: server.projectsEtag(), history: server.historyEtag() } }
+          : url === '/api/v0/projects'
+            ? fixture('projects')
+            : child
+              ? fixture('child.running')
+              : history
+                ? fixture('history')
+                : fixture('events'));
       const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? server.build : null);
       return ifNoneMatch === etag
         ? { status: 304, headers: { get: header }, json: async () => JSON.parse('') }
@@ -78,6 +94,8 @@ function setup(
     wantsProjects?: boolean;
     child?: ChildAnswer | null;
     wantsChild?: string;
+    history?: HistoryAnswer | null;
+    wantsHistory?: boolean;
     build?: string | null;
     wantsList?: boolean;
     through?: (get: Fetch) => Fetch;
@@ -100,6 +118,8 @@ function setup(
     wantsProjects: options.wantsProjects,
     child: options.child ?? null,
     wantsChild: options.wantsChild,
+    history: options.history ?? null,
+    wantsHistory: options.wantsHistory,
     build: 'build' in options ? options.build! : server.build,
     answered: options.answered,
     wantsList: options.wantsList,
@@ -757,4 +777,108 @@ test('the Child page\'s first answer, arriving after the poller started, is kept
   assert.equal(late.notified.length, 1);
   late.poller.seedChild('abc', { kind: 'refused', why: 'failed' });
   assert.equal(late.poller.snapshot().child?.kind, 'page');
+});
+
+const seededHistory = (etag: string): HistoryAnswer => ({ kind: 'page', page: decodeHistory(fixture('history')), etag });
+
+test('History is asked for when Live says its version moved, naming the version held, and not before', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.poller.start();
+  await tick(context);
+  await tick(context);
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
+
+  context.server.liveVersion = 2;
+  context.server.historyVersion = 2;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(2), [
+    { url: '/api/v0/live', ifNoneMatch: '"live-1-1"' },
+    { url: '/api/v0/history', ifNoneMatch: '"history-1"' },
+  ]);
+  const shown = context.poller.snapshot().history;
+  assert.equal(shown?.kind === 'page' && shown.etag, '"history-2"');
+  assert.equal(context.poller.snapshot().list, null, 'the Events list is not asked for on the Ledger');
+
+  // The events moving is no reason to ask for History.
+  context.server.liveVersion = 3;
+  context.server.listVersion = 2;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(4), ['/api/v0/live']);
+});
+
+test('after a move to the Ledger at another query, History is asked for at that query, and for nothing else, when its version moves', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), list: seeded('"list-1"') });
+  context.poller.start();
+  await tick(context);
+  context.server.historyVersion = 2;
+  context.server.liveVersion = 2;
+  await tick(context);
+  assert.ok(!urls(context.server).some((url) => url.startsWith('/api/v0/history')), 'the Events page does not ask for History');
+
+  context.poller.navigateHistory(parseQuery('?before=abc&look=nord'), seededHistory('"history-2"'));
+  assert.equal((context.poller.snapshot().history as { etag: string }).etag, '"history-2"');
+  // Live names the version the page is already of: nothing to ask, and nothing of the Events either.
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(-1), ['/api/v0/live']);
+  const before = context.server.requests.length;
+
+  context.server.historyVersion = 3;
+  context.server.liveVersion = 3;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(before), [
+    { url: '/api/v0/live', ifNoneMatch: '"live-2-1-h2"' },
+    { url: '/api/v0/history?before=abc', ifNoneMatch: '"history-2"' },
+  ]);
+
+  // Back on the Events page, History is let go.
+  context.poller.navigate(parseQuery(''), seeded('"list-1"'));
+  context.server.historyVersion = 4;
+  context.server.liveVersion = 4;
+  const seen = context.server.requests.length;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(seen), ['/api/v0/live']);
+});
+
+test('History still in flight when the Ledger moved to another query is dropped for the answer it moved with', async () => {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const slow = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (!url.startsWith('/api/v0/history')) return get(url, init);
+      await held;
+      return get(url, init);
+    }) as Fetch;
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, through: slow });
+  context.poller.start();
+  await tick(context);
+  context.server.liveVersion = 2;
+  context.server.historyVersion = 2;
+  context.timers.fire();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  context.poller.navigateHistory(parseQuery('?before=abc'), seededHistory('"history-9"'));
+  release();
+  await context.poller.idle();
+  assert.equal((context.poller.snapshot().history as { etag: string }).etag, '"history-9"');
+});
+
+test('History is not asked for again for the version Live names; unreadable History updates the page; a late first answer is kept only if none came', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-0"'), wantsHistory: true, wantsList: false });
+  context.poller.start();
+  await tick(context);
+  // The held tag differs from the one Live names, so it is asked for once.
+  assert.equal(urls(context.server).filter((url) => url.startsWith('/api/v0/history')).length, 1);
+  await tick(context);
+  assert.equal(urls(context.server).filter((url) => url.startsWith('/api/v0/history')).length, 1);
+
+  const other = setup({ live: decodeLive(fixture('live')), wantsHistory: true, wantsList: false });
+  other.server.bodies['/api/v0/history'] = { nonsense: true };
+  other.poller.start();
+  await tick(other);
+  assert.equal(other.poller.snapshot().updated, true);
+
+  const late = setup({ wantsHistory: true, wantsList: false });
+  late.poller.seedHistory(seededHistory('"history-5"'));
+  late.poller.seedHistory(seededHistory('"history-6"'));
+  assert.equal((late.poller.snapshot().history as { etag: string }).etag, '"history-5"');
 });
