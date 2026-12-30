@@ -15,7 +15,7 @@ export type InForce = { look: string; theme: Theme };
 /**
  * The links carry only the settings, never another page's own parameters. A page not yet moved
  * still reads its Look and theme from its query, so its link carries the ones in force, minus what
- * it would show anyway; the Events page reads them from storage, so its link carries neither.
+ * it would show anyway; the Events and Projects pages read them from storage, so their links carry neither.
  */
 export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string): NavLink[] {
   const live = query.without('look').without('theme').settings().slice(1);
@@ -29,7 +29,7 @@ export function navLinks(query: PageQuery, current: NavEntry | null, inForce: In
   );
   const pages: [NavEntry, string, string, string][] = [
     ['ledger', '/', 'Katabatic', carried],
-    ['projects', '/projects', 'Projects', carried],
+    ['projects', '/projects', 'Projects', joined()],
     ['events', '/events', 'Events', joined()],
   ];
   return pages.map(([entry, path, text, settings]) => ({ text, href: `${path}${settings}`, current: entry === current }));
@@ -142,13 +142,18 @@ export function pageHeader(
   return {
     nav: navLinks(query, current, inForce, defaultLook),
     age: status === null ? null : statusAge(status, now, zone),
-    // The Events page reads its theme from storage, so a `theme` in a link would be dead.
-    look: lookMenu(path, current === 'events' ? query.without('theme') : query, inForce.look, defaultLook),
+    // The Events and Projects pages read their theme from storage, so a `theme` in a link would be dead.
+    look: lookMenu(path, current === 'events' || current === 'projects' ? query.without('theme') : query, inForce.look, defaultLook),
     theme: themeControl(inForce),
   };
 }
 
 export const eventsLoading = 'Loading events.';
+
+export const projectsLoading = 'Loading projects.';
+
+/** Said in place of the cards on a page the server has left behind: it will never be given the Live view. */
+export const projectsNotShown = 'The projects are not shown: the Dashboard answered in a form this page does not understand.';
 
 /** A feed that cannot be drawn: `unreadable` is an answer of another shape, `failed` no answer. */
 export const eventsRefused = (why: 'unreadable' | 'failed'): string =>

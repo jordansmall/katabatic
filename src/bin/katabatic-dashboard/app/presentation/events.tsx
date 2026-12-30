@@ -1,4 +1,4 @@
-// The Events page's main: the filters, the feed as days of rows, or why there is none.
+// The Events page's panel: the filters, the feed as days of rows, or why there is none.
 
 import { Fragment, type ComponentChild } from 'preact';
 import {
@@ -128,11 +128,9 @@ function Empty({ empty }: { empty: EmptyFeed }) {
   );
 }
 
-/** `current` is whether what is drawn is what the server last said; it is marked when it is not. */
-export function EventsMain({ feed, current }: { feed: Feed; current: boolean }) {
+export function EventsPanel({ feed }: { feed: Feed }) {
   return (
-    <main data-current={current ? undefined : 'false'}>
-      <h1 class="visually-hidden" tabIndex={-1}>Events</h1>
+    <>
       {feed.kind === 'sentence' && <p>{feed.text}</p>}
       {feed.kind === 'explanation' && (
         <p>{feed.explanation.map((part) => (typeof part === 'string' ? part : <code>{part.code}</code>))}</p>
@@ -154,6 +152,6 @@ export function EventsMain({ feed, current }: { feed: Feed; current: boolean }) 
             </section>
           </>
         ))}
-    </main>
+    </>
   );
 }

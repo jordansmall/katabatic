@@ -1,0 +1,66 @@
+// Panels registered by name, and each page's layout: a list of those names. Rearranging a page is a change to its list.
+
+import type { ComponentChild } from 'preact';
+import type { PageHeader, Theme } from '../meaning/chrome.ts';
+import type { Feed, ProjectsPage } from '../view.ts';
+import { EventsPanel } from './events.tsx';
+import { Header } from './header.tsx';
+import { Progress } from './progress.tsx';
+import { PoolPanel, ProjectsPanel } from './projects.tsx';
+
+/** Every plain value a page can offer its panels; a panel takes the ones it draws and never fetches. */
+export type PageValues = {
+  /** The page's one top-level heading, which is not drawn but is read out, and takes the focus on a move. */
+  heading: string;
+  /** Whether what is drawn is what the server last said; the page's main is marked when it is not. */
+  current: boolean;
+  header: PageHeader;
+  notice: string | null;
+  updated: boolean;
+  onLook: (look: string) => void;
+  onTheme: (theme: Theme) => void;
+  feed: Feed;
+  projects: ProjectsPage | null;
+  /** Whether the bar for a wait on a page is drawn. */
+  waiting: boolean;
+};
+
+/** `chrome` panels sit outside the page's main, above it if listed before its content and below it if after. */
+type Panel = { place: 'chrome' | 'main'; draw: (values: PageValues) => ComponentChild };
+
+export const panels = {
+  header: {
+    place: 'chrome',
+    draw: (v) => <Header header={v.header} notice={v.notice} updated={v.updated} onLook={v.onLook} onTheme={v.onTheme} />,
+  },
+  events: { place: 'main', draw: (v) => <EventsPanel feed={v.feed} /> },
+  pool: { place: 'main', draw: (v) => <PoolPanel page={v.projects} /> },
+  projects: { place: 'main', draw: (v) => <ProjectsPanel page={v.projects} /> },
+  progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
+} satisfies Record<string, Panel>;
+
+export type PanelName = keyof typeof panels;
+
+export const eventsLayout: PanelName[] = ['header', 'events', 'progress'];
+export const projectsLayout: PanelName[] = ['header', 'pool', 'projects', 'progress'];
+
+/** The panels of `layout`, in its order, with the main made of those that are content. */
+export function Layout({ layout, values }: { layout: PanelName[]; values: PageValues }) {
+  const entries = layout.map((name) => panels[name] as Panel);
+  const first = entries.findIndex((entry) => entry.place === 'main');
+  const last = entries.map((entry) => entry.place).lastIndexOf('main');
+  return (
+    <>
+      {entries.slice(0, first === -1 ? entries.length : first).map((entry) => entry.draw(values))}
+      {first !== -1 && (
+        <main data-current={values.current ? undefined : 'false'}>
+          <h1 class="visually-hidden" tabIndex={-1}>
+            {values.heading}
+          </h1>
+          {entries.slice(first, last + 1).map((entry) => entry.draw(values))}
+        </main>
+      )}
+      {first !== -1 && entries.slice(last + 1).map((entry) => entry.draw(values))}
+    </>
+  );
+}

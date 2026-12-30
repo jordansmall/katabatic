@@ -2,29 +2,35 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import type { Fetch } from './fetch.ts';
-import { createRouter, movedSearch } from './router.ts';
+import { createRouter, movedPage } from './router.ts';
 
 const fixture = (name: string): any =>
   JSON.parse(readFileSync(new URL(`../../../../../tests/fixtures/dashboard-api/${name}.json`, import.meta.url), 'utf8'));
 
-test('only a same-origin /events address is one the page moves to itself', () => {
+test('only a same-origin /events or /projects address is one the page moves to itself', () => {
   const origin = 'http://dash.test';
-  assert.equal(movedSearch('/events?project=demo', origin), '?project=demo');
-  assert.equal(movedSearch('/events', origin), '');
-  assert.equal(movedSearch('http://dash.test/events?size=2', origin), '?size=2');
-  assert.equal(movedSearch('http://other.test/events', origin), null);
-  assert.equal(movedSearch('/', origin), null);
-  assert.equal(movedSearch('/projects', origin), null);
-  assert.equal(movedSearch('/events/more', origin), null);
-  assert.equal(movedSearch('/events?size=2#top', origin), null);
-  assert.equal(movedSearch('#top', origin), null);
+  assert.deepEqual(movedPage('/events?project=demo', origin), { path: '/events', search: '?project=demo' });
+  assert.deepEqual(movedPage('/events', origin), { path: '/events', search: '' });
+  assert.deepEqual(movedPage('http://dash.test/events?size=2', origin), { path: '/events', search: '?size=2' });
+  assert.deepEqual(movedPage('/projects', origin), { path: '/projects', search: '' });
+  assert.deepEqual(movedPage('/projects?look=nord', origin), { path: '/projects', search: '?look=nord' });
+  assert.equal(movedPage('http://other.test/events', origin), null);
+  assert.equal(movedPage('http://other.test/projects', origin), null);
+  assert.equal(movedPage('/', origin), null);
+  assert.equal(movedPage('/events/more', origin), null);
+  assert.equal(movedPage('/projects/more', origin), null);
+  assert.equal(movedPage('/events?size=2#top', origin), null);
+  // The Ledger links to a card by its name: that is an ordinary load, which scrolls to it.
+  assert.equal(movedPage('/projects#demo', origin), null);
+  assert.equal(movedPage('#top', origin), null);
 });
 
 test('a relative address is resolved against the document, as the browser follows it', () => {
   const base = 'http://dash.test/events?project=demo';
-  assert.equal(movedSearch('?size=2', base), '?size=2');
-  assert.equal(movedSearch('events?size=2', base), '?size=2');
-  assert.equal(movedSearch('?size=2', 'http://dash.test/projects'), null);
+  assert.deepEqual(movedPage('?size=2', base), { path: '/events', search: '?size=2' });
+  assert.deepEqual(movedPage('events?size=2', base), { path: '/events', search: '?size=2' });
+  assert.deepEqual(movedPage('projects', base), { path: '/projects', search: '' });
+  assert.deepEqual(movedPage('?look=nord', 'http://dash.test/projects'), { path: '/projects', search: '?look=nord' });
 });
 
 /** A server for the list whose answers are held until the test lets each go. */
@@ -153,4 +159,69 @@ test('a navigation still waiting for its page is dropped when the page returns t
   router.cancel();
   server.release[0]!();
   assert.equal(await waiting, null);
+});
+
+/** A server for both lists, each at its own version. */
+function bothServer(versions: { events: string; projects: string }) {
+  const server = {
+    urls: [] as string[],
+    get: (async (url) => {
+      server.urls.push(url);
+      const projects = url === '/api/v0/projects';
+      return {
+        status: 200,
+        headers: { get: (name: string) => (name.toLowerCase() === 'etag' ? (projects ? versions.projects : versions.events) : null) },
+        json: async () => fixture(projects ? 'projects' : 'events'),
+      };
+    }) as Fetch,
+  };
+  return server;
+}
+
+test('a navigation to /projects asks for the Projects facts and arrives as the Projects page', async () => {
+  const server = bothServer({ events: '"e1"', projects: '"p1"' });
+  const router = createRouter({ get: server.get });
+  const arrived = await router.navigate('?look=nord', '"p1"', '/projects');
+  assert.deepEqual(server.urls, ['/api/v0/projects']);
+  assert.equal(arrived?.path, '/projects');
+  assert.deepEqual(arrived?.query.segments, ['look=nord']);
+  assert.equal(arrived?.list.kind === 'page' && arrived.list.etag, '"p1"');
+});
+
+test('pages are held by address, so the same query on another page is another page', async () => {
+  const server = bothServer({ events: '"e1"', projects: '"p1"' });
+  const router = createRouter({ get: server.get });
+  await router.prefetch('?look=nord', '"e1"');
+  await router.prefetch('?look=nord', '"p1"', '/projects');
+  assert.deepEqual(server.urls, ['/api/v0/events', '/api/v0/projects']);
+  // Each is held at its own version, which the other's would not satisfy.
+  assert.equal((await router.navigate('?look=nord', '"e1"'))?.path, '/events');
+  assert.equal((await router.navigate('?look=nord', '"p1"', '/projects'))?.path, '/projects');
+  assert.equal(server.urls.length, 2);
+  await router.navigate('?look=nord', '"p2"', '/projects');
+  assert.equal(server.urls.length, 3);
+});
+
+test('a Projects page remembered as it was left answers a later navigation at its version', async () => {
+  const server = bothServer({ events: '"e1"', projects: '"p1"' });
+  const router = createRouter({ get: server.get });
+  const onShow = (await createRouter({ get: server.get }).navigate('', '"p1"', '/projects'))!.list;
+  server.urls.length = 0;
+  router.remember('', onShow, '/projects');
+  assert.equal((await router.navigate('', '"p1"', '/projects'))?.list, onShow);
+  assert.equal(server.urls.length, 0);
+});
+
+test('the Projects resource has no query, so addresses differing only in settings share one fetch and one held page', async () => {
+  const server = bothServer({ events: '"e1"', projects: '"p1"' });
+  const router = createRouter({ get: server.get });
+  await Promise.all([router.prefetch('?look=nord', null, '/projects'), router.prefetch('?live=0', null, '/projects')]);
+  assert.deepEqual(server.urls, ['/api/v0/projects']);
+  const arrived = await router.navigate('?live=0&look=dusk', '"p1"', '/projects');
+  assert.equal(server.urls.length, 1);
+  assert.deepEqual(arrived?.query.segments, ['live=0', 'look=dusk']);
+  // Events stays held by address, since its query picks the rows.
+  await router.prefetch('?size=2', '"e1"');
+  await router.prefetch('?size=3', '"e1"');
+  assert.equal(server.urls.length, 3);
 });

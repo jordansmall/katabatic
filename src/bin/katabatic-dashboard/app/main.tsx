@@ -4,26 +4,31 @@ import { freezable } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
-import { createRouter, movedSearch } from './data/router.ts';
+import { loadProjects, readProjects } from './data/projects.ts';
+import { createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
-import { EventsMain } from './presentation/events.tsx';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
+import { eventsLayout, Layout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
-// Only `/events` is the Events page; at any other address the server has no page and the app says so.
-const atEvents = location.pathname === '/events';
+// Only `/events` and `/projects` are pages; at any other address the server has none and the app says so. The page on
+// show changes as the app moves between the two.
+let shownPath: PagePath | null = pagePath(location.pathname);
 // The list the page was served with; only when it carries none this build can read is it asked for, before anything
 // draws, so the answer is on its way while the header is drawn.
-const eventsBlock = atEvents ? document.getElementById('events') : null;
+const eventsBlock = shownPath === '/events' ? document.getElementById('events') : null;
 const inlined = readEvents(eventsBlock?.textContent ?? null, eventsBlock?.dataset.etag ?? null);
-const answer = atEvents && inlined === null ? loadEvents(query) : null;
+const answer = shownPath === '/events' && inlined === null ? loadEvents(query) : null;
+const projectsBlock = shownPath === '/projects' ? document.getElementById('projects') : null;
+const inlinedProjects = readProjects(projectsBlock?.textContent ?? null, projectsBlock?.dataset.etag ?? null);
+const projectsAnswer = shownPath === '/projects' && inlinedProjects === null ? loadProjects() : null;
 
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
@@ -43,9 +48,11 @@ const poller = createPoller({
   visible,
   live: readLive(document.getElementById('live')?.textContent ?? null),
   list: inlined,
+  projects: inlinedProjects,
   build: ownBuild,
   answered: forgetReload,
-  wantsList: atEvents,
+  wantsList: shownPath === '/events',
+  wantsProjects: shownPath === '/projects',
 });
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
@@ -64,14 +71,32 @@ function draw(): void {
     heard = at;
   }
   // The feed's links are built from `query`, so a change to it shows at the next draw.
-  const view = pageView(snapshot, query, at, heard, inForce, defaultLook, ownPath(location.pathname));
+  const view = pageView(snapshot, query, at, heard, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
   // The same tree again: what did not change keeps its element, so focus, selection and open menus stay.
   render(
-    <>
-      <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
-      {atEvents ? <EventsMain feed={view.feed} current={view.current} /> : <MissingMain {...noSuchPage(location.pathname)} />}
-      <Progress on={barOn} />
-    </>,
+    shownPath === null ? (
+      <>
+        <Header header={view.header} notice={view.notice} updated={view.updated} onLook={chooseLook} onTheme={chooseTheme} />
+        <MissingMain {...noSuchPage(location.pathname)} />
+        <Progress on={barOn} />
+      </>
+    ) : (
+      <Layout
+        layout={shownPath === '/events' ? eventsLayout : projectsLayout}
+        values={{
+          heading: shownPath === '/events' ? 'Events' : 'Projects',
+          current: view.current,
+          header: view.header,
+          notice: view.notice,
+          updated: view.updated,
+          onLook: chooseLook,
+          onTheme: chooseTheme,
+          feed: view.feed,
+          projects: view.projects,
+          waiting: barOn,
+        }}
+      />
+    ),
     root,
   );
 }
@@ -168,8 +193,8 @@ poller.subscribe(() => {
 draw();
 
 const router = createRouter();
-// The list's ETag is what the Live view names as `versions.events`, so a held page is current when they are equal.
-const eventsVersion = (): string | null => poller.snapshot().live?.versions.events ?? null;
+// A list's ETag is what the Live view names as its version, so a held page is current when they are equal.
+const versionOf = (path: PagePath): string | null => poller.snapshot().live?.versions[path === '/events' ? 'events' : 'projects'] ?? null;
 
 // The address the page on show is of; Back and Forward change `location` before the page follows it.
 let shownSearch = location.search;
@@ -217,10 +242,10 @@ function waitOver(): void {
 
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
 // the history to; `null` is Back or Forward, which have already moved it.
-async function moveTo(search: string, href: string | null): Promise<void> {
+async function moveTo(path: PagePath, search: string, href: string | null): Promise<void> {
   const mine = ++moves;
   waitStarted();
-  const arrival = await router.navigate(search, eventsVersion());
+  const arrival = await router.navigate(search, versionOf(path), path);
   // A navigation put aside by a newer one leaves the wait to it.
   if (mine === moves) waitOver();
   if (arrival === null) return;
@@ -231,10 +256,12 @@ async function moveTo(search: string, href: string | null): Promise<void> {
     return;
   }
   // As it is now, not as it was fetched: it may have been brought up to date since.
-  const leaving = poller.snapshot().list;
-  if (leaving !== null) router.remember(shownSearch, leaving);
+  if (shownPath !== null) {
+    const leaving = shownPath === '/events' ? poller.snapshot().list : poller.snapshot().projects;
+    if (leaving !== null) router.remember(shownSearch, leaving, shownPath);
+  }
   if (shownKey !== null) scrolls.set(shownKey, scrollY);
-  if (href !== null && search === shownSearch && keyOf(history.state) === shownKey) {
+  if (href !== null && path === shownPath && search === shownSearch && keyOf(history.state) === shownKey) {
     // A link to the address already on show adds no entry, as a browser treats it; the entry on show keeps its key.
     if (shownKey !== null) scrolls.delete(shownKey);
     history.replaceState({ ...history.state, scroll: 0 }, '', href);
@@ -246,23 +273,25 @@ async function moveTo(search: string, href: string | null): Promise<void> {
     shownKey = keyOf(history.state);
   }
   shownSearch = search;
+  shownPath = arrival.path;
   query = arrival.query;
-  poller.navigate(arrival.query, arrival.list);
+  if (arrival.path === '/events') poller.navigate(arrival.query, arrival.list);
+  else poller.navigateProjects(arrival.list);
   // So a screen reader announces the new page; the scroll is set below, not by the focus.
   root?.querySelector('h1')?.focus({ preventScroll: true });
   const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
   scrollTo(0, href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }
 
-/** The query string of the Events address `target` is in a link to, if the page would move to it itself. */
-function movingLink(target: EventTarget | null): { anchor: Element; search: string } | null {
+/** The page and query string of the address `target` is in a link to, if the app would move to it itself. */
+function movingLink(target: EventTarget | null): { anchor: Element; path: PagePath; search: string } | null {
   // A page with no list has nothing to move to in place; its links load whole.
-  const anchor = atEvents && target instanceof Element ? target.closest('a[href]') : null;
+  const anchor = shownPath !== null && target instanceof Element ? target.closest('a[href]') : null;
   // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
-  const search = movedSearch(anchor.getAttribute('href') ?? '', document.baseURI);
-  return search === null ? null : { anchor, search };
+  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI);
+  return moved === null ? null : { anchor, ...moved };
 }
 
 const plain = (event: MouseEvent): boolean =>
@@ -274,15 +303,16 @@ root?.addEventListener('click', (event) => {
   const link = movingLink(event.target);
   if (link === null) return;
   event.preventDefault();
-  void moveTo(link.search, `/events${link.search}`);
+  void moveTo(link.path, link.search, `${link.path}${link.search}`);
 });
 
 addEventListener('popstate', () => {
   // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
-  if (!atEvents) return;
+  const path = pagePath(location.pathname);
+  if (shownPath === null || path === null) return;
   // Back or Forward to the page already on show (a quick Back then Forward, or a fragment move): nothing to fetch.
-  if (location.search === shownSearch) router.cancel();
-  else void moveTo(location.search, null);
+  if (path === shownPath && location.search === shownSearch) router.cancel();
+  else void moveTo(path, location.search, null);
 });
 
 const REST_MS = 80;
@@ -296,15 +326,15 @@ root?.addEventListener('pointerover', (event) => {
   if (resting !== null && resting.anchor === link?.anchor) return;
   stopResting();
   if (link === null) return;
-  resting = { anchor: link.anchor, timer: setTimeout(() => void router.prefetch(link.search, eventsVersion()), REST_MS) };
+  resting = { anchor: link.anchor, timer: setTimeout(() => void router.prefetch(link.search, versionOf(link.path), link.path), REST_MS) };
 });
 root?.addEventListener('focusin', (event) => {
   const link = movingLink(event.target);
-  if (link !== null) void router.prefetch(link.search, eventsVersion());
+  if (link !== null) void router.prefetch(link.search, versionOf(link.path), link.path);
 });
 root?.addEventListener('pointerdown', (event) => {
   const link = plain(event) ? movingLink(event.target) : null;
-  if (link !== null) void router.prefetch(link.search, eventsVersion());
+  if (link !== null) void router.prefetch(link.search, versionOf(link.path), link.path);
 });
 root?.addEventListener('pointerout', (event) => {
   if (resting !== null && !(event.relatedTarget instanceof Node && resting.anchor.contains(event.relatedTarget))) stopResting();
@@ -330,10 +360,7 @@ function restoreScroll(): void {
 }
 
 // Whatever fails in reading the answer must not leave the page on "Loading".
-if (answer === null) {
-  restoreScroll();
-  poller.start();
-} else {
+if (answer !== null) {
   answer
     .then((answered) => {
       poller.seedList(answered);
@@ -341,4 +368,15 @@ if (answer === null) {
     })
     .catch(() => poller.seedList({ kind: 'refused', why: 'unreadable' }))
     .finally(() => poller.start());
+} else if (projectsAnswer !== null) {
+  projectsAnswer
+    .then((answered) => {
+      poller.seedProjects(answered);
+      restoreScroll();
+    })
+    .catch(() => poller.seedProjects({ kind: 'refused', why: 'unreadable' }))
+    .finally(() => poller.start());
+} else {
+  restoreScroll();
+  poller.start();
 }

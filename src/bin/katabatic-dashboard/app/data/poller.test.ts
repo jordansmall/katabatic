@@ -5,6 +5,8 @@ import { decodeEventsPage } from '../meaning/events.ts';
 import { decodeLive, type Live } from '../meaning/live.ts';
 import { parseQuery } from '../meaning/query.ts';
 import type { FeedAnswer } from './feed.ts';
+import { decodeProjects } from '../meaning/projects.ts';
+import type { ProjectsAnswer } from './projects.ts';
 import type { Fetch } from './fetch.ts';
 import { createPoller, type Snapshot } from './poller.ts';
 
@@ -17,6 +19,7 @@ function fakeServer() {
     // Bumping a version is how a test says "the list moved".
     liveVersion: 1,
     listVersion: 1,
+    projectsVersion: 1,
     down: false,
     build: 'build-1' as string | null,
     /** Replaces the body of a 200 from the Live view or the list: how a test says "this build answers in another shape". */
@@ -24,13 +27,14 @@ function fakeServer() {
     requests: [] as Array<{ url: string; ifNoneMatch: string | undefined }>,
     liveEtag: () => `"live-${server.liveVersion}-${server.listVersion}"`,
     listEtag: () => `"list-${server.listVersion}"`,
+    projectsEtag: () => `"projects-${server.projectsVersion}"`,
     get: (async (url, init) => {
       const ifNoneMatch = init?.headers['If-None-Match'];
       server.requests.push({ url, ifNoneMatch });
       if (server.down) throw new TypeError('Failed to fetch');
       const live = url === '/api/v0/live';
-      const etag = live ? server.liveEtag() : server.listEtag();
-      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag() } } : fixture('events'));
+      const etag = live ? server.liveEtag() : url === '/api/v0/projects' ? server.projectsEtag() : server.listEtag();
+      const body = server.bodies[url] ?? (live ? { ...fixture('live'), versions: { ...fixture('live').versions, events: server.listEtag(), projects: server.projectsEtag() } } : url === '/api/v0/projects' ? fixture('projects') : fixture('events'));
       const header = (name: string): string | null => (name.toLowerCase() === 'x-katabatic-build' ? server.build : null);
       return ifNoneMatch === etag
         ? { status: 304, headers: { get: header }, json: async () => JSON.parse('') }
@@ -65,6 +69,8 @@ function setup(
     visible?: boolean;
     live?: Live | null;
     list?: FeedAnswer | null;
+    projects?: ProjectsAnswer | null;
+    wantsProjects?: boolean;
     build?: string | null;
     wantsList?: boolean;
     through?: (get: Fetch) => Fetch;
@@ -81,6 +87,8 @@ function setup(
     visible: () => view.visible,
     live: options.live ?? null,
     list: options.list ?? null,
+    projects: options.projects ?? null,
+    wantsProjects: options.wantsProjects,
     build: 'build' in options ? options.build! : server.build,
     answered: options.answered,
     wantsList: options.wantsList,
@@ -520,4 +528,113 @@ test('a page with no list asks for none, however the Live view says the versions
   await context.poller.idle();
   assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
   assert.equal(context.poller.snapshot().list, null);
+});
+
+const seededProjects = (etag: string): ProjectsAnswer => ({ kind: 'page', more: decodeProjects(fixture('projects')), etag });
+
+test('the Projects facts are asked for when Live says their version moved, naming the version held, and not before', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), projects: seededProjects('"projects-1"'), wantsList: false, wantsProjects: true });
+  context.poller.start();
+  await tick(context);
+  await tick(context);
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
+
+  // A pause written to a Project's file moves the version; the next poll shows it.
+  context.server.liveVersion = 2;
+  context.server.projectsVersion = 2;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(2), [
+    { url: '/api/v0/live', ifNoneMatch: '"live-1-1"' },
+    { url: '/api/v0/projects', ifNoneMatch: '"projects-1"' },
+  ]);
+  const shown = context.poller.snapshot().projects;
+  assert.equal(shown?.kind === 'page' && shown.etag, '"projects-2"');
+  assert.equal(context.poller.snapshot().list, null, 'the Events list is not asked for on the Projects page');
+});
+
+test('moving between the Events and Projects pages changes which list is asked for, each against what was shown of it', async () => {
+  const context = setup({ list: seeded('"list-1"'), live: decodeLive(fixture('live')) });
+  context.poller.start();
+  await tick(context);
+  context.poller.navigateProjects(seededProjects('"projects-1"'));
+  assert.equal(context.poller.snapshot().projects?.kind, 'page');
+
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  context.server.projectsVersion = 2;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(1), ['/api/v0/live', '/api/v0/projects']);
+
+  context.poller.navigate(parseQuery(''), seeded('"list-2"'));
+  context.server.liveVersion = 3;
+  context.server.listVersion = 3;
+  context.server.projectsVersion = 3;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(3), ['/api/v0/live', '/api/v0/events']);
+});
+
+test('Projects facts answered 304 for the version Live names are not asked for again until Live names another', async () => {
+  const asked: Array<string | undefined> = [];
+  const notModified = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url !== '/api/v0/projects') return get(url, init);
+      asked.push(init?.headers['If-None-Match']);
+      return { status: 304, headers: { get: () => null }, json: async () => JSON.parse('') };
+    }) as Fetch;
+  const context = setup({ projects: seededProjects('"projects-1"'), wantsList: false, wantsProjects: true, through: notModified });
+  context.server.projectsVersion = 2;
+  context.poller.start();
+  await tick(context);
+  await tick(context);
+  assert.deepEqual(asked, ['"projects-1"']);
+  context.server.liveVersion = 2;
+  context.server.projectsVersion = 3;
+  await tick(context);
+  assert.deepEqual(asked, ['"projects-1"', '"projects-1"']);
+});
+
+test('Projects facts a newer build answers in another shape make the page updated', async () => {
+  const context = setup({ projects: seededProjects('"projects-1"'), wantsList: false, wantsProjects: true });
+  context.server.bodies['/api/v0/projects'] = { projects: 'x' };
+  context.server.projectsVersion = 2;
+  context.poller.start();
+  await tick(context);
+  assert.equal(context.poller.snapshot().updated, true);
+});
+
+test('the Projects page\'s first answer, arriving after the poller started, is kept unless the poller already has one', () => {
+  const late = setup({ wantsList: false, wantsProjects: true });
+  late.poller.start();
+  late.poller.seedProjects(seededProjects('"projects-1"'));
+  assert.equal(late.notified.length, 1);
+  late.poller.seedProjects({ kind: 'refused', why: 'failed' });
+  assert.equal(late.poller.snapshot().projects?.kind, 'page');
+});
+
+test('Projects facts still in flight when the page left for Events and came back are dropped for the answer it came back with', async () => {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  let out = false;
+  const slowProjects = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url !== '/api/v0/projects') return get(url, init);
+      out = true;
+      await held;
+      return get(url, init);
+    }) as Fetch;
+  const context = setup({ live: decodeLive(fixture('live')), projects: seededProjects('"projects-1"'), wantsList: false, wantsProjects: true, through: slowProjects });
+  context.poller.start();
+  await tick(context);
+  context.server.liveVersion = 2;
+  context.server.projectsVersion = 2;
+  context.timers.fire();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  assert.equal(out, true);
+
+  context.poller.navigate(parseQuery(''), seeded('"list-1"'));
+  context.poller.navigateProjects(seededProjects('"projects-9"'));
+  release();
+  await context.poller.idle();
+  const shown = context.poller.snapshot().projects;
+  assert.equal(shown?.kind === 'page' && shown.etag, '"projects-9"');
 });
