@@ -5,7 +5,7 @@ import { DecodeError } from './decode.ts';
 import { paletteSlot } from './events-page.ts';
 import { parseQuery } from './query.ts';
 import { decodeLive, type LiveProject } from './live.ts';
-import { attrPath, cardFacts, decodeProjects, poolSettings, projectSettings, projectsView, spanPhrase, stateWord, type Fact, type HoldMore, type ProjectCard, type ProjectMore } from './projects.ts';
+import { attrPath, cardFacts, COPY, decodeProjects, poolSettings, projectSettings, projectsView, spanPhrase, stateWord, type Fact, type HoldMore, type ProjectCard, type ProjectMore } from './projects.ts';
 
 const fixture = (name: string): unknown =>
   JSON.parse(readFileSync(new URL(`../../../../../tests/fixtures/dashboard-api/${name}.json`, import.meta.url), 'utf8'));
@@ -407,4 +407,8 @@ test('the facts Live leaves out are joined by Project name, and a Project they l
   const query = parseQuery('');
   assert.deepEqual(odd(projectsView(live, reversed, query, NOW, 'UTC'))?.facts.map(said).slice(0, 2), ['from-the-future', 'unknown cause']);
   assert.deepEqual(odd(projectsView(live, { projects: [], unread: null }, query, NOW, 'UTC'))?.facts.map(said).slice(0, 2), ['from-the-future', 'unknown cause']);
+});
+
+test('the Copy button says Copy, then Copied for a moment, as the old page did', () => {
+  assert.deepEqual(COPY, { idle: 'Copy', done: 'Copied', doneForMs: 1500 });
 });
