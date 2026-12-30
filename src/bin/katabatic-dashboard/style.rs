@@ -543,7 +543,8 @@ section[data-part=\"history\"] [data-outcome][data-settle=\"neutral\"] { color: 
 article.project { padding: 0.75rem 1rem; background: var(--surface);
   border: 1px solid var(--hairline); border-left: 0.3rem solid var(--project-text); }
 article.project h2 { margin: 0 0 0.5rem; font-size: 1rem; }
-article.project .facts { margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
+/* block, not the flex row `section ul` would make of the facts inside the app's sections. */
+article.project .facts { display: block; margin: 0; padding: 0; list-style: none; overflow-wrap: anywhere; }
 .settings { margin: 0 0 1rem; color: var(--muted); }
 article.project .settings { margin: 0.75rem 0 0; }
 .project-actions { display: flex; flex-wrap: wrap; gap: 0.25rem 0.75rem; margin: 0.5rem 0 0;

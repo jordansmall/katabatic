@@ -6,12 +6,20 @@ import type { PageQuery } from '../meaning/query.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
 import { loadLive } from './live.ts';
+import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
 /**
- * What the page knows, and whether it is still so. `updated`: a newer build is serving it, or the server answered in a
- * shape this build cannot read; what is on show is then what it last trusted, and nothing more is asked.
+ * What the page knows, and whether it is still so. `list` is the Events page's and `projects` the Projects page's;
+ * only the one of the page on show is kept up to date. `updated`: a newer build is serving it, or the server answered in
+ * a shape this build cannot read; what is on show is then what it last trusted, and nothing more is asked.
  */
-export type Snapshot = { live: Live | null; list: FeedAnswer | null; current: boolean; updated: boolean };
+export type Snapshot = {
+  live: Live | null;
+  list: FeedAnswer | null;
+  projects: ProjectsAnswer | null;
+  current: boolean;
+  updated: boolean;
+};
 
 export type Timer = { set(fn: () => void, ms: number): unknown; clear(handle: unknown): void };
 
@@ -26,8 +34,12 @@ export type PollerDeps = {
   build: string | null;
   /** Called after each round of asking in which the page's own build was heard and the page is not updated, whether or not anything changed. */
   answered?: () => void;
+  /** The Projects facts' first answer, if the page was served with them. */
+  projects?: ProjectsAnswer | null;
   /** False on a page that has no list, which never asks for one. */
   wantsList?: boolean;
+  /** True on the Projects page, which asks for the facts Live leaves out. */
+  wantsProjects?: boolean;
   get?: Fetch;
 };
 
@@ -37,12 +49,19 @@ export function createPoller(deps: PollerDeps) {
   const get = deps.get ?? realFetch;
   // Whether the last ask of each was answered; the page is current only when both were.
   let liveHeard = true;
-  let listHeard = !(deps.list?.kind === 'refused' && deps.list.why === 'failed');
+  const refusedAs = (why: 'failed' | 'unreadable'): boolean =>
+    [deps.list, deps.projects].some((answer) => answer?.kind === 'refused' && answer.why === why);
+  let listHeard = !refusedAs('failed');
   // Set once, never cleared: the page reloads to be rid of it.
-  let updated = deps.list?.kind === 'refused' && deps.list.why === 'unreadable';
+  let updated = refusedAs('unreadable');
+  // What the page on show asks for; a move to another page changes it.
+  let wantsList = deps.wantsList !== false;
+  let wantsProjects = deps.wantsProjects === true;
+  // Bumped whenever an answer is delivered for the Projects page: a request asked before it is of a page since left and come back to, which `wantsProjects` alone cannot tell.
+  let projectsAsk = 0;
   // The address the list on show is of; the list is asked for at this one.
   let query = deps.query;
-  let snapshot: Snapshot = { live: deps.live, list: deps.list, current: listHeard, updated };
+  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, current: listHeard, updated };
   let told = snapshot;
   let liveEtag: string | null = null;
   // The version the list on show is of: its own ETag, which is what the Live view's `versions.events` names.
@@ -50,6 +69,9 @@ export function createPoller(deps: PollerDeps) {
   // The version Live named when the list answered "same". The list on show is current at its own tag, not at that
   // one, so `listVersion` stays; this only stops the same question being put every second until Live names another.
   let sameFor: string | null = null;
+  // The same for the Projects facts, whose version is Live's `versions.projects`.
+  let projectsVersion: string | null = deps.projects?.kind === 'page' ? deps.projects.etag : null;
+  let sameForProjects: string | null = null;
   let chain: Promise<void> = Promise.resolve();
   let wait: unknown = null;
   let started = false;
@@ -78,6 +100,7 @@ export function createPoller(deps: PollerDeps) {
   const announce = (): void => {
     const same =
       told.list === snapshot.list &&
+      told.projects === snapshot.projects &&
       told.current === snapshot.current &&
       told.updated === snapshot.updated &&
       JSON.stringify(told.live) === JSON.stringify(snapshot.live);
@@ -116,14 +139,17 @@ export function createPoller(deps: PollerDeps) {
     } else {
       update({});
     }
-    if (answer.kind !== 'failed' && snapshot.live) await syncList(snapshot.live.versions.events);
+    if (answer.kind !== 'failed' && snapshot.live) {
+      await syncList(snapshot.live.versions.events);
+      await syncProjects(snapshot.live.versions.projects);
+    }
     // A whole round that left the page not updated and named no other build (a header-less answer too) counts as its own build answering.
     if (liveHeard && !updated) deps.answered?.();
   }
 
   /** Asks for the list when `wanted`, the version the server now names, is not the one the list on show is of. */
   async function syncList(wanted: string): Promise<void> {
-    if (updated || deps.wantsList === false || wanted === listVersion || wanted === sameFor) return;
+    if (updated || !wantsList || wanted === listVersion || wanted === sameFor) return;
     const asked = query;
     const answer = await loadEvents(asked, listVersion ?? undefined, get);
     if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;
@@ -141,6 +167,40 @@ export function createPoller(deps: PollerDeps) {
     // A list the server gave no version for, or none at all, is not asked for again until the version moves.
     listVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
     update({ list: answer });
+  }
+
+  /** Asks for the Projects facts when `wanted`, the version the server now names, is not the one on show. */
+  async function syncProjects(wanted: string): Promise<void> {
+    if (updated || !wantsProjects || wanted === projectsVersion || wanted === sameForProjects) return;
+    const asked = projectsAsk;
+    const answer = await loadProjects(projectsVersion ?? undefined, get);
+    if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return;
+    // The page moved to another meanwhile: this answer is of the one it left.
+    if (!wantsProjects || asked !== projectsAsk) return;
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    if (answer.kind === 'same') sameForProjects = wanted;
+    if (answer.kind === 'same' || failed) {
+      update(failed && snapshot.projects === null ? { projects: answer } : {});
+      return;
+    }
+    sameForProjects = null;
+    projectsVersion = answer.kind === 'page' && answer.etag !== null ? answer.etag : wanted;
+    update({ projects: answer });
+  }
+
+  function showProjects(answer: ProjectsAnswer & { build?: string | null }): void {
+    projectsAsk++;
+    if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
+      announce();
+      return;
+    }
+    const failed = answer.kind === 'refused' && answer.why === 'failed';
+    listHeard = !failed;
+    sameForProjects = null;
+    projectsVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.projects ?? null);
+    update({ projects: answer });
+    announce();
   }
 
   function show(answer: FeedAnswer & { build?: string | null }): void {
@@ -195,7 +255,20 @@ export function createPoller(deps: PollerDeps) {
      */
     navigate(next: PageQuery, answer: FeedAnswer & { build?: string | null }): void {
       query = next;
+      wantsList = true;
+      wantsProjects = false;
       show(answer);
+    },
+    /** The page moved to the Projects page, whose facts `answer` is. */
+    navigateProjects(answer: ProjectsAnswer & { build?: string | null }): void {
+      wantsList = false;
+      wantsProjects = true;
+      showProjects(answer);
+    },
+    /** The Projects page's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
+    seedProjects(answer: ProjectsAnswer & { build?: string | null }): void {
+      if (snapshot.projects !== null) return;
+      showProjects(answer);
     },
     /** Settles once every request asked for so far has been answered. */
     idle: (): Promise<void> => chain,
