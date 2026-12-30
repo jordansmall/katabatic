@@ -1,10 +1,14 @@
 // What the page says at a moment: the poller's snapshot and the clock, as plain values to draw.
 
 import type { Snapshot } from './data/poller.ts';
+import { childId } from './data/router.ts';
 import {
+  childLoading,
+  childRefused,
   eventsLoading,
   eventsRefused,
   eventsUnavailable,
+  noSuchPage,
   notCurrent,
   pageHeader,
   projectsLoading,
@@ -14,6 +18,7 @@ import {
   type InForce,
   type PageHeader,
 } from './meaning/chrome.ts';
+import { childView, type ChildView } from './meaning/child.ts';
 import { eventsView, type EventsView } from './meaning/events-page.ts';
 import { projectsView, type ProjectsView } from './meaning/projects.ts';
 import type { PageQuery } from './meaning/query.ts';
@@ -27,11 +32,18 @@ export type Feed =
 /** What the Projects page's main draws: the cards once the Live view has come, otherwise a sentence in their place. */
 export type ProjectsPage = { kind: 'sentence'; text: string } | { kind: 'view'; view: ProjectsView };
 
+/** What the Child page's main draws: the Child once it has come, a sentence in its place, or the word that there is no such Child. */
+export type ChildPage = { kind: 'sentence'; text: string } | { kind: 'view'; view: ChildView } | { kind: 'missing' };
+
 export type PageView = {
   header: PageHeader;
   feed: Feed;
   /** Only on the Projects page; `null` at any other address. */
   projects: ProjectsPage | null;
+  /** Only on a Child's page; `null` at any other address. */
+  child: ChildPage | null;
+  /** The page's title, as the server titles it. */
+  title: string;
   current: boolean;
   /** Said beside the header's age when what is shown is not current; `null` when it is. */
   notice: string | null;
@@ -76,10 +88,24 @@ export function pageView(
       : live === null
         ? { kind: 'sentence', text: snapshot.updated ? projectsNotShown : projectsLoading }
         : { kind: 'view', view: projectsView(live, more, query, now) };
+  const id = childId(at);
+  const shown = snapshot.child;
+  const child: ChildPage | null =
+    id === null
+      ? null
+      : shown === null
+        ? { kind: 'sentence', text: snapshot.updated ? childRefused('unreadable') : childLoading }
+        : shown.kind === 'page'
+          ? { kind: 'view', view: childView(shown.child, query, now) }
+          : shown.why === 'not-found'
+            ? { kind: 'missing' }
+            : { kind: 'sentence', text: childRefused(shown.why) };
   return {
     header: pageHeader(at, query, aged, now, undefined, at === '/events' ? 'events' : at === '/projects' ? 'projects' : null, inForce, defaultLook),
     feed,
     projects,
+    child,
+    title: child?.kind === 'view' ? child.view.title : child?.kind === 'missing' ? noSuchPage(at).heading : id !== null ? 'Child' : at === '/projects' ? 'Projects' : 'Events',
     current: snapshot.current,
     notice: snapshot.updated ? updated : snapshot.current ? null : notCurrent,
     updated: snapshot.updated,
