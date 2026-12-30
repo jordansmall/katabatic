@@ -24,6 +24,8 @@ export type PollerDeps = {
   list: FeedAnswer | null;
   /** The build that served the page, as its HTML names it; `null` when it names none, so no build is then a different one. */
   build: string | null;
+  /** Called after each round of asking in which the page's own build was heard and the page is not updated, whether or not anything changed. */
+  answered?: () => void;
   get?: Fetch;
 };
 
@@ -111,6 +113,8 @@ export function createPoller(deps: PollerDeps) {
       update({});
     }
     if (answer.kind !== 'failed' && snapshot.live) await syncList(snapshot.live.versions.events);
+    // A whole round that left the page not updated and named no other build (a header-less answer too) counts as its own build answering.
+    if (liveHeard && !updated) deps.answered?.();
   }
 
   /** Asks for the list when `wanted`, the version the server now names, is not the one the list on show is of. */

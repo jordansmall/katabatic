@@ -61,7 +61,7 @@ function fakeTimers() {
 }
 
 function setup(
-  options: { visible?: boolean; live?: Live | null; list?: FeedAnswer | null; build?: string | null; through?: (get: Fetch) => Fetch } = {},
+  options: { visible?: boolean; live?: Live | null; list?: FeedAnswer | null; build?: string | null; through?: (get: Fetch) => Fetch; answered?: () => void } = {},
 ) {
   const server = fakeServer();
   const timers = fakeTimers();
@@ -74,6 +74,7 @@ function setup(
     live: options.live ?? null,
     list: options.list ?? null,
     build: 'build' in options ? options.build! : server.build,
+    answered: options.answered,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
@@ -412,4 +413,45 @@ test('the page own list, arriving late, is the same check: another build or an u
   same.poller.seedList({ ...seeded('"list-1"'), build: 'build-1' });
   assert.equal(same.poller.snapshot().updated, false);
   assert.equal(same.poller.snapshot().list?.kind, 'page');
+});
+
+test('the page is told when its own build has answered the Live view, even when the answer is not news', async () => {
+  let answered = 0;
+  const context = setup({ answered: () => answered++ });
+  context.poller.start();
+  await tick(context);
+  assert.equal(answered, 1);
+  await tick(context); // a 304
+  assert.equal(answered, 2);
+
+  context.server.down = true;
+  await tick(context);
+  assert.equal(answered, 2, 'a failure is no answer');
+  context.server.down = false;
+
+  context.server.bodies['/api/v0/live'] = { status: {} };
+  context.server.liveVersion = 2;
+  await tick(context);
+  assert.equal(context.poller.snapshot().updated, true);
+  assert.equal(answered, 2, 'an answer this build cannot read is not its own');
+});
+
+test('an answer from another build is not told as the page own build answering', async () => {
+  let answered = 0;
+  const context = setup({ answered: () => answered++ });
+  context.poller.start();
+  context.server.build = 'build-2';
+  await tick(context);
+  assert.equal(answered, 0);
+});
+
+test('a round whose list the page cannot read is not its own build answering, though the Live view was readable', async () => {
+  let answered = 0;
+  const context = setup({ list: seeded('"list-1"'), answered: () => answered++ });
+  context.server.bodies['/api/v0/events'] = { events: 'x' };
+  context.server.listVersion = 2;
+  context.poller.start();
+  await tick(context);
+  assert.equal(context.poller.snapshot().updated, true);
+  assert.equal(answered, 0);
 });
