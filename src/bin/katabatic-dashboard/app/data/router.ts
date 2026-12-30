@@ -64,6 +64,14 @@ export function createRouter(deps: RouterDeps = {}) {
   };
 
   return {
+    /** Drops the navigation still waiting for its page, for the one that wanted it is now where it began. */
+    cancel(): void {
+      latest++;
+    },
+    /** Keeps the page at `search` as it is when it is left, so that coming back to it can be at once. */
+    remember(search: string, list: FeedAnswer): void {
+      if (list.kind === 'page') keepOne(search, list);
+    },
     /** Asks for the page at `search` ahead of a click, unless it is already held for the list's `version`. */
     prefetch(search: string, version: string | null): Promise<void> {
       if (held(search, version) !== null) return Promise.resolve();

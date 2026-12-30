@@ -130,3 +130,27 @@ test('only the most recently used pages are kept', async () => {
   await router.navigate('?project=b', '"v1"');
   assert.equal(server.urls.length, 4);
 });
+
+test('a page remembered as it was left answers a later navigation at its version, with no request', async () => {
+  const server = answeringServer({ tag: '"v1"' });
+  const router = createRouter({ get: server.get });
+  const onShow = (await createRouter({ get: server.get }).navigate('?size=2', '"v1"'))!.list;
+  server.urls.length = 0;
+  router.remember('?size=2', onShow);
+  assert.equal((await router.navigate('?size=2', '"v1"'))?.list, onShow);
+  assert.equal(server.urls.length, 0);
+  await router.navigate('?size=2', '"v2"');
+  assert.equal(server.urls.length, 1);
+  router.remember('?size=3', { kind: 'refused', why: 'failed' });
+  await router.navigate('?size=3', '"v2"');
+  assert.equal(server.urls.length, 2);
+});
+
+test('a navigation still waiting for its page is dropped when the page returns to where it is', async () => {
+  const server = heldServer();
+  const router = createRouter({ get: server.get });
+  const waiting = router.navigate('?project=demo', null);
+  router.cancel();
+  server.release[0]!();
+  assert.equal(await waiting, null);
+});
