@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DecodeError } from './decode.ts';
-import { decodeActionFailure, decodeAccepted, decodeRequestAnswer, CONTROLS, PAUSE_LENGTH, failureText, pauseMark, refusalText, requestMark } from './actions.ts';
+import { decodeActionFailure, decodeAccepted, decodeRequestAnswer, statusMark, CONTROLS, PAUSE_LENGTH, failureText, pauseMark, refusalText, requestMark } from './actions.ts';
 
 test('the controls keep the accessible names the page had before the app', () => {
   assert.equal(CONTROLS.checkNow, 'Check for work now');
@@ -175,4 +175,15 @@ test('the golden action errors and the pause refusal decode to a failure, and a 
   assert.deepEqual(decodeActionFailure(fixture('pauseRefused.undeclared')), { failed: 'refused', word: 'undeclared' });
   assert.deepEqual(decodeActionFailure({ error: 'too-sunny' }), { failed: 'error', word: 'too-sunny' });
   assert.throws(() => decodeActionFailure({ oops: 1 }), (error) => error instanceof DecodeError);
+});
+
+test("a card's one status region says each mark it has, the busy one busy and the worst one's tone", () => {
+  const taken = requestMark('check-now', 'demo', { stage: 'taken-up' });
+  const failed = pauseMark('pause', 'demo', { stage: 'failed', failure: { failed: 'network' } });
+  assert.equal(statusMark([null, null]), null);
+  assert.deepEqual(statusMark([taken, null]), taken);
+  assert.deepEqual(statusMark([taken, failed]), { text: `${taken.text} ${failed?.text}`, tone: 'failure', busy: false });
+  const asking = pauseMark('resume', 'demo', { stage: 'asked' });
+  assert.deepEqual(statusMark([failed, asking])?.busy, true);
+  assert.equal(statusMark([taken, asking])?.tone, 'muted');
 });

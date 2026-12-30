@@ -421,3 +421,12 @@ test('the facts Live leaves out are joined by Project name, and a Project they l
 test('the Copy button says Copy, then Copied for a moment, as the old page did', () => {
   assert.deepEqual(COPY, { idle: 'Copy', done: 'Copied', doneForMs: 1500 });
 });
+
+test('a card offers resume while its Project is Paused, pause otherwise, and neither when it is disabled', () => {
+  const view = goldenView();
+  assert.ok(view.kind === 'cards');
+  assert.deepEqual(
+    view.cards.map((card) => [card.name, card.pause]),
+    [['quiet', 'pause'], ['held', null], ['napping', 'resume'], ['partial', 'resume'], ['busy', 'pause'], ['odd', 'resume']],
+  );
+});
