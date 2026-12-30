@@ -3,6 +3,7 @@
 // alone, because the Presentation puts it in a live region.
 
 import { decodeWith, literal, nullable, number, object, oneOf, string, type Decoded } from './decode.ts';
+import { livePause } from './live.ts';
 import type { Tone } from './projects.ts';
 
 /** The accessible names of the controls, as the page named them before the app drew it. */
@@ -177,3 +178,9 @@ export function decodeActionFailure(json: unknown): Failure {
   const decoded = decodeWith(actionFailure, json);
   return 'refused' in decoded ? { failed: 'refused', word: decoded.refused } : { failed: 'error', word: decoded.error };
 }
+
+const projectState = object({ project: string, pause: nullable(livePause) });
+/** What a 200 answer to pause or resume says: the Project and the pause it has now (`null` when it has none). */
+export type ProjectState = Decoded<typeof projectState>;
+
+export const decodeProjectState = (json: unknown): ProjectState => decodeWith(projectState, json);
