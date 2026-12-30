@@ -158,6 +158,9 @@ export function spanPhrase(span: Span): string {
 const listDays = (days: string[]): string =>
   days.length > 1 ? `${days.slice(0, -1).join(', ')} and ${days[days.length - 1]}` : days.join('');
 
+/** The Copy button's word, and what it says for a while once the flake text is on the clipboard. */
+export const COPY = { idle: 'Copy', done: 'Copied', doneForMs: 1500 } as const;
+
 /** A sentence and the flake text that sets what it says. */
 export type Settings = { sentence: string; snippet: string };
 

@@ -1,7 +1,9 @@
 // The Projects page's panels: the Pool's settings, and a card for each Project.
 
 import type { ComponentChild } from 'preact';
-import type { Fact, Part, ProjectCard, Settings } from '../meaning/projects.ts';
+import { useEffect, useRef, useState } from 'preact/hooks';
+import { copyText } from '../data/copy.ts';
+import { COPY, type Fact, type Part, type ProjectCard, type Settings } from '../meaning/projects.ts';
 import type { ProjectsPage } from '../view.ts';
 
 const Anchor = ({ href, text }: { href: string; text: string }) => <a href={href}>{text}</a>;
@@ -26,10 +28,31 @@ const FactLine = ({ fact }: { fact: Fact }) => (
   </li>
 );
 
+/** Puts `text` on the clipboard and says so for a moment; a clipboard that is not there leaves the word alone. */
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => void (timer.current !== null && clearTimeout(timer.current)), []);
+  const copy = (): void => {
+    void copyText(navigator.clipboard, text).then((done) => {
+      if (!done) return;
+      setCopied(true);
+      if (timer.current !== null) clearTimeout(timer.current);
+      timer.current = setTimeout(() => setCopied(false), COPY.doneForMs);
+    });
+  };
+  return (
+    <button type="button" class="copy" onClick={copy}>
+      {copied ? COPY.done : COPY.idle}
+    </button>
+  );
+}
+
 const SettingsBlock = ({ settings }: { settings: Settings }) => (
   <div class="settings">
     <p>{settings.sentence}</p>
     <pre>{settings.snippet}</pre>
+    <CopyButton text={settings.snippet} />
   </div>
 );
 
