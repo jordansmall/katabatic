@@ -2536,15 +2536,16 @@ in
   preact-version-is-what-builds =
     let
       preact = self.packages.${system}.preact;
-      pin = "${preact}";
+      preactPath = "${preact}";
     in
     assert
       (builtins.isString preact.version && preact.version != "")
       || throw "the flake's preact package carries no version";
     assert
       (
-        self.devShells.${system}.ci.KATABATIC_PREACT == pin
-        && self.packages.${system}.katabatic.KATABATIC_PREACT == pin
+        self.devShells.${system}.ci.KATABATIC_PREACT == preactPath
+        && self.devShells.${system}.default.KATABATIC_PREACT == preactPath
+        && self.packages.${system}.katabatic.KATABATIC_PREACT == preactPath
       )
       || throw "the flake's preact package is not the Preact the build uses";
     pkgs.runCommand "preact-version-is-what-builds" { } "touch $out";
@@ -2667,7 +2668,6 @@ in
     grep -q GHSA-36hm-qxxp-pg3m out.txt || { echo "advisory not reported" >&2; status=1; }
 
     FAKE_GH_FAIL=1 expect 3 11.3.0
-    # A failed query must not look like a clean one.
     ! grep -q 'no published advisory' out.txt err.txt || { echo "gh failure read as clean" >&2; status=1; }
 
     for bad in "" "^11.3.0" "11.3" "latest" "11.3.0 --foo" "v11.3.0" "11.3.0;x"; do
