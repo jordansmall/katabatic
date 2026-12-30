@@ -576,7 +576,995 @@
           "user": { "type": ["string", "null"] }
         }
       },
-      "Events": { "type": "object" }
+      "Events": {
+        "description": "A page of the Events feed, with the selection the Events page would have applied to the query.",
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["events", "filter", "size", "before", "older"],
+        "properties": {
+          "events": { "type": "array", "items": { "$ref": "#/components/schemas/FeedEntry" } },
+          "filter": {
+            "description": "The filter as applied: a project or kind nothing names is left out, as the page leaves it out.",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["project", "kind", "routine"],
+            "properties": {
+              "project": { "type": ["string", "null"] },
+              "kind": { "type": ["string", "null"] },
+              "routine": { "type": "boolean" }
+            }
+          },
+          "size": { "type": "integer", "minimum": 0 },
+          "before": {
+            "description": "The id the page was asked to be older than.",
+            "type": ["string", "null"]
+          },
+          "older": {
+            "description": "The id to ask `before` with for the next older page; null when the Events page would not offer Older.",
+            "type": ["string", "null"]
+          }
+        }
+      },
+      "FeedEntry": {
+        "description": "An event of this build, or a line that is not one; no kind is both.",
+        "oneOf": [
+          { "$ref": "#/components/schemas/Event" },
+          { "$ref": "#/components/schemas/NotAnEvent" }
+        ]
+      },
+      "Event": {
+        "description": "An event, one schema per kind. An event's own kind is childKind or requestKind; whatever an external tool or the OS said of it (a launch error, a probe's message, a Runtime check's reason) is left out, as is an event written by a newer build with a kind, origin or reason this build has no case for, which is a NotAnEvent of kind unreadable.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "at",
+              "project",
+              "slot",
+              "child",
+              "childKind",
+              "childLog",
+              "pin",
+              "spindriftVersion"
+            ],
+            "properties": {
+              "kind": { "const": "child-started" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childKind": { "type": "string" },
+              "childLog": { "type": "string" },
+              "pin": { "type": "string" },
+              "spindriftVersion": { "type": "string" },
+              "childId": { "type": "string" },
+              "configurationRevision": { "type": "string" },
+              "modelAccount": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "at",
+              "project",
+              "slot",
+              "child",
+              "childId",
+              "childKind",
+              "childLog",
+              "pin",
+              "spindriftVersion"
+            ],
+            "properties": {
+              "kind": { "const": "child-adopted" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "childKind": { "type": "string" },
+              "childLog": { "type": "string" },
+              "pin": { "type": "string" },
+              "spindriftVersion": { "type": "string" },
+              "configurationRevision": { "type": "string" },
+              "modelAccount": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 },
+              "startedAt": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "childLog"],
+            "properties": {
+              "kind": { "const": "leftover-child-gone" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childLog": { "type": "string" },
+              "childId": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "childLog"],
+            "properties": {
+              "kind": { "const": "leftover-child-asked-to-stop" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childLog": { "type": "string" },
+              "childId": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "childLog"],
+            "properties": {
+              "kind": { "const": "leftover-child-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childLog": { "type": "string" },
+              "childId": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "childKind", "why"],
+            "properties": {
+              "kind": { "const": "child-not-started" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childKind": { "type": "string" },
+              "why": { "type": "string" },
+              "childId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "properties": {
+              "kind": { "const": "child-claimed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "issue": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "recordId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child"],
+            "properties": {
+              "kind": { "const": "image-build-started" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child"],
+            "properties": {
+              "kind": { "const": "image-build-finished" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "properties": {
+              "kind": { "const": "box-started" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "issue": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "phase": { "type": "string" },
+              "passLog": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "properties": {
+              "kind": { "const": "waiting-out-a-limit" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "issue": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "reset": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "properties": {
+              "kind": { "const": "waiting-out-a-limit-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "issue": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "reset": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child", "issue", "pr"],
+            "properties": {
+              "kind": { "const": "waiting-on-ci" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "issue": { "type": "integer", "minimum": 0 },
+              "pr": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "run": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "issue", "outcome"],
+            "properties": {
+              "kind": { "const": "recover-outcome" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 },
+              "outcome": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "kind",
+              "id",
+              "at",
+              "project",
+              "slot",
+              "child",
+              "exit",
+              "childLog",
+              "passLogs",
+              "stoppedOnRequest"
+            ],
+            "properties": {
+              "kind": { "const": "child-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "exit": { "type": "string" },
+              "childLog": { "type": "string" },
+              "passLogs": { "type": "array", "items": { "type": "string" } },
+              "stoppedOnRequest": { "type": "boolean" },
+              "childId": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 },
+              "code": { "type": "integer" },
+              "signal": { "type": "integer" },
+              "reason": { "type": "string" },
+              "timeLimitSeconds": { "type": "integer", "minimum": 0 },
+              "outcome": { "type": "string" },
+              "recover": { "type": "string" },
+              "note": { "type": "string" },
+              "pr": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child"],
+            "properties": {
+              "kind": { "const": "report-line-undecodable" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "slot", "child"],
+            "properties": {
+              "kind": { "const": "turn-expired" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "need", "files"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "credentials" },
+              "need": { "type": "array", "items": { "type": "array", "items": { "type": "string" } } },
+              "files": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/EventCredentialFile" }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "issues", "history"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "foreign-claim" },
+              "issues": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/EventClaimedIssue" }
+              },
+              "history": { "type": "string" },
+              "stampedAt": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "box" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "runtime" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "model-account" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "name"],
+            "properties": {
+              "kind": { "const": "held" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "unknown" },
+              "name": {
+                "description": "The word the cause was written with; null when it was written with none, or with more than a word.",
+                "type": ["string", "null"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "hold-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "credentials" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "issues"],
+            "properties": {
+              "kind": { "const": "hold-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "foreign-claim" },
+              "issues": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/EventClaimedIssue" }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "hold-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "runtime" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "output"],
+            "properties": {
+              "kind": { "const": "hold-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "box" },
+              "output": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause", "name"],
+            "properties": {
+              "kind": { "const": "hold-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "const": "unknown" },
+              "name": {
+                "description": "The word the cause was written with; null when it was written with none, or with more than a word.",
+                "type": ["string", "null"]
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "result", "output", "seconds"],
+            "properties": {
+              "kind": { "const": "box-built" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "result": { "type": "string" },
+              "output": { "type": "string" },
+              "seconds": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "issues"],
+            "properties": {
+              "kind": { "const": "foreign-claims-changed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "issues": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/EventClaimedIssue" }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "issues"],
+            "properties": {
+              "kind": { "const": "external-blockers-changed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "issues": {
+                "type": "array",
+                "items": { "$ref": "#/components/schemas/EventBlockedIssue" }
+              }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "from", "to"],
+            "properties": {
+              "kind": { "const": "pool-resized" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "from": { "type": "integer", "minimum": 0 },
+              "to": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at"],
+            "properties": {
+              "kind": { "const": "model-account-limited" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "account": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at"],
+            "properties": {
+              "kind": { "const": "model-account-released" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "account": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "project-asleep" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "project-awake" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "backing-off" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "backing-off-ended" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "research", "work", "recover"],
+            "properties": {
+              "kind": { "const": "demand-changed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "research": { "type": "integer", "minimum": 0 },
+              "work": { "type": "integer", "minimum": 0 },
+              "recover": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "cause"],
+            "properties": {
+              "kind": { "const": "probe-failed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "cause": { "type": "string" },
+              "code": { "type": "integer" },
+              "signal": { "type": "integer" },
+              "timeLimitSeconds": { "type": "integer", "minimum": 0 },
+              "output": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "output"],
+            "properties": {
+              "kind": { "const": "probe-rate-limited" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "output": { "type": "string" },
+              "reset": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "probe-recovered" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "sweep-failed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "output": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "sweep-recovered" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "issue"],
+            "properties": {
+              "kind": { "const": "late-merge-recorded" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "issue", "late"],
+            "properties": {
+              "kind": { "const": "pr-merged" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "issue": { "type": "integer", "minimum": 0 },
+              "late": { "type": "boolean" },
+              "slot": { "type": "integer", "minimum": 0 },
+              "child": { "type": "integer", "minimum": 0 },
+              "childId": { "type": "string" },
+              "pr": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "request", "requestKind", "target", "origin"],
+            "properties": {
+              "kind": { "const": "request-accepted" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "request": { "type": "string" },
+              "requestKind": { "$ref": "#/components/schemas/RequestKind" },
+              "target": { "type": "string" },
+              "origin": { "$ref": "#/components/schemas/EventOrigin" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "request", "reason"],
+            "properties": {
+              "kind": { "const": "request-refused" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "request": { "type": "string" },
+              "reason": { "$ref": "#/components/schemas/Refusal" },
+              "requestKind": { "$ref": "#/components/schemas/RequestKind" },
+              "target": { "type": "string" },
+              "origin": { "$ref": "#/components/schemas/EventOrigin" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "request"],
+            "properties": {
+              "kind": { "const": "trial-brought-forward" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "request": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "ends"],
+            "properties": {
+              "kind": { "const": "paused" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "ends": { "$ref": "#/components/schemas/EpochSeconds" },
+              "made": { "$ref": "#/components/schemas/EpochSeconds" },
+              "origin": { "$ref": "#/components/schemas/EventOrigin" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project"],
+            "properties": {
+              "kind": { "const": "resumed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "project", "ends"],
+            "properties": {
+              "kind": { "const": "pause-expired" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "project": { "type": "string" },
+              "ends": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at"],
+            "properties": {
+              "kind": { "const": "stopping" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "running", "applied"],
+            "properties": {
+              "kind": { "const": "began-waiting-to-replace-itself" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "running": { "type": "string" },
+              "applied": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "running", "applied"],
+            "properties": {
+              "kind": { "const": "replacement-cancelled" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "running": { "type": "string" },
+              "applied": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "running", "applied"],
+            "properties": {
+              "kind": { "const": "replacement-failed" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "running": { "type": "string" },
+              "applied": { "type": "string" }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "old", "new", "children"],
+            "properties": {
+              "kind": { "const": "replaced" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "old": { "type": "string" },
+              "new": { "type": "string" },
+              "children": { "type": "integer", "minimum": 0 }
+            }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "at", "count", "from", "to"],
+            "properties": {
+              "kind": { "const": "events-lost" },
+              "id": { "type": "string" },
+              "at": { "$ref": "#/components/schemas/EpochSeconds" },
+              "count": { "type": "integer", "minimum": 0 },
+              "from": { "$ref": "#/components/schemas/EpochSeconds" },
+              "to": { "$ref": "#/components/schemas/EpochSeconds" }
+            }
+          }
+        ]
+      },
+      "NotAnEvent": {
+        "description": "A line that is not one of this build's events.",
+        "oneOf": [
+          {
+            "description": "A kind this build does not know (unknown), or one it knows whose fields do not read (unreadable).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "event", "line"],
+            "properties": {
+              "kind": { "enum": ["unknown", "unreadable"] },
+              "id": { "type": "string" },
+              "event": {
+                "description": "The kind the line names; null when it names none.",
+                "type": ["string", "null"]
+              },
+              "line": {
+                "description": "The line as written; null for one the read model read as an event, which keeps no text for it.",
+                "type": ["string", "null"]
+              }
+            }
+          },
+          {
+            "description": "A schema marker other than this build's, or JSON that is not an object (not-built-for); not JSON, as a write cut short is (not-json).",
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["kind", "id", "line"],
+            "properties": {
+              "kind": { "enum": ["not-built-for", "not-json"] },
+              "id": { "type": "string" },
+              "line": { "type": "string" }
+            }
+          }
+        ]
+      },
+      "EventOrigin": {
+        "description": "Who made a Request or a Pause.",
+        "oneOf": [
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["via", "user"],
+            "properties": { "via": { "const": "cli" }, "user": { "type": "string" } }
+          },
+          {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["via"],
+            "properties": { "via": { "const": "dashboard" } }
+          }
+        ]
+      },
+      "RequestKind": { "enum": ["check-now", "try-again", "abort"] },
+      "Refusal": {
+        "enum": [
+          "no-such-project",
+          "disabled",
+          "asleep",
+          "rate-limited",
+          "stale",
+          "unreadable",
+          "not-backing-off",
+          "no-such-child",
+          "paused"
+        ]
+      },
+      "EventClaimedIssue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["kind", "issue"],
+        "properties": { "kind": { "type": "string" }, "issue": { "type": "integer", "minimum": 0 } }
+      },
+      "EventBlockedIssue": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["issue", "blocker", "state"],
+        "properties": {
+          "issue": { "type": "integer", "minimum": 0 },
+          "blocker": { "type": "string" },
+          "state": { "type": "string" },
+          "project": {
+            "description": "The configured Project that owns the blocker; left out when none, or more than one, could.",
+            "type": "string"
+          }
+        }
+      },
+      "EventCredentialFile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["path", "problem"],
+        "properties": {
+          "path": { "type": "string" },
+          "problem": { "type": "string" },
+          "line": { "type": "integer", "minimum": 0 }
+        }
+      },
+      "EpochSeconds": { "description": "Epoch seconds.", "type": "integer" }
     }
   }
 }

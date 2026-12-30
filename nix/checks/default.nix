@@ -5703,9 +5703,6 @@ in
           ../../tests/fixtures/dashboard-api
         ];
       };
-      # Fixtures whose schema is closed, so a field it does not list must be refused. Add each
-      # as its schema is closed; the placeholder `Events` still allows anything.
-      closed = [ "live" ];
     in
     pkgs.runCommand "dashboard-api-schema"
       {
@@ -5730,9 +5727,10 @@ in
           check-jsonschema --schemafile "$name.schema.json" "$fixture"
         done
 
-        for name in ${toString closed}; do
-          fixture=${src}/tests/fixtures/dashboard-api/$name.json
-          # Each object of the fixture, in turn, is given a field the schema does not list.
+        # Every schema is closed, so each object of each fixture, in turn, is given a field the
+        # schema does not list, and must be refused.
+        for fixture in ${src}/tests/fixtures/dashboard-api/*.json; do
+          name=$(basename "$fixture" .json)
           jq -c '[path(..|select(type == "object"))] | .[]' "$fixture" | while read -r path; do
             jq --argjson p "$path" 'setpath($p + ["unlisted"]; true)' "$fixture" > mutant.json
             if check-jsonschema --schemafile "$name.schema.json" mutant.json >/dev/null 2>&1; then
