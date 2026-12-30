@@ -22,6 +22,9 @@ fn main() {
     println!("cargo:rerun-if-changed=build.rs");
     println!("cargo:rerun-if-changed={APP_DIR}");
     println!("cargo:rerun-if-changed=src/bin/katabatic-dashboard/style.rs");
+    println!("cargo:rerun-if-changed=src");
+    println!("cargo:rerun-if-changed=Cargo.toml");
+    println!("cargo:rerun-if-changed=Cargo.lock");
     println!("cargo:rerun-if-env-changed=KATABATIC_PREACT");
 
     let out = PathBuf::from(env::var_os("OUT_DIR").expect("cargo sets OUT_DIR"));
@@ -32,6 +35,10 @@ fn main() {
     let app_bundle = bundle(&out, &app, &preact, "main.tsx", "esm");
     // A classic script, so the page can run it blocking in the head; nothing else is in it.
     let first_frame = bundle(&out, &app, &preact, "first-frame.ts", "iife");
+    println!(
+        "cargo:rustc-env=KATABATIC_BUILD={}",
+        build_identity(&[&app_bundle, &first_frame])
+    );
 
     let assets = [
         (
@@ -188,4 +195,45 @@ fn fnv1a(bytes: &[u8]) -> u64 {
     bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
         (hash ^ u64::from(byte)).wrapping_mul(0x0000_0100_0000_01b3)
     })
+}
+
+/// Names this build for the `X-Katabatic-Build` header: it changes with any input of the
+/// program, and is the same for the same inputs (no clock, no git revision, which a Nix build
+/// lacks). The bundles are hashed as built, so they carry Preact, which lives outside `src`.
+fn build_identity(bundles: &[&[u8]]) -> String {
+    let mut files = vec![
+        PathBuf::from("build.rs"),
+        PathBuf::from("Cargo.toml"),
+        PathBuf::from("Cargo.lock"),
+    ];
+    source_files(Path::new("src"), &mut files);
+    files.sort();
+    let mut bytes = Vec::new();
+    for file in files {
+        let contents = fs::read(&file).unwrap_or_else(|e| panic!("read {}: {e}", file.display()));
+        // Path and length keep a byte moving from one file into the next from going unseen.
+        bytes.extend(file.to_string_lossy().as_bytes());
+        bytes.extend(contents.len().to_le_bytes());
+        bytes.extend(contents);
+    }
+    // The same source built by another compiler is another program.
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    bytes.extend(run("rustc", Command::new(rustc).arg("-vV")));
+    for bundle in bundles {
+        bytes.extend(bundle.len().to_le_bytes());
+        bytes.extend(*bundle);
+    }
+    format!("{:016x}", fnv1a(&bytes))
+}
+
+fn source_files(dir: &Path, files: &mut Vec<PathBuf>) {
+    let entries = fs::read_dir(dir).unwrap_or_else(|e| panic!("read {}: {e}", dir.display()));
+    for entry in entries {
+        let path = entry.expect("a directory entry").path();
+        if path.is_dir() {
+            source_files(&path, files);
+        } else {
+            files.push(path);
+        }
+    }
 }

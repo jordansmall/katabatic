@@ -7,6 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::actions;
+use crate::api;
 use crate::assets;
 use crate::pages;
 use crate::query::Look;
@@ -234,6 +235,8 @@ fn answer(
         actions::pause_or_resume(path, state_root, actions, &head, now, || {
             read_body(stream, &head)
         })
+    } else if api::is_api_path(path) {
+        api::method_not_allowed()
     } else {
         pages::method_not_allowed(state_root, default_look, path, query, now)
     };

@@ -38,7 +38,7 @@ pub fn route(
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
-        _ if path == "/api/v0" || path.starts_with("/api/v0/") => {
+        _ if api::is_api_path(path) => {
             api::route(state_root, path, &query, actions, now)
         }
         "/" => root(state_root, &query, actions, now),
