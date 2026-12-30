@@ -5,7 +5,7 @@ import { loadEvents, readEvents } from './data/feed.ts';
 import { readLive } from './data/live.ts';
 import { createPoller, type Snapshot } from './data/poller.ts';
 import { loadProjects, readProjects } from './data/projects.ts';
-import { createRouter, movedPage, pagePath, type PagePath } from './data/router.ts';
+import { createRouter, draws, movedPage, pagePath, type PagePath } from './data/router.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
@@ -195,6 +195,8 @@ draw();
 const router = createRouter();
 // A list's ETag is what the Live view names as its version, so a held page is current when they are equal.
 const versionOf = (path: PagePath): string | null => poller.snapshot().live?.versions[path === '/events' ? 'events' : 'projects'] ?? null;
+// What the Live view says of the server: with actions on, the Projects page is the server's (see `draws`).
+const actionsOn = (): boolean => poller.snapshot().live?.actions === true;
 
 // The address the page on show is of; Back and Forward change `location` before the page follows it.
 let shownSearch = location.search;
@@ -290,7 +292,7 @@ function movingLink(target: EventTarget | null): { anchor: Element; path: PagePa
   // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
-  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI);
+  const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI, actionsOn());
   return moved === null ? null : { anchor, ...moved };
 }
 
@@ -310,6 +312,11 @@ addEventListener('popstate', () => {
   // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
   const path = pagePath(location.pathname);
   if (shownPath === null || path === null) return;
+  // An entry of this document for a page the server draws: the browser's to load whole, not the app's to draw.
+  if (!draws(path, actionsOn())) {
+    location.reload();
+    return;
+  }
   // Back or Forward to the page already on show (a quick Back then Forward, or a fragment move): nothing to fetch.
   if (path === shownPath && location.search === shownSearch) router.cancel();
   else void moveTo(path, location.search, null);

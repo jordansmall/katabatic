@@ -33,6 +33,14 @@ test('a relative address is resolved against the document, as the browser follow
   assert.deepEqual(movedPage('?look=nord', 'http://dash.test/projects'), { path: '/projects', search: '?look=nord' });
 });
 
+test("with actions on the Projects page is the server's, so an address of it is never moved to in place", () => {
+  const origin = 'http://dash.test';
+  assert.equal(movedPage('/projects', origin, true), null);
+  assert.equal(movedPage('/projects?look=nord', origin, true), null);
+  assert.deepEqual(movedPage('/events?size=2', origin, true), { path: '/events', search: '?size=2' });
+  assert.deepEqual(movedPage('/projects', origin, false), { path: '/projects', search: '' });
+});
+
 /** A server for the list whose answers are held until the test lets each go. */
 function heldServer() {
   const server = {

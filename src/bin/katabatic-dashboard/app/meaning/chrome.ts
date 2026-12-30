@@ -15,9 +15,10 @@ export type InForce = { look: string; theme: Theme };
 /**
  * The links carry only the settings, never another page's own parameters. A page not yet moved
  * still reads its Look and theme from its query, so its link carries the ones in force, minus what
- * it would show anyway; the Events and Projects pages read them from storage, so their links carry neither.
+ * it would show anyway; the Events and Projects pages read them from storage, so their links carry neither. With
+ * actions on the Projects page is the server's, which reads them from its query like the Ledger.
  */
-export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string): NavLink[] {
+export function navLinks(query: PageQuery, current: NavEntry | null, inForce: InForce, defaultLook: string, actions = false): NavLink[] {
   const live = query.without('look').without('theme').settings().slice(1);
   const joined = (...segments: string[]): string => {
     const all = [...segments, ...(live === '' ? [] : [live])].join('&');
@@ -29,7 +30,7 @@ export function navLinks(query: PageQuery, current: NavEntry | null, inForce: In
   );
   const pages: [NavEntry, string, string, string][] = [
     ['ledger', '/', 'Katabatic', carried],
-    ['projects', '/projects', 'Projects', joined()],
+    ['projects', '/projects', 'Projects', actions ? carried : joined()],
     ['events', '/events', 'Events', joined()],
   ];
   return pages.map(([entry, path, text, settings]) => ({ text, href: `${path}${settings}`, current: entry === current }));
@@ -138,9 +139,10 @@ export function pageHeader(
   current: NavEntry | null,
   inForce: InForce,
   defaultLook: string,
+  actions = false,
 ): PageHeader {
   return {
-    nav: navLinks(query, current, inForce, defaultLook),
+    nav: navLinks(query, current, inForce, defaultLook, actions),
     age: status === null ? null : statusAge(status, now, zone),
     // The Events and Projects pages read their theme from storage, so a `theme` in a link would be dead.
     look: lookMenu(path, current === 'events' || current === 'projects' ? query.without('theme') : query, inForce.look, defaultLook),
