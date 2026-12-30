@@ -33,11 +33,20 @@ function ThemeIcon({ theme }: { theme: Theme }) {
   }
 }
 
-function ThemeSwitch({ control }: { control: ThemeControl }) {
+/** A plain click is the page's to handle; a modified one still follows the link as the browser would. */
+const inPlace =
+  (choose: () => void) =>
+  (event: MouseEvent): void => {
+    if (event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    choose();
+  };
+
+function ThemeSwitch({ control, onTheme }: { control: ThemeControl; onTheme: (next: Theme) => void }) {
   return (
     <p data-part="theme">
       {control.kind === 'switch' ? (
-        <a href={control.href} title={control.name} aria-label={control.name}>
+        <a href="#" onClick={inPlace(() => onTheme(control.next))} title={control.name} aria-label={control.name}>
           <ThemeIcon theme={control.theme} />
         </a>
       ) : (
@@ -65,7 +74,15 @@ function Age({ age }: { age: AgeLine }) {
   );
 }
 
-export function Header({ header }: { header: PageHeader }) {
+export function Header({
+  header,
+  onLook,
+  onTheme,
+}: {
+  header: PageHeader;
+  onLook: (value: string) => void;
+  onTheme: (next: Theme) => void;
+}) {
   const { nav, age, look, theme } = header;
   return (
     <header>
@@ -85,14 +102,14 @@ export function Header({ header }: { header: PageHeader }) {
           <ul>
             {look.entries.map((entry) => (
               <li>
-                <a href={entry.href} aria-current={entry.current ? 'true' : undefined}>
+                <a href={entry.href} onClick={inPlace(() => onLook(entry.value))} aria-current={entry.current ? 'true' : undefined}>
                   {entry.name}
                 </a>
               </li>
             ))}
           </ul>
         </details>
-        <ThemeSwitch control={theme} />
+        <ThemeSwitch control={theme} onTheme={onTheme} />
       </div>
     </header>
   );

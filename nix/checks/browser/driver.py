@@ -556,6 +556,139 @@ def test_the_events_page_does_not_read_the_theme_from_the_query(harness):
     assert root_look(page) == {"look": None, "theme": None, "scheme": "light dark"}, root_look(page)
 
 
+def test_choosing_a_look_applies_without_a_page_load_and_a_new_tab_opens_in_it(harness):
+    root = harness.state_root("choose-a-look")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/events")
+    page.evaluate("window.__unloaded = true")
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    menu.get_by_role("link", name="Gruvbox").click()
+
+    assert root_look(page)["look"] == "gruvbox", root_look(page)
+    assert page.evaluate("window.__unloaded") is True, "the page loaded again"
+    assert page.evaluate("localStorage.getItem('katabatic.look')") == "gruvbox"
+    expect(menu.get_by_role("link", name="Gruvbox")).to_have_attribute("aria-current", "true")
+    expect(menu.locator("summary")).to_have_text("Look: Gruvbox")
+    assert menu.evaluate("(d) => d.open"), "the menu closed after a choice"
+
+    other = page.context.new_page()
+    other_refused = watch_for_refusals(other)
+    other.goto(url + "/events")
+    assert root_look(other)["look"] == "gruvbox", root_look(other)
+    assert not refused and not other_refused, (refused, other_refused)
+
+
+def test_a_modified_click_on_a_look_follows_the_link_and_leaves_this_page_and_the_choice(harness):
+    root = harness.state_root("modified-click-on-a-look")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    page.evaluate("window.__unloaded = true")
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    with page.context.expect_page() as opened:
+        menu.get_by_role("link", name="Gruvbox").click(modifiers=["Control"])
+    other = opened.value
+    other.wait_for_load_state()
+
+    assert other.url == url + "/events?look=gruvbox", other.url
+    assert root_look(other)["look"] == "gruvbox", root_look(other)
+    assert root_look(page)["look"] is None, root_look(page)
+    assert page.evaluate("window.__unloaded") is True, "the page loaded again"
+    assert page.evaluate("localStorage.getItem('katabatic.look')") is None
+
+
+def test_the_theme_switch_cycles_in_place_and_a_new_tab_opens_in_the_theme(harness):
+    root = harness.state_root("choose-a-theme")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    refused = watch_for_refusals(page)
+    page.goto(url + "/events")
+    page.evaluate("window.__unloaded = true")
+
+    switch = page.locator('[data-part="theme"] a')
+    expect(switch).to_have_attribute("aria-label", "Theme: Auto. Switch to Light")
+    switch.click()
+    assert root_look(page) == {"look": None, "theme": "light", "scheme": "light"}, root_look(page)
+    assert page.evaluate("localStorage.getItem('katabatic.theme')") == "light"
+    expect(switch).to_have_attribute("aria-label", "Theme: Light. Switch to Dark")
+    assert page.evaluate("window.__unloaded") is True, "the page loaded again"
+
+    other = page.context.new_page()
+    other.goto(url + "/events")
+    assert root_look(other)["theme"] == "light", root_look(other)
+
+    switch.click()
+    expect(switch).to_have_attribute("aria-label", "Theme: Dark. Switch to Auto")
+    assert root_look(page)["theme"] == "dark", root_look(page)
+    switch.click()
+    expect(switch).to_have_attribute("aria-label", "Theme: Auto. Switch to Light")
+    assert root_look(page) == {"look": None, "theme": None, "scheme": "light dark"}, root_look(page)
+    assert page.evaluate("localStorage.getItem('katabatic.theme')") is None
+    assert page.evaluate("window.__unloaded") is True, "the page loaded again"
+    assert not refused, refused
+
+
+def test_choosing_on_a_look_in_the_link_makes_it_the_readers_choice(harness):
+    root = harness.state_root("choose-over-the-link")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+    page.evaluate("() => localStorage.setItem('katabatic.look', 'dracula')")
+    page.goto(url + "/events?look=nord")
+    assert root_look(page)["look"] == "nord", root_look(page)
+    page.evaluate("window.__unloaded = true")
+
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    menu.get_by_role("link", name="Gruvbox").click()
+
+    assert page.evaluate("localStorage.getItem('katabatic.look')") == "gruvbox"
+    assert root_look(page)["look"] == "gruvbox", root_look(page)
+    assert page.evaluate("window.__unloaded") is True, "the page loaded again"
+    assert page.evaluate("location.search") == "", page.evaluate("location.search")
+    page.reload()
+    assert root_look(page)["look"] == "gruvbox", root_look(page)
+
+
+def test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force(harness):
+    root = harness.state_root("links-carry-the-choice")
+    description = json.loads(Path(os.environ["KATABATIC_DESCRIPTION"]).read_text())
+    description["host"]["dashboard"]["look"] = "dracula"
+    path = root.path.parent / "links-carry-the-choice-description.json"
+    path.write_text(json.dumps(description))
+    url = harness.serve(root, path)
+    page = harness.page(width=800)
+    page.goto(url + "/events")
+
+    def nav_hrefs():
+        return page.locator("header nav a").evaluate_all(
+            "(as) => as.map((a) => a.getAttribute('href'))"
+        )
+
+    assert nav_hrefs() == ["/", "/projects", "/events"], nav_hrefs()
+    menu = page.locator('details[data-part="look"]')
+    menu.locator("summary").click()
+    menu.get_by_role("link", name="Gruvbox").click()
+    page.locator('[data-part="theme"] a').click()
+    page.locator('[data-part="theme"] a').click()
+    expect(page.locator('[data-part="theme"] a')).to_have_attribute(
+        "aria-label", "Theme: Dark. Switch to Auto"
+    )
+    assert nav_hrefs() == [
+        "/?look=gruvbox&theme=dark", "/projects?look=gruvbox&theme=dark", "/events"
+    ], nav_hrefs()
+
+    # The configured Look and the Auto theme are what a page without them shows, so they stay out.
+    menu.get_by_role("link", name="Dracula").click()
+    assert nav_hrefs()[0] == "/?theme=dark", nav_hrefs()
+
+
 def test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it(harness):
     root = harness.state_root("look-matrix")
     url = harness.serve(root)
@@ -2904,6 +3037,11 @@ TESTS = [
     test_with_nothing_remembered_the_configured_look_applies_and_a_remembered_ledger_beats_it,
     test_a_look_in_the_link_applies_to_that_visit_and_leaves_the_remembered_one,
     test_the_events_page_does_not_read_the_theme_from_the_query,
+    test_choosing_a_look_applies_without_a_page_load_and_a_new_tab_opens_in_it,
+    test_a_modified_click_on_a_look_follows_the_link_and_leaves_this_page_and_the_choice,
+    test_the_theme_switch_cycles_in_place_and_a_new_tab_opens_in_the_theme,
+    test_choosing_on_a_look_in_the_link_makes_it_the_readers_choice,
+    test_links_to_pages_not_yet_moved_carry_the_look_and_theme_in_force,
     test_every_look_in_every_theme_paints_the_events_page_as_the_server_drew_it,
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,

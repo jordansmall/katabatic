@@ -33,6 +33,11 @@ const queryOf = (segments: readonly string[]): PageQuery => ({
   },
 });
 
+const segmentsOf = (search: string): string[] => search.replace(/^\?/, '').split('&').filter((segment) => segment !== '');
+
 /** `search` is `location.search`, with or without its leading `?`. */
 export const parseQuery = (search: string): PageQuery =>
-  queryOf(search.replace(/^\?/, '').split('&').filter((segment) => segment !== '' && segment.split('=')[0] !== 'tz'));
+  queryOf(segmentsOf(search).filter((segment) => segment.split('=')[0] !== 'tz'));
+
+/** Like `parseQuery`, but keeps `tz`: for rewriting the address bar, which must not lose what it did not own. */
+export const rawQuery = (search: string): PageQuery => queryOf(segmentsOf(search));
