@@ -867,6 +867,15 @@ pub(crate) fn child_with_etag(state_root: &Path, id: &str, now: SystemTime) -> I
     }
 }
 
+/// The History page as `route` answers it and the `ETag` it gives, for the Ledger's page, as
+/// `events_with_etag` does for Events.
+pub(crate) fn history_with_etag(state_root: &Path, query: &Query) -> Option<(String, Vec<u8>)> {
+    // The version first, for the reason `events_with_etag` gives.
+    let etag = version::history(state_root).tag();
+    let answer = history(state_root, query);
+    (answer.status == 200).then_some((etag, answer.body))
+}
+
 /// The Events list as `route` answers it and the `ETag` it gives, for a page that carries the
 /// list it asks for; `None` unless the answer is a 200, which is the only one that has an `ETag`.
 pub(crate) fn events_with_etag(state_root: &Path, query: &Query) -> Option<(String, Vec<u8>)> {
