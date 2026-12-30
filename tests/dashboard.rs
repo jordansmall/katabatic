@@ -16616,3 +16616,59 @@ fn a_refusal_this_build_has_no_word_for_is_unknown_beside_the_word_it_was_writte
         );
     }
 }
+
+/// The token in the app page's `katabatic-token` meta element, if it has one.
+fn app_page_token(dashboard: &Dashboard) -> Option<String> {
+    let page = body_of(&dashboard.get("/events")).to_string();
+    let rest = page
+        .split_once("<meta name=\"katabatic-token\" content=\"")?
+        .1;
+    Some(rest.split_once('"')?.0.to_string())
+}
+
+#[test]
+fn with_actions_on_the_apps_page_carries_the_form_pages_token_in_a_meta_element() {
+    let root = scratch("app-token");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = app_page_token(&dashboard).expect("no katabatic-token meta element");
+    assert_eq!(token, page_token(&dashboard));
+    let page = dashboard.get("/events");
+    let page = body_of(&page);
+    assert!(
+        page.find("katabatic-token").unwrap() < page.find("</head>").unwrap(),
+        "{page}"
+    );
+    let response = post_json(
+        &dashboard,
+        "/api/v0/abort",
+        &json_headers(&dashboard, &token),
+        &format!("{{\"child\":\"{}\"}}", child_id_of(7)),
+    );
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+}
+
+#[test]
+fn with_actions_off_the_apps_page_has_no_token_element() {
+    let root = scratch("app-no-token");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, false);
+    let response = dashboard.get("/events");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    assert!(!response.contains("katabatic-token"), "{response}");
+}
+
+#[test]
+fn the_token_is_in_no_polled_resource_nor_the_inlined_live_block() {
+    let root = scratch("app-token-unpolled");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = app_page_token(&dashboard).expect("no katabatic-token meta element");
+    for path in ["/api/v0/live", "/api/v0/events", "/api/v0/requests/req-1"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{path}: {response}");
+        assert!(!response.contains(&token), "{path}: {response}");
+    }
+    let page = dashboard.get("/events");
+    assert!(!live_block(body_of(&page)).contains(&token), "{page}");
+}
