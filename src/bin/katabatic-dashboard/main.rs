@@ -22,6 +22,7 @@ mod readable;
 mod settings;
 mod style;
 mod usage;
+mod version;
 mod wording;
 
 use std::io::Write;

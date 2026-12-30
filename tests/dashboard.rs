@@ -15508,3 +15508,284 @@ fn a_refused_method_under_the_api_still_names_the_build_and_answers_in_json() {
         assert!(response.contains("method-not-allowed"), "{response}");
     }
 }
+
+/// A strong entity tag: a quoted run of hex digits, with no `W/`.
+fn etag_of(response: &str) -> &str {
+    let tag = header_of(response, "ETag").unwrap_or_else(|| panic!("no ETag: {response}"));
+    assert!(
+        tag.len() > 2
+            && tag.starts_with('"')
+            && tag.ends_with('"')
+            && tag[1..tag.len() - 1].bytes().all(|b| b.is_ascii_hexdigit()),
+        "{tag}"
+    );
+    tag
+}
+
+#[test]
+fn live_and_events_answer_a_strong_etag() {
+    let root = scratch("api-etag");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/api/v0/live", "/api/v0/events"] {
+        let response = dashboard.get(path);
+        assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+        etag_of(&response);
+    }
+    // Only the two resources that change are versioned.
+    assert!(
+        header_of(&dashboard.get("/api/v0/openapi.json"), "ETag").is_none(),
+        "the OpenAPI document is not versioned"
+    );
+}
+
+/// A GET of `path` that says it already holds `if_none_match`.
+fn conditional_get(dashboard: &Dashboard, path: &str, if_none_match: &str) -> String {
+    dashboard.request(&format!(
+        "GET {path} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         If-None-Match: {if_none_match}\r\n\r\n"
+    ))
+}
+
+#[test]
+fn a_request_holding_the_current_etag_is_answered_not_modified_with_no_body() {
+    let root = scratch("api-not-modified");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/api/v0/live", "/api/v0/events"] {
+        let tag = etag_of(&dashboard.get(path)).to_string();
+
+        let response = conditional_get(&dashboard, path, &tag);
+
+        assert!(
+            response.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+            "{response}"
+        );
+        assert_eq!(header_of(&response, "ETag"), Some(tag.as_str()));
+        assert!(
+            header_of(&response, "X-Katabatic-Build").is_some(),
+            "{response}"
+        );
+        assert!(
+            header_of(&response, "Content-Length").is_none(),
+            "{response}"
+        );
+        assert!(header_of(&response, "Content-Type").is_none(), "{response}");
+        assert_eq!(body_of(&response), "", "{response}");
+    }
+}
+
+#[test]
+fn a_head_holding_the_current_etag_is_answered_not_modified_too() {
+    let root = scratch("api-head-not-modified");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/events")).to_string();
+
+    let response = dashboard.request(&format!(
+        "HEAD /api/v0/events HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\
+         If-None-Match: {tag}\r\n\r\n"
+    ));
+
+    assert!(
+        response.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+        "{response}"
+    );
+    assert_eq!(header_of(&response, "ETag"), Some(tag.as_str()));
+    assert_eq!(body_of(&response), "");
+}
+
+#[test]
+fn an_if_none_match_that_does_not_name_the_current_etag_gets_the_whole_answer() {
+    let root = scratch("api-etag-other");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/events")).to_string();
+    let current = &tag[1..tag.len() - 1];
+
+    for other in [
+        "\"0000000000000000\"".to_string(),
+        format!("\"x{current}\""),
+        // Unquoted is no entity tag at all.
+        current.to_string(),
+        String::new(),
+    ] {
+        let response = conditional_get(&dashboard, "/api/v0/events", &other);
+        assert!(
+            response.starts_with("HTTP/1.1 200 OK\r\n"),
+            "{other}: {response}"
+        );
+        assert_eq!(header_of(&response, "ETag"), Some(tag.as_str()));
+        assert!(body_of(&response).contains("child-ended"), "{response}");
+    }
+    // Held among others, as a weak tag, or as anything at all.
+    for held in [
+        format!("\"0000000000000000\", {tag}"),
+        format!("\"1\",{tag},\"2\""),
+        format!("W/{tag}"),
+        "*".to_string(),
+    ] {
+        let response = conditional_get(&dashboard, "/api/v0/events", &held);
+        assert!(
+            response.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+            "{held}: {response}"
+        );
+    }
+}
+
+/// Sets the mtime of `status.json` without touching what it says.
+fn set_status_mtime(root: &Path, to: SystemTime) {
+    fs::File::options()
+        .write(true)
+        .open(root.join("status.json"))
+        .unwrap()
+        .set_modified(to)
+        .unwrap();
+}
+
+#[test]
+fn the_etags_move_when_the_status_file_is_rewritten_or_touched() {
+    let root = scratch("api-etag-status");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let status = status_with(2, vec![idle_slot(0), idle_slot(1)]);
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    set_status_mtime(&root, UNIX_EPOCH + Duration::from_secs(1_767_323_045));
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tags = |dashboard: &Dashboard| {
+        ["/api/v0/live", "/api/v0/events"].map(|path| etag_of(&dashboard.get(path)).to_string())
+    };
+    let before = tags(&dashboard);
+    assert_eq!(
+        before,
+        tags(&dashboard),
+        "nothing changed, so neither does a tag"
+    );
+
+    // Same bytes, only the mtime moves.
+    set_status_mtime(&root, UNIX_EPOCH + Duration::from_secs(1_767_323_100));
+    let touched = tags(&dashboard);
+    for (old, new) in before.iter().zip(&touched) {
+        assert_ne!(old, new);
+    }
+
+    // The writer's own rewrite, as the same document of the same size.
+    status::write(&root, fixed_status_time(), &status).unwrap();
+    set_status_mtime(&root, UNIX_EPOCH + Duration::from_secs(1_767_323_100));
+    for (old, new) in touched.iter().zip(&tags(&dashboard)) {
+        assert_ne!(old, new);
+    }
+}
+
+#[test]
+fn the_etags_move_when_an_event_is_recorded_and_not_before() {
+    let root = scratch("api-etag-event");
+    let resumed = |project: &str| Event::Resumed {
+        project: project.into(),
+    };
+    seed_events(&root, &[("2026-01-02T05:00:00Z", resumed("a"))]);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tags = |dashboard: &Dashboard| {
+        ["/api/v0/live", "/api/v0/events"].map(|path| etag_of(&dashboard.get(path)).to_string())
+    };
+    let first = tags(&dashboard);
+    assert_eq!(first, tags(&dashboard));
+
+    // With the writer gone, the database is read as it lies in its file.
+    seed_events(&root, &[("2026-01-02T05:00:01Z", resumed("b"))]);
+    let second = tags(&dashboard);
+    for (old, new) in first.iter().zip(&second) {
+        assert_ne!(old, new);
+    }
+
+    // With a writer still holding it open, a commit lands in the `-wal` first.
+    let mut writer = Writer::new(&root, Vec::new()).unwrap();
+    let held = tags(&dashboard);
+    writer
+        .write(
+            parse_rfc3339("2026-01-02T05:00:02Z").unwrap(),
+            &resumed("c"),
+        )
+        .unwrap();
+    let third = tags(&dashboard);
+    for (old, new) in held.iter().zip(&third) {
+        assert_ne!(old, new);
+    }
+    assert_eq!(third, tags(&dashboard));
+}
+
+#[test]
+fn not_modified_answers_keep_the_connection_open_for_the_next_request() {
+    let root = scratch("api-etag-keep-alive");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let tag = etag_of(&dashboard.get("/api/v0/events")).to_string();
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    let ask =
+        format!("GET /api/v0/events HTTP/1.1\r\nHost: localhost\r\nIf-None-Match: {tag}\r\n\r\n");
+    for _ in 0..3 {
+        stream.write_all(ask.as_bytes()).unwrap();
+        // The head is the whole answer, so reading to its end cannot wait on a body.
+        let mut answer = Vec::new();
+        while !answer.ends_with(b"\r\n\r\n") {
+            let mut byte = [0u8; 1];
+            stream.read_exact(&mut byte).unwrap();
+            answer.push(byte[0]);
+        }
+        let answer = String::from_utf8(answer).unwrap();
+        assert!(
+            answer.starts_with("HTTP/1.1 304 Not Modified\r\n"),
+            "{answer}"
+        );
+        assert_eq!(
+            header_of(&answer, "Connection"),
+            Some("keep-alive"),
+            "{answer}"
+        );
+    }
+}
+
+#[test]
+fn reading_a_version_writes_nothing_under_the_state_root() {
+    let root = scratch("api-etag-read-only");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    status::write(
+        &root,
+        fixed_status_time(),
+        &status_with(1, vec![idle_slot(0)]),
+    )
+    .unwrap();
+    let before = tree(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for path in ["/api/v0/live", "/api/v0/events"] {
+        let tag = etag_of(&dashboard.get(path)).to_string();
+        assert!(
+            conditional_get(&dashboard, path, &tag).starts_with("HTTP/1.1 304"),
+            "{path}"
+        );
+    }
+    assert_eq!(tree(&root), before);
+}

@@ -21,6 +21,7 @@ use crate::read_model::{
     self, FeedEntry, FeedFilter, ReadModel, Reading, Unavailable, unix_seconds,
 };
 use crate::usage;
+use crate::version;
 
 pub fn is_api_path(path: &str) -> bool {
     path == "/api/v0" || path.starts_with("/api/v0/")
@@ -40,16 +41,37 @@ pub fn route(
     path: &str,
     query: &Query,
     actions: &Actions,
+    if_none_match: Option<&str>,
     now: SystemTime,
 ) -> Response {
-    let response = match path {
-        "/api/v0/events" => events(state_root, query),
-        "/api/v0/live" => live(state_root, actions, now),
-        // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
-        // Dashboard as a single-page app over its own private API).
-        "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
-        _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+    let version = match path {
+        "/api/v0/events" => Some(version::events(state_root)),
+        "/api/v0/live" => Some(version::live(state_root, now)),
+        _ => None,
     };
+    // Decided before the body is built, so a client that holds the version costs no more than
+    // reading it.
+    let held = version
+        .as_ref()
+        .zip(if_none_match)
+        .is_some_and(|(version, held)| version.is_named_by(held));
+    let mut response = if held {
+        Response::not_modified()
+    } else {
+        match path {
+            "/api/v0/events" => events(state_root, query),
+            "/api/v0/live" => live(state_root, actions, now),
+            // Hand-written, and served as it is: nothing is generated from it (ADR 0011, the
+            // Dashboard as a single-page app over its own private API).
+            "/api/v0/openapi.json" => Response::json_text(200, include_str!("openapi.json")),
+            _ => Response::json(404, &serde_json::json!({ "error": "not-found" })),
+        }
+    };
+    if let Some(version) = version
+        && matches!(response.status, 200 | 304)
+    {
+        response.headers.push(("ETag", version.tag()));
+    }
     // Stable within one build, so a client that sees it change knows a new build is serving.
     named_by_build(response)
 }

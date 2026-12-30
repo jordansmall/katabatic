@@ -33,13 +33,14 @@ pub fn route(
     query: &str,
     range: Option<&str>,
     readable: bool,
+    if_none_match: Option<&str>,
     actions: &Actions,
     now: SystemTime,
 ) -> Response {
     let query = Query::parse(query).with_default_look(default_look);
     match path {
         _ if api::is_api_path(path) => {
-            api::route(state_root, path, &query, actions, now)
+            api::route(state_root, path, &query, actions, if_none_match, now)
         }
         "/" => root(state_root, &query, actions, now),
         "/projects" => {
@@ -782,6 +783,7 @@ mod tests {
                 "",
                 None,
                 false,
+                None,
                 &Actions::off(),
                 now,
             );
@@ -812,6 +814,7 @@ mod tests {
                 "/api/v0/live",
                 &Query::parse(""),
                 &Actions::off(),
+                None,
                 now,
             )
             .body,

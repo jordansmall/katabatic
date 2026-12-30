@@ -1092,6 +1092,41 @@ impl ReadModel {
         self.any_event("SELECT 1 FROM events_v1 WHERE id = ?1", id)
     }
 
+    /// The greatest event identity, the newest because ids are issued increasing (UUIDv7); `None`
+    /// for an empty database. It is a seek, not a scan, so it is cheap to ask on every request.
+    pub fn newest_event(&self) -> Result<Option<String>, Unavailable> {
+        self.db
+            .query_row("SELECT max(id) FROM events_v1", [], |row| row.get(0))
+            .map_err(unreadable)
+    }
+
+    /// Whether any Child's span reaches `from` (Unix seconds) or later, so that a usage read with
+    /// a window ending after `from` has a bucket whose figures move with the clock. The same three
+    /// arms as `spans_sql`, each a seek, and a superset of what it counts: a leftover-closed row
+    /// closed before `from` is taken only while it reads as running or its reconciled end reaches
+    /// `from`.
+    pub fn has_span_since(&self, from: i64) -> Result<bool, Unavailable> {
+        let from = rfc3339(UNIX_EPOCH + Duration::from_secs(u64::try_from(from).unwrap_or(0)))
+            .unwrap_or_default();
+        let live = "started_at IS NOT NULL AND project IS NOT NULL";
+        let (state, ended_at) = (reconciled_state(), reconciled_end());
+        self.db
+            .query_row(
+                &format!(
+                    "SELECT EXISTS (SELECT 1 FROM children_v1 WHERE {live} AND state = 'running')
+                         OR EXISTS (SELECT 1 FROM children_v1
+                                    WHERE {live} AND state = 'ended' AND ended_at >= ?1)
+                         OR EXISTS (SELECT 1 FROM children_v1 c
+                                    WHERE c.started_at IS NOT NULL AND c.project IS NOT NULL
+                                      AND c.ended_by = 'leftover' AND c.ended_at < ?1
+                                      AND ({state} = 'running' OR {ended_at} >= ?1))"
+                ),
+                [from],
+                |row| row.get(0),
+            )
+            .map_err(unreadable)
+    }
+
     /// Whether any event row names the Project `name`: the whole table, not just a page of it.
     fn has_project(&self, name: &str) -> Result<bool, Unavailable> {
         self.any_event("SELECT 1 FROM events_v1 WHERE project = ?1 LIMIT 1", name)
