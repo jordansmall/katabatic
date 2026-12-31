@@ -9,6 +9,7 @@ import { paletteSlot } from './events-page.ts';
 import { ledgerWithoutChild, type PageQuery } from './query.ts';
 import { sentence, timeText, type Link, type Phrase } from './sentences.ts';
 import { clockMoment, type Moment } from './times.ts';
+import { ciHref, repositoryOf } from './tracker.ts';
 import { compactDuration } from '../wording.ts';
 
 // A word a newer build may have another of; `written` is given only when it is as plain as a cause's word.
@@ -52,7 +53,8 @@ export type Tone = 'success' | 'neutral' | 'failure';
 
 /** What one line of the Child's facts says; `text` is what it reads as, whatever else the kind carries. */
 export type ChildFact = { label: string; text: string } & (
-  | { kind: 'text' }
+  /** `href` is where the fact is on the Project's Tracker, when it has pages to link to. */
+  | { kind: 'text'; href: string | null }
   | { kind: 'project'; colour: number }
   /** `tone` is none while the Child runs. */
   | { kind: 'outcome'; tone: Tone | null }
@@ -168,12 +170,13 @@ export const ledgerLogsView = (child: Child, query: PageQuery): ChildLogs =>
 export function childView(child: Child, query: PageQuery, now: number, zone?: string): ChildView {
   const started = child.started === null ? null : momentOf(child.started, zone);
   const ended = child.ended === null ? null : momentOf(child.ended, zone);
-  const text = (label: string, value: string | number | null): ChildFact => ({ label, kind: 'text', text: orNone(value) });
+  const repository = repositoryOf(child.tracker);
+  const text = (label: string, value: string | number | null, href: string | null = null): ChildFact => ({ label, kind: 'text', text: orNone(value), href });
   const colour = paletteSlot(child.project);
   const facts: ChildFact[] = [
     { label: 'Project', kind: 'project', text: child.project, colour },
     text('Kind', child.kind === null ? null : wordText(child.kind)),
-    text('Issue', child.issue),
+    text('Issue', child.issue, repository === null || child.issue === null ? null : `${repository}/issues/${child.issue}`),
     text('Slot', child.slot),
     child.result === null
       ? { label: 'Outcome', kind: 'outcome', text: 'none yet: this Child is still running', tone: null }
@@ -183,8 +186,8 @@ export function childView(child: Child, query: PageQuery, now: number, zone?: st
     { label: 'Started', kind: 'time', text: started?.text ?? 'unknown', moment: started },
     { label: 'Ended', kind: 'time', text: ended?.text ?? 'unknown', moment: ended },
     text('Duration', durationText(child, now)),
-    ...(child.ciWait === null ? [] : [text('CI', ciText(child.ciWait))]),
-    text('Pull request', child.pr === null ? null : `#${child.pr}`),
+    ...(child.ciWait === null ? [] : [text('CI', ciText(child.ciWait), ciHref(repository, child.ciWait))]),
+    text('Pull request', child.pr === null ? null : `#${child.pr}`, repository === null || child.pr === null ? null : `${repository}/pull/${child.pr}`),
   ];
   const title = `Child ${child.number} of ${child.project}`;
   const rows = child.imageBuilds.flatMap((entry) => imageBuildRow(entry, zone) ?? []);

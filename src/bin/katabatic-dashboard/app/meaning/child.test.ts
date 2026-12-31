@@ -136,6 +136,39 @@ test('what a Child waits on is the run if it is known, else its pull request, el
   assert.equal(waiting({ pr: null, run: null }), 'waiting on CI');
 });
 
+const factOf = (child: object, label: string): any =>
+  childView(decodeChild(child), parseQuery(''), NOW, 'UTC').facts.find((fact) => fact.label === label);
+
+test('with a GitHub Tracker, the Issue and the Pull request link to its pages', () => {
+  const ended = fixture('child.ended');
+  assert.deepEqual([factOf(ended, 'Issue').text, factOf(ended, 'Issue').href], ['212', 'https://github.com/owner/repo/issues/212']);
+  assert.deepEqual([factOf(ended, 'Pull request').text, factOf(ended, 'Pull request').href], ['#41', 'https://github.com/owner/repo/pull/41']);
+});
+
+test('with a GitHub Tracker, the CI wait links the run if it is known, else its pull request, else is plain', () => {
+  const github = { name: 'github', scope: 'owner/repo' };
+  const href = (ciWait: object): string | null => factOf({ ...fixture('child.running'), tracker: github, ciWait }, 'CI').href;
+  assert.equal(href({ pr: 41, run: 907 }), 'https://github.com/owner/repo/actions/runs/907');
+  assert.equal(href({ pr: null, run: 907 }), 'https://github.com/owner/repo/actions/runs/907');
+  assert.equal(href({ pr: 41, run: null }), 'https://github.com/owner/repo/pull/41');
+  assert.equal(href({ pr: null, run: null }), null);
+});
+
+test('without a Tracker that has pages to link to, no fact links and the words are as ever', () => {
+  const links = (child: object): unknown[] =>
+    childView(decodeChild(child), parseQuery(''), NOW, 'UTC').facts.flatMap((fact) => (fact.kind === 'text' ? [[fact.label, fact.text, fact.href]] : []));
+  const base = { ...fixture('child.ended'), ciWait: { pr: 41, run: 907 } };
+  const linked = links(base);
+  for (const tracker of [null, { name: 'gitlab', scope: 'owner/repo' }, { name: 'github', scope: 'owner/repo/extra' }, { name: 'github', scope: '../repo' }]) {
+    const unlinked = links({ ...base, tracker });
+    assert.deepEqual(unlinked, (linked as unknown[][]).map(([label, text]) => [label, text, null]));
+  }
+  assert.deepEqual(
+    (linked as unknown[][]).filter(([, , href]) => href !== null).map(([label]) => label),
+    ['Issue', 'CI', 'Pull request'],
+  );
+});
+
 test('the Box image builds are lines of time and sentence, under their heading, without a link back to this Child', () => {
   const view = childView(decodeChild(fixture('child.ended')), parseQuery(''), NOW, 'UTC');
   assert.deepEqual(view.imageBuilds, {
