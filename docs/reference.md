@@ -4019,12 +4019,13 @@ instance to read what happened after a crash.
   is not http or https (the link sits above the card's own link, never inside
   it), `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
-  (else the status file's `started`), right-aligned in a compact form: `45s`,
-  `20m`, `1h 52m`. Seconds also show under ten minutes (`5m 30s`), and days
-  take over from hours past 48 (`2d 2h`). Under that line is a faded peek at
-  the last three lines of its Child log, indented to the Project's name, read
-  from at most the last 4 KiB of the file and escaped; a Child with no Child
-  log yet, or one that cannot be read or is blank, has none. The peek is
+  (else the status file's `started`), right-aligned in the same form as
+  History's duration: seconds under a minute (`45s`), then whole minutes
+  (`12m`), then hours with two-digit minutes (`1h 05m`). Under that line
+  is a faded peek at the last three lines of its Child log, indented to the
+  Project's name, read from at most the last 4 KiB of the file and escaped;
+  a Child with no Child log yet, or one that cannot be read or is blank, has
+  none. The peek is
   taken from the Live view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
   when its Project's `tracker.name` in the status file is `github`, the
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
@@ -4372,13 +4373,13 @@ instance to read what happened after a crash.
   Issue, Slot, Outcome (in History's tone; `none yet: this Child is still
   running` while it has no end), Note, Why, Started and Ended (as `YYYY-MM-DD
   HH:MM` in the browser's own time zone, the exact time on hover; `unknown`
-  for a time it has not or that does not read), Duration (in the compact
-  form; `still running` and for how long, while it has no end), then, only
-  while it waits on CI (it has no end, and its newest `box-started` or
-  `waiting-on-ci` is a
-  `waiting-on-ci`), a `CI` line: `waiting on CI run <run>`, else `waiting on
-  CI for its PR #<pr>`, else plain `waiting on CI`; and the pull request as
-  `#<pr>`. The pull request and the CI run are given by number, not linked.
+  for a time it has not or that does not read), Duration (in the same form
+  as a Running card's; `still running` and for how long, while it has no
+  end), then, only while it waits on CI (it has no end, and its newest
+  `box-started` or `waiting-on-ci` is a `waiting-on-ci`), a `CI` line:
+  `waiting on CI run <run>`, else `waiting on CI for its PR #<pr>`, else
+  plain `waiting on CI`; and the pull request as `#<pr>`. The pull request
+  and the CI run are given by number, not linked.
   Below them, a Child that built its own Box image lists its `image-build-started`
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.
