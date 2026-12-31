@@ -5,7 +5,7 @@ import { freezable, pageNow } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { loadHistory, readHistory } from './data/history.ts';
 import { readLive } from './data/live.ts';
-import { createPoller, type Snapshot } from './data/poller.ts';
+import { createPoller } from './data/poller.ts';
 import { loadProjects, readProjects } from './data/projects.ts';
 import type { ChildAnswer } from './data/child.ts';
 import { createPauses } from './data/pauses.ts';
@@ -91,10 +91,6 @@ const askRequest = (kind: RequestKind, target: string): void => void requests?.a
 const pauses = token === null ? null : createPauses({ token, now: () => Date.now(), live: () => poller.snapshot().live, changed: () => draw() });
 const changePause = (action: PauseAction, project: string): void => void pauses?.change(action, project);
 
-// The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
-let heard = pageNow();
-let heardLive: Snapshot['live'] = poller.snapshot().live;
-
 // Whether the bar for a wait on a page is drawn; see `waitStarted`.
 let barOn = false;
 
@@ -102,14 +98,10 @@ function draw(): void {
   if (!root) return;
   const snapshot = poller.snapshot();
   const at = clock(snapshot.updated);
-  if (snapshot.live !== heardLive) {
-    heardLive = snapshot.live;
-    heard = at;
-  }
   // The feed's links are built from `query`, so a change to it shows at the next draw.
   // An answer to a pause or resume is shown until the Live view catches up; the poller's own snapshot is left as it is.
   const shown = snapshot.live === null || pauses === null ? snapshot : { ...snapshot, live: pauses.apply(snapshot.live) };
-  const view = pageView(shown, query, at, heard, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
+  const view = pageView(shown, query, at, inForce, defaultLook, shownPath ?? ownPath(location.pathname));
   // A Child that is not there is the app's "no such page", as an address with no page is.
   const missing = shownPath === null || view.child?.kind === 'missing';
   if (shownPath !== null) document.title = view.title;

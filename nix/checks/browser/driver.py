@@ -2980,7 +2980,7 @@ def test_history_and_events_cells_wrap_instead_of_cutting_text_off(harness):
                 assert len(set(lefts)) > 1, f"{path} at {width}px lost its columns: lefts {lefts}"
 
 
-# The header's controls: nav links, status age, UTC note, the theme control and the Look menu's
+# The header's controls: nav links, the theme control and the Look menu's
 # summary. Entries inside the menu's list are checked separately, once it is open.
 HEADER_CONTROLS = """() => [...document.querySelectorAll(
     'header a, header p, header summary, header [role=img]')]
@@ -3010,8 +3010,9 @@ def test_every_header_control_is_reachable_at_320_pixels(harness):
     with_status = harness.state_root("header")
     without_status = harness.state_root("header-without-status")
     (without_status.path / "status.json").unlink()
-    # Without the status file there is no status age, so one control fewer.
-    for root, least_controls in ((with_status, 6), (without_status, 5)):
+    # Three nav links, the Look summary, and the theme control's `p` and its link or image.
+    least_controls = 6
+    for root in (with_status, without_status):
         url = harness.serve(root)
         for spacing in (False, True):
             page = harness.page(width=320)

@@ -1,10 +1,9 @@
-// What sits around a page on every page: the nav, the Look menu, the theme control, the status
-// file's age line, and the words for an Events database that cannot be read.
+// What sits around a page on every page: the nav, the Look menu, the theme control,
+// and the words for an Events database that cannot be read.
 
 import { LOOK_VALUES, ONE_SIDED, type Theme } from './appearance.ts';
-import type { StatusFile, UnavailableCase } from './live.ts';
+import type { UnavailableCase } from './live.ts';
 import type { PageQuery } from './query.ts';
-import { agoMoment, type Moment } from './times.ts';
 
 export type NavLink = { text: string; href: string; current: boolean };
 export type NavEntry = 'ledger' | 'projects' | 'events';
@@ -86,19 +85,6 @@ export function themeControl({ look, theme }: InForce): ThemeControl {
   return { kind: 'switch', theme, name: `Theme: ${THEME_NAMES[theme]}. Switch to ${THEME_NAMES[next]}`, next };
 }
 
-export type AgeLine = { text: string; moment: Moment | null };
-
-/**
- * The status file's age line; `null` when there is no status to date. The age is the server's, so a
- * browser clock that is off does not show; `now` serves only where the server gave no age.
- */
-export function statusAge(status: StatusFile, now: number, zone?: string): AgeLine | null {
-  if ('unreadable' in status) return null;
-  if (status.written === null) return { text: 'Status written at an unknown time', moment: null };
-  const moment = agoMoment(status.written, status.age === null ? now : status.written + status.age, zone);
-  return { text: `Status written ${moment.text}`, moment };
-}
-
 /** Words with a part that is a name in code, as the Events database's views are. */
 export type Explanation = (string | { code: string })[];
 
@@ -121,22 +107,18 @@ export function eventsUnavailable(why: UnavailableCase): Explanation {
   }
 }
 
-export type PageHeader = { nav: NavLink[]; age: AgeLine | null; look: LookMenu; theme: ThemeControl };
+export type PageHeader = { nav: NavLink[]; look: LookMenu; theme: ThemeControl };
 
-/** What sits above a page; `status` is the Live view's, `null` while there is none yet. */
+/** What sits above a page. */
 export function pageHeader(
   path: string,
   query: PageQuery,
-  status: StatusFile | null,
-  now: number,
-  zone: string | undefined,
   current: NavEntry | null,
   inForce: InForce,
   defaultLook: string,
 ): PageHeader {
   return {
     nav: navLinks(query, current),
-    age: status === null ? null : statusAge(status, now, zone),
     // The Events, Projects, Child and Ledger pages read their theme from storage, so a `theme` in a link would be dead.
     look: lookMenu(path, current === 'events' || current === 'projects' || path.startsWith('/child/') || current === 'ledger' ? query.without('theme') : query, inForce.look, defaultLook),
     theme: themeControl(inForce),
@@ -156,7 +138,7 @@ export const eventsRefused = (why: 'unreadable' | 'failed'): string =>
     why === 'unreadable' ? 'answered in a form this page does not understand' : 'did not answer'
   }.`;
 
-/** Said beside the status age while the page cannot reach the server and shows what it last knew. */
+/** Said in the header while the page cannot reach the server and shows what it last knew. */
 export const notCurrent = 'Not current: the Dashboard cannot be reached, so this is what was last known.';
 
 /** Said in place of `notCurrent` once a newer build is serving, or the server answers in a form this build cannot read. */
