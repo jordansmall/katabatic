@@ -3975,8 +3975,9 @@ instance to read what happened after a crash.
   above zero) and `idle`. A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme` and `live`; a name that is not plain is not
   linked.
-  A busy Slot's card, a Running card's run line and a History row link to the
-  Child's page, `/child/<id>`, where the logs are. A live Child's identity
+  A busy Slot's card and a History row link to the Child's page,
+  `/child/<id>`, where the logs are. A Running card's run line opens the Child
+  on the Ledger instead (below). A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
@@ -4010,8 +4011,9 @@ instance to read what happened after a crash.
   of eight colours, chosen from its name alone.
   Under that comes Running: a card for every Child holding a Slot, one an
   earlier Katabatic left behind included, oldest start first, and its run
-  line is the card's link; with actions on, each also offers an abort, a
-  glyph at the end of its run line (see below). Its line names the Project by its coloured dot, the
+  line is the card's link, to the Ledger with that Child open; with actions
+  on, each also offers an abort, a glyph at the end of its run line (see
+  below). Its line names the Project by its coloured dot, the
   issue and kind (`claiming` and the kind before it has an issue), the Pass
   or the build in the same words as its Slot card (a chip, absent where the
   Slot card names neither), `waiting on CI` while the Slot card says so,
@@ -4030,11 +4032,23 @@ instance to read what happened after a crash.
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
   other Tracker, or when the status file names none, it stays a plain
   `#<number>`. History's issue links the same way, while the Slots' cards and
-  the Events page keep it plain. The card's link is named `Open Child`; where the run line holds
-  another link or the abort, the card's link is stretched over the card from
-  beside the line, under them. When no Slot is busy it says
-  `Nothing is running.` The page follows the system's light or dark setting
-  unless the reader has chosen a theme (below).
+  the Events page keep it plain. The card's link is named `Open Child log`;
+  where the run line holds another link or the abort, the card's link is
+  stretched over the card from beside the line, under them. It goes to the
+  Ledger with `open=<id>`, the page's other query parameters kept but `tab`,
+  and the page moves there in place, without a reload. With `open` naming that
+  Child, its logs are drawn beneath its card, as on the Child's page (below):
+  a tab for the Child log and each Pass log (`tab`), the link between the
+  readable and as written views (`log`), and `Close`, which goes back to the
+  Ledger without `open` and `tab`. The open log follows the Child live as it
+  does there, and moving between its tabs or views keeps the Ledger in place.
+  The open card's link is named `Close Child log` and does the same as
+  `Close`. The issue link and the abort on the run line work as before. An
+  `open` that names no Child on a card, or is not plain (`A-Za-z0-9-._~:`),
+  opens nothing and the Ledger is drawn as usual; a bookmarked `/?open=<id>`
+  opens that Child. When no Slot is busy it says `Nothing is running.` The
+  page follows the system's light or dark setting unless the reader has chosen
+  a theme (below).
   The header's switch cycles Auto, Light, Dark. It is a small pill showing an
   icon of the current setting, an inline line drawing in the text colour: a
   half-filled circle for Auto, a sun for Light and a moon for Dark. Its
@@ -4383,7 +4397,9 @@ instance to read what happened after a crash.
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.
   Absent facts read `none` or `unknown`. The Child log and the Pass logs
-  are in a section of their own, `Open Child`: a tab for each, `0` being the
+  are in a section of their own, `Open Child` (the Ledger draws the same
+  section beneath the open Child's Running card, its links kept on the Ledger
+  and with `open`): a tab for each, `0` being the
   Child log, linking to the page itself with `tab=<n>` and the query kept (a
   value that is not plain digits or names no tab selects the Child log), and
   the log of the selected tab: its last 64 KiB as escaped plain text, from the
@@ -5190,14 +5206,17 @@ timed refresh, that a refresh leaves unchanged cards and rows alone while their
 siblings change, that a Child starting or finishing inserts or removes only its
 own Running card, that a Slot taken and freed replaces only its own card, that
 a Running card whose log changes does not fade, that a Running card's link
-covers its line and not its peek, and that `Older` pages History in place. With
-actions off it checks that the Ledger offers no control and carries no token.
-With actions on it checks that Abort opens its dialog modally and sends nothing
-until `Abort this Child` is pressed, that Escape and `Cancel` return focus to
-the glyph, that a timed refresh leaves an open dialog open with focus inside
-it, that a Child finishing takes its dialog with its card, that the glyph is
-reached, opened and confirmed by keyboard and stays at the end of a wrapped run
-line at 320 pixels, and that the card's mark is announced and follows the
+covers its line and not its peek, that `Older` pages History in place, that a
+Running card opens its Child's logs beneath it without a reload and `Close` or
+the card's link shuts them, that the open log follows its file as it grows, and
+that a bookmarked `open` opens its Child while an unknown one opens nothing.
+With actions off it checks that the Ledger offers no control and carries no
+token. With actions on it checks that Abort opens its dialog modally and sends
+nothing until `Abort this Child` is pressed, that Escape and `Cancel` return
+focus to the glyph, that a timed refresh leaves an open dialog open with focus
+inside it, that a Child finishing takes its dialog with its card, that the glyph
+is reached, opened and confirmed by keyboard and stays at the end of a wrapped
+run line at 320 pixels, and that the card's mark is announced and follows the
 Request: pending at once with the glyph unavailable, then taken up, refused with
 its reason or stale, with a failed ask's reason shown too, while Katabatic is
 not running included.
