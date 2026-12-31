@@ -2450,3 +2450,124 @@ fn a_running_child_that_waited_on_ci_has_that_pr() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn a_child_ended_with_no_pr_keeps_the_pr_its_pr_merged_named() {
+    let root = scratch("ended-keeps-merged-pr");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    // Only a `pr-merged` that creates the row records its PR, so it comes first.
+    let mut merged = pr_merged(Some("child-a"), "alpha", "#12");
+    if let Event::PrMerged { pr_url, .. } = &mut merged {
+        *pr_url = Some("https://example.test/pr/merged".into());
+    }
+    writer.write_as("e1", at(), &merged).unwrap();
+    writer
+        .write_as("e2", after(2), &ended_on("alpha", "child-a", None))
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_url").as_deref(),
+        Some("https://example.test/pr/merged")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn started_recover(child_id: &str) -> Event {
+    let mut event = started(Some(child_id));
+    if let Event::ChildStarted { kind, .. } = &mut event {
+        *kind = "recover".into();
+    }
+    event
+}
+
+fn waiting_on_ci_for(child_id: &str, issue: &str, pr_url: &str) -> Event {
+    let mut event = waiting_on_ci(Some(child_id), pr_url);
+    if let Event::WaitingOnCi { issue: i, .. } = &mut event {
+        *i = issue.into();
+    }
+    event
+}
+
+#[test]
+fn a_recover_child_that_waited_on_ci_keeps_that_pr_when_it_ends_with_none() {
+    let root = scratch("recover-ci-pr");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started_recover("child-a"))
+        .unwrap();
+    writer
+        .write_as(
+            "e2",
+            after(1),
+            &waiting_on_ci_for("child-a", "#12", "https://example.test/pr/9"),
+        )
+        .unwrap();
+    writer
+        .write_as("e3", after(2), &ended_on("alpha", "child-a", None))
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_url").as_deref(),
+        Some("https://example.test/pr/9")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn the_pr_a_child_ended_with_wins_over_the_one_it_waited_on_in_either_order() {
+    let ci = |child_id: &str| waiting_on_ci_for(child_id, "#12", "https://example.test/pr/9");
+    let root = scratch("ended-pr-beats-ci-pr");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    for id in ["child-a", "child-b"] {
+        writer.write_as(id, at(), &started(Some(id))).unwrap();
+    }
+    let end = ended_on("alpha", "child-a", Some("https://example.test/pr/10"));
+    writer.write_as("a1", after(1), &ci("child-a")).unwrap();
+    writer.write_as("a2", after(2), &end).unwrap();
+    let end = ended_on("alpha", "child-b", Some("https://example.test/pr/10"));
+    writer.write_as("b1", after(1), &end).unwrap();
+    writer.write_as("b2", after(2), &ci("child-b")).unwrap();
+
+    for id in ["child-a", "child-b"] {
+        assert_eq!(
+            child::<Option<String>>(&root, id, "pr_url").as_deref(),
+            Some("https://example.test/pr/10"),
+            "{id}"
+        );
+    }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_late_pr_merged_skips_a_recover_child_that_only_waited_on_the_pr() {
+    let root = scratch("late-pr-merged-skips-recover");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    let pr = "https://example.test/pr/9";
+    writer
+        .write_as("s1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e1", after(1), &ended_on("alpha", "child-a", Some(pr)))
+        .unwrap();
+    writer
+        .write_as("s2", after(2), &started_recover("child-b"))
+        .unwrap();
+    writer
+        .write_as("w2", after(3), &waiting_on_ci_for("child-b", "#12", pr))
+        .unwrap();
+    writer
+        .write_as("e2", after(4), &ended_on("alpha", "child-b", None))
+        .unwrap();
+    writer
+        .write_as("late", after(100), &pr_merged(None, "alpha", "#12"))
+        .unwrap();
+
+    let merged = |id| child::<Option<String>>(&root, id, "pr_merged_at");
+    assert!(merged("child-a").is_some());
+    assert_eq!(merged("child-b"), None);
+    assert_eq!(
+        child::<Option<String>>(&root, "child-b", "pr_url").as_deref(),
+        Some(pr)
+    );
+    let _ = fs::remove_dir_all(&root);
+}
