@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { freezable } from './clock.ts';
+import { freezable, pageNow } from './clock.ts';
+
+test('the page clock gives whole epoch seconds, part-way through a second', () => {
+  assert.equal(pageNow(() => 1767405900318), 1767405900);
+});
 
 test('a clock runs until the page is updated, then keeps the moment it learned of it', () => {
   let time = 100;

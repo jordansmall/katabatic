@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { pageNow } from '../data/clock.ts';
 import { decodeLive, type Live } from './live.ts';
 import { ledgerView } from './ledger.ts';
 import { paletteSlot } from './events-page.ts';
@@ -211,6 +212,12 @@ test('a Running card says how long its Child has run, and the instant behind it'
   // A start in the future (a clock set back) is as recent as one can be.
   assert.equal(cardOf({ startedAt: NOW + 3600 })?.since?.text, '0s');
   assert.equal(cardOf({ startedAt: null })?.since, null);
+});
+
+test('a Running card never shows a fraction of a second, whatever moment the page is drawn at', () => {
+  const started = 1767405600;
+  const drawn = pageNow(() => (started + 7) * 1000 + 318);
+  assert.equal(cardOf({ startedAt: started }, 'busy', drawn)?.since?.text, '7s');
 });
 
 // a_running_card_says_waiting_on_ci_after_the_pass_and_links_the_run, a_running_card_links_the_pr_while_no_run_is_known,

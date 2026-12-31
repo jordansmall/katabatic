@@ -7,5 +7,5 @@ export function freezable(now: () => number): (frozen: boolean) => number {
   };
 }
 
-/** The page's clock, in epoch seconds; `read` gives epoch milliseconds. */
-export const pageNow = (read: () => number = Date.now): number => read() / 1000;
+/** Whole epoch seconds, floored so the page never runs ahead of a start; `read` gives ms. */
+export const pageNow = (read: () => number = Date.now): number => Math.floor(read() / 1000);
