@@ -1063,6 +1063,8 @@ struct ChildFacts {
     pr: Option<u64>,
     /// `null` unless it is waiting on CI.
     ci_wait: Option<LiveCiWait>,
+    /// `null` while the status file names no Tracker for its Project, or does not read.
+    tracker: Option<LiveTracker>,
     /// Its own image build events, oldest first, as the Events resource gives them.
     image_builds: Vec<Entry>,
     logs: ChildLogs,
@@ -1208,6 +1210,7 @@ fn child_facts(state_root: &Path, id: &str, now: SystemTime) -> Response {
             pr: page_number(&wait.pr_url),
             run: wait.run_url.as_deref().and_then(page_number),
         }),
+        tracker: trackers_of(state_root).remove(&child.project),
         image_builds,
         logs: ChildLogs {
             child: child.child_log.as_deref().map(|path| {
@@ -1359,24 +1362,7 @@ fn history(state_root: &Path, query: &Query) -> Response {
             }
         }
     }
-    let trackers = status_reader::read_tolerant_or_why(state_root)
-        .map(|status| {
-            status
-                .projects
-                .iter()
-                .filter_map(|project| {
-                    let tracker = project.tracker.as_ref()?;
-                    Some((
-                        project.name.clone(),
-                        LiveTracker {
-                            name: tracker.name.clone(),
-                            scope: tracker.scope.clone(),
-                        },
-                    ))
-                })
-                .collect()
-        })
-        .unwrap_or_default();
+    let trackers = trackers_of(state_root);
     Response::json(
         200,
         &HistoryPage {
@@ -1395,6 +1381,28 @@ fn history(state_root: &Path, query: &Query) -> Response {
             cap: MAX_HISTORY_DEPTH,
         },
     )
+}
+
+/// The Tracker of each Project the status file names one for; empty when it does not read.
+fn trackers_of(state_root: &Path) -> BTreeMap<String, LiveTracker> {
+    status_reader::read_tolerant_or_why(state_root)
+        .map(|status| {
+            status
+                .projects
+                .iter()
+                .filter_map(|project| {
+                    let tracker = project.tracker.as_ref()?;
+                    Some((
+                        project.name.clone(),
+                        LiveTracker {
+                            name: tracker.name.clone(),
+                            scope: tracker.scope.clone(),
+                        },
+                    ))
+                })
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn word(fields: &Map<String, Value>, key: &str) -> Option<String> {

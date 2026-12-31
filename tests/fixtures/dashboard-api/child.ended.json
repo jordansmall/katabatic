@@ -66,5 +66,9 @@
   },
   "slot": 1,
   "started": 1767402000,
+  "tracker": {
+    "name": "github",
+    "scope": "owner/repo"
+  },
   "why": "verdict landed"
 }
