@@ -102,7 +102,7 @@ test('an ended Child says how it went, and when, on the clock of the zone asked 
     ['Why', 'verdict landed'],
     ['Started', '2026-01-03 10:00'],
     ['Ended', '2026-01-03 10:09'],
-    ['Duration', '9m 5s'],
+    ['Duration', '9m'],
     ['Pull request', '#41'],
   ]);
   const ended = view.facts.find((fact) => fact.label === 'Ended');
