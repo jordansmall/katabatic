@@ -4042,7 +4042,13 @@ instance to read what happened after a crash.
   Ledger without `open` and `tab`. The open log follows the Child live as it
   does there, and moving between its tabs or views keeps the Ledger in place.
   The open card's link is named `Close Child log` and does the same as
-  `Close`. The issue link and the abort on the run line work as before. An
+  `Close`. Opening or closing the Child's logs draws like a window shade: the
+  logs draw down from the top of the card to their full size, or back up
+  before they go, over about 200 milliseconds. A live refresh, a page loaded
+  with a Child open, or a move off the Ledger with one open draws nothing,
+  while a move to the Ledger with one open, such as Back, draws its logs
+  down as a reader's open does. With reduced motion preferred they appear and
+  go at once. The issue link and the abort on the run line work as before. An
   `open` that names no Child on a card, or is not plain (`A-Za-z0-9-._~:`),
   opens nothing and the Ledger is drawn as usual; a bookmarked `/?open=<id>`
   opens that Child. When no Slot is busy it says `Nothing is running.` The
@@ -5216,7 +5222,9 @@ own Running card, that a Slot taken and freed replaces only its own card, that
 a Running card whose log changes does not fade, that a Running card's link
 covers its line and not its peek, that `Older` pages History in place, that a
 Running card opens its Child's logs beneath it without a reload and `Close` or
-the card's link shuts them, that the open log follows its file as it grows, and
+the card's link shuts them, that opening and closing them draw like a shade
+while a refresh, a move off the Ledger, a page loaded with a Child open or
+reduced motion draws none, that the open log follows its file as it grows, and
 that a bookmarked `open` opens its Child while an unknown one opens nothing.
 With actions off it checks that the Ledger offers no control and carries no
 token. With actions on it checks that Abort opens its dialog modally and sends
