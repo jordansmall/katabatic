@@ -2584,6 +2584,40 @@ mod tests {
     }
 
     #[test]
+    fn a_recover_child_keeps_the_pr_it_waited_on_ci_for_after_it_ends_with_none() {
+        let recover = |at| started(at, "a", 1).replace(r#""kind":"work""#, r#""kind":"recover""#);
+        let pr_of_child = |model: &ReadModel| model.child("id-a-1").ok().unwrap().unwrap().pr_url;
+        let running = model_of(
+            "ci-wait-pr-kept",
+            &[
+                recover("2026-06-01T10:00:00Z"),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+            ],
+        );
+        assert_eq!(pr_of_child(&running), Some("https://forge/a/pr/5".into()));
+
+        let ended = model_of(
+            "ci-wait-pr-kept-ended",
+            &[
+                recover("2026-06-01T10:00:00Z"),
+                waiting_on_ci("2026-06-01T10:01:00Z", "a", 1, ""),
+                ended("2026-06-01T10:05:00Z", "a", 1, ""),
+            ],
+        );
+        assert_eq!(pr_of_child(&ended), Some("https://forge/a/pr/5".into()));
+        let history = ended
+            .history(HistoryFilter::default(), None, None, None, PAGE_SIZE)
+            .ok()
+            .unwrap();
+        let prs: Vec<_> = history
+            .children
+            .iter()
+            .map(|c| c.pr_url.as_deref())
+            .collect();
+        assert_eq!(prs, [Some("https://forge/a/pr/5")]);
+    }
+
+    #[test]
     fn the_newest_wait_report_names_the_run_and_a_later_box_ends_the_wait() {
         let run = |n: u32| format!(r#","runUrl":"https://forge/runs/{n}""#);
         let model = model_of(
