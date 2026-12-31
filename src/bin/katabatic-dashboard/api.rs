@@ -17,7 +17,6 @@ use serde_json::{Map, Value};
 use crate::events::{self, FromQuery};
 use crate::history;
 use crate::http::{Actions, Response};
-use crate::ledger;
 use crate::logs::{self, LogState};
 use crate::markup::is_plain;
 use crate::pages::{status_epoch, status_projects};
@@ -27,6 +26,7 @@ use crate::read_model::{
     unix_seconds,
 };
 use crate::readable;
+use crate::slots;
 use crate::usage;
 use crate::version;
 
@@ -289,7 +289,7 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
     let read = status_reader::read_tolerant_or_why(state_root);
     let model = read_model::open(state_root);
     let held = match (&read, &model) {
-        (Ok(status), Ok(model)) => model.children_of_slots(&ledger::holders(status)),
+        (Ok(status), Ok(model)) => model.children_of_slots(&slots::holders(status)),
         _ => SlotChildren::default(),
     };
     let events = model
@@ -303,7 +303,7 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
         .as_ref()
         .map(|status| {
             let busy = status.pool.slots.iter().filter(|slot| slot.state == "busy");
-            busy.map(|slot| LiveChild::of(status, slot, ledger::matched(&held.children, slot)))
+            busy.map(|slot| LiveChild::of(status, slot, slots::matched(&held.children, slot)))
                 .collect()
         })
         .unwrap_or_default();
@@ -395,7 +395,7 @@ impl LivePool {
                     slot: slot.slot,
                     state: slot.state.clone(),
                     holder: (slot.state == "busy")
-                        .then(|| SlotHolder::of(status, slot, ledger::matched(found, slot))),
+                        .then(|| SlotHolder::of(status, slot, slots::matched(found, slot))),
                 })
                 .collect(),
             starting_turn: status
@@ -412,7 +412,7 @@ impl LivePool {
 
 impl SlotHolder {
     fn of(status: &Status, slot: &status_reader::Slot, matched: Option<&Child>) -> Self {
-        let live = ledger::live_child(status, slot);
+        let live = slots::live_child(status, slot);
         let leftover = match live {
             Some(_) => None,
             None => status.leftovers.iter().find(|l| Some(l.slot) == slot.slot),
@@ -1639,7 +1639,7 @@ impl LiveUsage {
         };
         match spans {
             Ok(spans) => {
-                let built = usage::build(now, &spans.children, spans.oldest, None);
+                let built = usage::build(now, &spans.children, spans.oldest);
                 LiveUsage::Counted(Usage {
                     bucket_seconds: usage::BUCKET_SECS,
                     buckets: built
@@ -1712,7 +1712,7 @@ struct LiveWaiting {
 
 impl LiveChild {
     fn of(status: &Status, slot: &status_reader::Slot, matched: Option<&Child>) -> Self {
-        let live = ledger::live_child(status, slot);
+        let live = slots::live_child(status, slot);
         let kind = match (live, matched.and_then(|child| child.kind.as_ref())) {
             (Some(live), _) => Some(live.kind.clone()),
             (None, Some(Open::Known(kind))) => Some(kind.name().to_string()),
@@ -1741,7 +1741,7 @@ impl LiveChild {
                 }),
             peek: matched
                 .and_then(|child| child.child_log.as_deref())
-                .and_then(ledger::peek),
+                .and_then(slots::peek),
         }
     }
 }

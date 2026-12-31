@@ -9,18 +9,17 @@ mod events;
 mod follow;
 mod history;
 mod http;
-mod ledger;
 mod logs;
 mod markup;
 mod pages;
-mod parts;
 mod query;
 mod read_model;
 mod readable;
+mod slots;
+#[cfg(test)]
 mod style;
 mod usage;
 mod version;
-mod wording;
 
 use std::io::Write;
 use std::net::{SocketAddr, TcpListener};

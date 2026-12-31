@@ -1,4 +1,4 @@
-// Time wording as plain functions; tests/fixtures/durations.json is the shared table.
+// Time wording as plain functions; tests/fixtures/durations.json is the table its tests check against.
 
 export function compactDuration(seconds: number): string {
   if (seconds < 60) return `${seconds}s`;
