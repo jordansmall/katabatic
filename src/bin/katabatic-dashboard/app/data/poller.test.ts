@@ -862,6 +862,79 @@ test('History still in flight when the Ledger moved to another query is dropped 
   assert.equal((context.poller.snapshot().history as { etag: string }).etag, '"history-9"');
 });
 
+test('a move to the Ledger with an open Child asks for that Child at once, and draws it from its answer', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.poller.start();
+  await tick(context);
+  assert.ok(!urls(context.server).some((url) => url.startsWith('/api/v0/children/')), 'no Child is open');
+
+  context.poller.navigateHistory(parseQuery('?open=abc'), seededHistory('"history-1"'));
+  await context.poller.idle();
+  assert.deepEqual(context.server.requests.at(-1), { url: '/api/v0/children/abc', ifNoneMatch: undefined });
+  assert.equal(context.poller.snapshot().child?.kind, 'page');
+});
+
+test('a move of the Ledger that keeps the same Child open keeps its answer on show; one that drops or changes it does not', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, child: seededChild('"child-1"'), wantsChild: 'abc' });
+  context.poller.start();
+  await tick(context);
+  const held = context.poller.snapshot().child;
+  const asked = context.server.requests.length;
+
+  context.poller.navigateHistory(parseQuery('?open=abc&tab=stdout'), seededHistory('"history-1"'));
+  await context.poller.idle();
+  assert.equal(context.poller.snapshot().child, held, 'the open logs are not blanked');
+  assert.equal(context.server.requests.length, asked, 'and nothing is asked for it');
+
+  context.poller.navigateHistory(parseQuery('?open=def'), seededHistory('"history-1"'));
+  assert.equal(context.poller.snapshot().child, null, 'another Child is not drawn from the one left');
+  await context.poller.idle();
+  assert.deepEqual(context.server.requests.at(-1), { url: '/api/v0/children/def', ifNoneMatch: undefined });
+
+  context.poller.navigateHistory(parseQuery(''), seededHistory('"history-1"'));
+  assert.equal(context.poller.snapshot().child, null);
+  const closed = context.server.requests.length;
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  await tick(context);
+  assert.ok(!urls(context.server).slice(closed).some((url) => url.startsWith('/api/v0/children/')), 'a closed Child is asked for no more');
+});
+
+test('one move of the Ledger to no open Child tells the subscriber once, with both the Child and History it moved to', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, child: seededChild('"child-1"'), wantsChild: 'abc' });
+  context.poller.start();
+  await tick(context);
+  const told = context.notified.length;
+
+  context.poller.navigateHistory(parseQuery(''), seededHistory('"history-2"'));
+  assert.equal(context.notified.length, told + 1);
+  const closed = context.notified.at(-1)!;
+  assert.equal(closed.child, null);
+  assert.equal((closed.history as { etag: string }).etag, '"history-2"');
+  await context.poller.idle();
+  assert.equal(context.notified.length, told + 1, 'closing leaves nothing more to tell');
+});
+
+test('an open that is not a plain id asks for no Child', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.poller.start();
+  await tick(context);
+  context.poller.navigateHistory(parseQuery('?open=a%2Fb'), seededHistory('"history-1"'));
+  context.server.liveVersion = 2;
+  context.server.listVersion = 2;
+  await tick(context);
+  assert.ok(!urls(context.server).some((url) => url.startsWith('/api/v0/children/')));
+  assert.equal(context.poller.snapshot().child, null);
+});
+
+test('a poller started on the Ledger with an open Child asks for it in its first round', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, wantsChild: 'abc' });
+  context.poller.start();
+  await tick(context);
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/children/abc']);
+  assert.equal(context.poller.snapshot().child?.kind, 'page');
+});
+
 test('History is not asked for again for the version Live names; unreadable History updates the page; a late first answer is kept only if none came', async () => {
   const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-0"'), wantsHistory: true, wantsList: false });
   context.poller.start();
