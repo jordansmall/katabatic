@@ -139,6 +139,7 @@ test('the Ledger page draws the Live view and History, titled and headed Katabat
   assert.deepEqual(view.ledger, {
     ledger: { kind: 'view', view: ledgerView(live, withLook, 1_700_000_000) },
     history: { kind: 'view', view: historyView(history, withLook, 1_700_000_000) },
+    open: null,
   });
   assert.deepEqual(view.header.nav.map((link) => link.current), [true, false, false]);
   // The app's own Ledger reads its look and theme from storage, as the Events page does.
@@ -150,10 +151,11 @@ test('the Ledger page draws the Live view and History, titled and headed Katabat
 test('a Ledger page without its parts says each is loading; History that was refused or is unavailable says so in its place', () => {
   const view = (snapshot: Partial<Snapshot>) =>
     pageView({ live: null, list: null, projects: null, child: null, history: null, current: true, updated: false, ...snapshot }, query, 0, 0, inForce, 'ledger', '/').ledger;
-  assert.deepEqual(view({}), { ledger: { kind: 'sentence', text: ledgerLoading }, history: { kind: 'sentence', text: historyLoading } });
+  assert.deepEqual(view({}), { ledger: { kind: 'sentence', text: ledgerLoading }, history: { kind: 'sentence', text: historyLoading }, open: null });
   assert.deepEqual(view({ updated: true }), {
     ledger: { kind: 'sentence', text: ledgerNotShown },
     history: { kind: 'sentence', text: historyRefused('unreadable') },
+    open: null,
   });
   assert.deepEqual(view({ live, history: { kind: 'refused', why: 'failed' } })?.history, { kind: 'sentence', text: historyRefused('failed') });
   assert.deepEqual(view({ live, history: { kind: 'unavailable', why: 'missing' } })?.history, { kind: 'explanation', explanation: eventsUnavailable('missing') });
@@ -167,4 +169,24 @@ test('the nav link to the Ledger is the app\'s own whether or not the Dashboard 
   assert.equal(hrefOf({ ...none, live: { ...live, actions: true } }), '/');
   assert.equal(hrefOf({ ...none, live: { ...live, actions: false } }), '/');
   assert.equal(hrefOf(none), '/');
+});
+
+test('the Ledger with open naming the Child it holds carries that Child\'s logs, closing back to the Ledger', () => {
+  const snapshot: Snapshot = { live, list: null, projects: null, child: { kind: 'page', child, etag: '"1"' }, history: null, current: true, updated: false };
+  const view = pageView(snapshot, parseQuery(`?open=${child.id}&tab=1`), 0, 0, inForce, 'ledger', '/');
+  assert.equal(view.ledger?.open?.close?.href, '/');
+  assert.equal(view.child, null);
+});
+
+test('the Ledger opens no Child for an open that is unknown, another Child, not plain, or not answered', () => {
+  const at = (open: string, answer: Snapshot['child']) =>
+    pageView({ live, list: null, projects: null, child: answer, history: null, current: true, updated: false }, parseQuery(`?open=${open}`), 0, 0, inForce, 'ledger', '/');
+  const page: Snapshot['child'] = { kind: 'page', child, etag: '"1"' };
+  const unknown = at('nope', { kind: 'refused', why: 'not-found' });
+  assert.equal(unknown.ledger?.open, null);
+  assert.equal(unknown.child, null);
+  assert.equal(at('other', page).ledger?.open, null);
+  assert.equal(at('a%2Fb', page).ledger?.open, null);
+  assert.equal(at(child.id, null).ledger?.open, null);
+  assert.equal(at(child.id, { kind: 'refused', why: 'failed' }).ledger?.open, null);
 });

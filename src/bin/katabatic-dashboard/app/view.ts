@@ -22,10 +22,10 @@ import {
   type InForce,
   type PageHeader,
 } from './meaning/chrome.ts';
-import { childView, type ChildView } from './meaning/child.ts';
+import { childView, ledgerLogsView, type ChildLogs, type ChildView } from './meaning/child.ts';
 import { eventsView, type EventsView } from './meaning/events-page.ts';
 import { historyView, type HistoryView } from './meaning/history.ts';
-import { ledgerView, type LedgerView } from './meaning/ledger.ts';
+import { ledgerView, openedChild, type LedgerView } from './meaning/ledger.ts';
 import { projectsView, type ProjectsView } from './meaning/projects.ts';
 import type { PageQuery } from './meaning/query.ts';
 
@@ -45,6 +45,8 @@ export type ChildPage = { kind: 'sentence'; text: string } | { kind: 'view'; vie
 export type LedgerPage = {
   ledger: { kind: 'sentence'; text: string } | { kind: 'view'; view: LedgerView };
   history: { kind: 'sentence'; text: string } | { kind: 'explanation'; explanation: Explanation } | { kind: 'view'; view: HistoryView };
+  /** The logs of the Child `open` names, once it has come; `null` when none is open, or it is not plain, unknown or not yet answered. */
+  open: ChildLogs | null;
 };
 
 export type PageView = {
@@ -103,10 +105,12 @@ export function pageView(
       : live === null
         ? { kind: 'sentence', text: snapshot.updated ? projectsNotShown : projectsLoading }
         : { kind: 'view', view: projectsView(live, more, query, now) };
+  const opened = openedChild(query);
   const ledger: LedgerPage | null =
     at !== '/'
       ? null
       : {
+          open: opened !== null && snapshot.child?.kind === 'page' && snapshot.child.child.id === opened ? ledgerLogsView(snapshot.child.child, query) : null,
           ledger: live === null ? { kind: 'sentence', text: snapshot.updated ? ledgerNotShown : ledgerLoading } : { kind: 'view', view: ledgerView(live, query, now) },
           history:
             snapshot.history === null
