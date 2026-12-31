@@ -5292,11 +5292,6 @@ fn page_token(dashboard: &Dashboard) -> String {
     app_page_token(dashboard).expect("no katabatic-token meta element")
 }
 
-/// A POST to `/abort` with the given extra header lines (each ending in CRLF) and form body.
-fn post_abort(dashboard: &Dashboard, headers: &str, body: &str) -> String {
-    post_to(dashboard, "/abort", headers, body)
-}
-
 fn post_to(dashboard: &Dashboard, path: &str, headers: &str, body: &str) -> String {
     dashboard.request(&format!(
         "POST {path} HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -5317,39 +5312,11 @@ fn same_origin(dashboard: &Dashboard) -> String {
     format!("Origin: http://{}\r\n", dashboard.serving)
 }
 
-fn abort_body(token: &str) -> String {
-    format!("child={}&token={token}", child_id_of(7))
-}
-
 fn nothing_requested(root: &Path) {
     let entries = fs::read_dir(katabatic::requests::path(root))
         .map(|entries| entries.count())
         .unwrap_or(0);
     assert_eq!(entries, 0, "a Request was written");
-}
-
-#[test]
-fn an_accepted_abort_post_answers_with_the_requests_id_and_writes_it() {
-    let root = scratch("abort-post-accepted");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let response = post_abort(&dashboard, &same_origin(&dashboard), &abort_body(&token));
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-    let id = header_of(&response, "X-Katabatic-Request").unwrap_or_else(|| panic!("{response}"));
-    assert_eq!(
-        header_of(&response, "Location"),
-        Some(format!("/?request={id}&abort={}", child_id_of(7)).as_str()),
-        "{response}"
-    );
-    assert!(body_of(&response).contains(id), "{response}");
-    let taken = katabatic::requests::take_up(&root).unwrap();
-    assert_eq!(taken.requests.len(), 1, "{taken:?}");
-    let request = &taken.requests[0];
-    assert_eq!(request.id, id);
-    assert_eq!(request.kind, katabatic::requests::Kind::Abort);
-    assert_eq!(request.target, child_id_of(7));
-    assert_eq!(request.origin, katabatic::requests::Origin::Dashboard);
 }
 
 /// A POST of a JSON `body` to `path`, with `headers` (each ending in CRLF) and a JSON Content-Type.
@@ -5621,6 +5588,234 @@ fn behind_an_authenticating_proxy_a_json_abort_may_name_any_host() {
     assert_eq!(taken.requests[0].target, child_id_of(7));
 }
 
+/// The JSON body that names a target for `action`: a Child for an abort, else the fixture Project.
+fn json_target_body(action: &str) -> String {
+    match action {
+        "abort" => format!("{{\"child\":\"{}\"}}", child_id_of(7)),
+        _ => "{\"project\":\"demo\"}".to_string(),
+    }
+}
+
+const JSON_ACTIONS: [&str; 5] = ["abort", "check-now", "try-again", "pause", "resume"];
+
+#[test]
+fn a_forged_json_action_is_refused_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-action-forged", true);
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let token = page_token(&dashboard);
+    let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
+    let own = same_origin(&dashboard);
+    let cases = [
+        (
+            "a foreign Origin",
+            format!("Origin: http://evil.example\r\nX-Katabatic-Token: {token}\r\n"),
+            "other-origin",
+        ),
+        (
+            "a foreign Origin on the default port",
+            format!("Origin: http://evil.example:80\r\nX-Katabatic-Token: {token}\r\n"),
+            "other-origin",
+        ),
+        (
+            "the wrong scheme",
+            format!("Origin: https://127.0.0.1\r\nX-Katabatic-Token: {token}\r\n"),
+            "other-origin",
+        ),
+        (
+            "a null Origin",
+            format!("Origin: null\r\nX-Katabatic-Token: {token}\r\n"),
+            "other-origin",
+        ),
+        (
+            "a foreign Referer",
+            format!("Referer: http://evil.example/page\r\nX-Katabatic-Token: {token}\r\n"),
+            "other-origin",
+        ),
+        (
+            "a foreign Origin and a same-host Referer",
+            format!(
+                "Origin: http://evil.example\r\nReferer: http://{}/\r\nX-Katabatic-Token: {token}\r\n",
+                dashboard.serving
+            ),
+            "other-origin",
+        ),
+        ("no token", own.clone(), "no-token"),
+        (
+            "a wrong token",
+            format!("{own}X-Katabatic-Token: {other}\r\n"),
+            "stale-page",
+        ),
+        (
+            "a short token",
+            format!("{own}X-Katabatic-Token: {}\r\n", &token[..63]),
+            "stale-page",
+        ),
+        (
+            "a long token",
+            format!("{own}X-Katabatic-Token: {token}0\r\n"),
+            "stale-page",
+        ),
+    ];
+    for action in JSON_ACTIONS {
+        for (what, headers, word) in &cases {
+            let response = post_json(
+                &dashboard,
+                &format!("/api/v0/{action}"),
+                headers,
+                &json_target_body(action),
+            );
+            assert_eq!(
+                api_refusal(&response),
+                ("403 Forbidden".into(), word.to_string()),
+                "{action} with {what}: {response}"
+            );
+        }
+    }
+    nothing_requested(&root);
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn a_json_action_with_only_a_same_host_referer_is_accepted() {
+    let root = scratch("api-abort-referer");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let token = page_token(&dashboard);
+    let response = post_json(
+        &dashboard,
+        "/api/v0/abort",
+        &format!(
+            "Referer: http://{}/?look=nord\r\nX-Katabatic-Token: {token}\r\n",
+            dashboard.serving
+        ),
+        &json_target_body("abort"),
+    );
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+    assert_eq!(
+        katabatic::requests::take_up(&root).unwrap().requests.len(),
+        1
+    );
+}
+
+#[test]
+fn a_json_action_whose_body_arrives_after_its_head_is_read_whole() {
+    let root = scratch("api-abort-split");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let body = json_target_body("abort");
+    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
+    stream
+        .write_all(
+            format!(
+                "POST /api/v0/abort HTTP/1.1\r\nHost: {}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n",
+                dashboard.serving,
+                json_headers(&dashboard, &page_token(&dashboard)),
+                body.len()
+            )
+            .as_bytes(),
+        )
+        .unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    stream.write_all(body.as_bytes()).unwrap();
+    let mut response = String::new();
+    stream.read_to_string(&mut response).unwrap();
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
+}
+
+#[test]
+fn a_json_action_whose_content_length_is_not_all_digits_or_that_is_chunked_is_refused() {
+    let root = scratch("api-abort-bad-length");
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let dashboard = dashboard_with_a_running_child(&root, true);
+    let headers = json_headers(&dashboard, &page_token(&dashboard));
+    let body = json_target_body("abort");
+    for length in [format!("+{}", body.len()), format!("{}x", body.len())] {
+        let response = dashboard.request(&format!(
+            "POST /api/v0/abort HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/json\r\nContent-Length: {length}\r\nConnection: close\r\n\r\n{body}",
+            dashboard.serving,
+        ));
+        assert_eq!(
+            api_refusal(&response),
+            ("400 Bad Request".into(), "no-length".into()),
+            "{length}: {response}"
+        );
+    }
+    let response = dashboard.request(&format!(
+        "POST /api/v0/abort HTTP/1.1\r\nHost: {}\r\n{headers}Content-Type: application/json\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
+        dashboard.serving,
+        body.len(),
+    ));
+    assert_eq!(
+        api_refusal(&response),
+        ("400 Bad Request".into(), "no-length".into()),
+        "{response}"
+    );
+    nothing_requested(&root);
+}
+
+#[test]
+fn a_json_project_action_naming_no_project_is_refused_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-action-no-project", true);
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let token = page_token(&dashboard);
+    for action in ["check-now", "try-again", "pause", "resume"] {
+        for body in ["{}", "{\"project\":\"\"}", "{\"child\":\"x\"}"] {
+            let response = post_json(
+                &dashboard,
+                &format!("/api/v0/{action}"),
+                &json_headers(&dashboard, &token),
+                body,
+            );
+            assert_eq!(
+                api_refusal(&response),
+                ("400 Bad Request".into(), "bad-body".into()),
+                "{action} {body}: {response}"
+            );
+        }
+    }
+    nothing_requested(&root);
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
+#[test]
+fn with_katabatic_not_running_a_json_project_request_is_refused_and_writes_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("api-project-stopped", true);
+    let token = page_token(&dashboard);
+    for action in ["check-now", "try-again"] {
+        let response = post_json(
+            &dashboard,
+            &format!("/api/v0/{action}"),
+            &json_headers(&dashboard, &token),
+            &json_target_body(action),
+        );
+        assert_eq!(
+            api_refusal(&response),
+            ("409 Conflict".into(), "not-running".into()),
+            "{action}: {response}"
+        );
+    }
+    nothing_requested(&root);
+}
+
+#[test]
+fn the_form_action_endpoints_are_gone_and_a_post_to_them_does_nothing() {
+    let (root, dashboard) = dashboard_with_an_applied_build("form-endpoints-gone", true);
+    let _lock = katabatic::lock::acquire(&root).unwrap();
+    let token = page_token(&dashboard);
+    for action in JSON_ACTIONS {
+        let body = format!("child={}&project=demo&token={token}", child_id_of(7));
+        let response = post_to(
+            &dashboard,
+            &format!("/{action}"),
+            &same_origin(&dashboard),
+            &body,
+        );
+        assert!(response.starts_with("HTTP/1.1 405"), "{action}: {response}");
+    }
+    nothing_requested(&root);
+    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
+}
+
 /// A lock file that loops back on itself, so opening it fails with ELOOP rather than NotFound.
 fn make_the_lock_unopenable(root: &Path) {
     let lock = root.join(katabatic::lock::FILE);
@@ -5709,253 +5904,6 @@ fn a_json_pause_or_resume_of_a_disabled_project_is_refused_with_the_fact_and_wri
     assert_eq!(katabatic::pauses::read(&root, "off"), None);
 }
 
-#[test]
-fn an_abort_post_from_a_foreign_origin_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-foreign");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    for origin in [
-        "http://evil.example",
-        "http://evil.example:80",
-        "https://127.0.0.1",
-        "null",
-    ] {
-        let response = post_abort(
-            &dashboard,
-            &format!("Origin: {origin}\r\n"),
-            &abort_body(&token),
-        );
-        assert!(response.starts_with("HTTP/1.1 403"), "{origin}: {response}");
-        assert!(header_of(&response, "X-Katabatic-Request").is_none());
-    }
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_with_only_a_same_host_referer_is_accepted_and_a_foreign_one_is_not() {
-    let root = scratch("abort-post-referer");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let foreign = post_abort(
-        &dashboard,
-        "Referer: http://evil.example/page\r\n",
-        &abort_body(&token),
-    );
-    assert!(foreign.starts_with("HTTP/1.1 403"), "{foreign}");
-    nothing_requested(&root);
-    let own = post_abort(
-        &dashboard,
-        &format!("Referer: http://{}/?look=nord\r\n", dashboard.serving),
-        &abort_body(&token),
-    );
-    assert!(own.starts_with("HTTP/1.1 303"), "{own}");
-    assert_eq!(
-        katabatic::requests::take_up(&root).unwrap().requests.len(),
-        1
-    );
-}
-
-#[test]
-fn an_abort_post_naming_neither_origin_nor_referer_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-no-origin");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let response = post_abort(&dashboard, "", &abort_body(&token));
-    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_to_a_host_that_is_not_loopback_is_refused() {
-    let root = scratch("abort-post-rebinding");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    // A rebound domain makes a foreign page same-origin with a Host naming that domain.
-    let response = dashboard.request(&format!(
-        "POST /abort HTTP/1.1\r\nHost: rebound.example:80\r\nOrigin: http://rebound.example\r\nContent-Length: {}\r\n\r\n{}",
-        abort_body(&token).len(),
-        abort_body(&token)
-    ));
-    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-    nothing_requested(&root);
-}
-
-#[test]
-fn behind_an_authenticating_proxy_an_abort_post_may_name_any_host() {
-    let root = scratch("abort-post-proxied");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child_behind(&root, true, true);
-    let body = abort_body(&page_token(&dashboard));
-    let response = dashboard.request(&format!(
-        "POST /abort HTTP/1.1\r\nHost: ops.example:8443\r\nOrigin: https://ops.example:8443\r\nContent-Length: {}\r\n\r\n{body}",
-        body.len()
-    ));
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-}
-
-#[test]
-fn an_abort_post_without_a_token_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-no-token");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    for body in [format!("child={}", child_id_of(7)), abort_body("")] {
-        let response = post_abort(&dashboard, &same_origin(&dashboard), &body);
-        assert!(response.starts_with("HTTP/1.1 403"), "{body}: {response}");
-    }
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_with_a_wrong_token_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-wrong-token");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
-    for wrong in [other, token[..63].to_string(), format!("{token}0")] {
-        let response = post_abort(&dashboard, &same_origin(&dashboard), &abort_body(&wrong));
-        assert!(response.starts_with("HTTP/1.1 403"), "{wrong}: {response}");
-    }
-    nothing_requested(&root);
-}
-
-#[test]
-fn with_katabatic_not_running_an_abort_post_is_refused_as_the_command_would_and_writes_nothing() {
-    let root = scratch("abort-post-stopped");
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let response = post_abort(&dashboard, &same_origin(&dashboard), &abort_body(&token));
-    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
-    assert!(
-        body_of(&response).contains(&format!(
-            "Katabatic is not running with the State root {}",
-            root.display()
-        )),
-        "{response}"
-    );
-    nothing_requested(&root);
-}
-
-#[test]
-fn with_actions_off_an_abort_post_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-off");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, false);
-    let response = post_abort(
-        &dashboard,
-        &same_origin(&dashboard),
-        &format!("child={}&token=", child_id_of(7)),
-    );
-    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_with_no_child_or_too_large_a_body_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-malformed");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let token = page_token(&dashboard);
-    let none = post_abort(
-        &dashboard,
-        &same_origin(&dashboard),
-        &format!("token={token}"),
-    );
-    assert!(none.starts_with("HTTP/1.1 400"), "{none}");
-    let empty = post_abort(
-        &dashboard,
-        &same_origin(&dashboard),
-        &format!("child=&token={token}"),
-    );
-    assert!(empty.starts_with("HTTP/1.1 400"), "{empty}");
-    let large = post_abort(
-        &dashboard,
-        &same_origin(&dashboard),
-        &format!("child={}&token={token}", "a".repeat(5000)),
-    );
-    assert!(large.starts_with("HTTP/1.1 413"), "{large}");
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_whose_body_arrives_after_its_head_is_read_whole() {
-    let root = scratch("abort-post-split");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let body = abort_body(&page_token(&dashboard));
-    let mut stream = TcpStream::connect(&dashboard.serving).unwrap();
-    stream
-        .write_all(
-            format!(
-                "POST /abort HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {}\r\n\r\n",
-                dashboard.serving,
-                same_origin(&dashboard),
-                body.len()
-            )
-            .as_bytes(),
-        )
-        .unwrap();
-    std::thread::sleep(Duration::from_millis(100));
-    stream.write_all(body.as_bytes()).unwrap();
-    let mut response = String::new();
-    stream.read_to_string(&mut response).unwrap();
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-}
-
-#[test]
-fn an_abort_post_whose_content_length_is_not_all_digits_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-signed-length");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let body = abort_body(&page_token(&dashboard));
-    for length in [format!("+{}", body.len()), format!("{}x", body.len())] {
-        let response = dashboard.request(&format!(
-            "POST /abort HTTP/1.1\r\nHost: {}\r\n{}Content-Length: {length}\r\nConnection: close\r\n\r\n{body}",
-            dashboard.serving,
-            same_origin(&dashboard),
-        ));
-        assert!(response.starts_with("HTTP/1.1 400"), "{length}: {response}");
-    }
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_with_chunked_encoding_and_no_content_length_is_refused_and_writes_nothing() {
-    let root = scratch("abort-post-chunked");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let body = abort_body(&page_token(&dashboard));
-    let response = dashboard.request(&format!(
-        "POST /abort HTTP/1.1\r\nHost: {}\r\n{}Transfer-Encoding: chunked\r\nConnection: close\r\n\r\n{:x}\r\n{body}\r\n0\r\n\r\n",
-        dashboard.serving,
-        same_origin(&dashboard),
-        body.len(),
-    ));
-    assert!(response.starts_with("HTTP/1.1 400"), "{response}");
-    nothing_requested(&root);
-}
-
-#[test]
-fn an_abort_post_with_a_foreign_origin_is_refused_even_with_a_same_host_referer() {
-    let root = scratch("abort-post-origin-over-referer");
-    let _lock = katabatic::lock::acquire(&root).unwrap();
-    let dashboard = dashboard_with_a_running_child(&root, true);
-    let response = post_abort(
-        &dashboard,
-        &format!(
-            "Origin: http://evil.example\r\nReferer: http://{}/\r\n",
-            dashboard.serving
-        ),
-        &abort_body(&page_token(&dashboard)),
-    );
-    assert!(response.starts_with("HTTP/1.1 403"), "{response}");
-    nothing_requested(&root);
-}
-
 const ASKED_REQUEST: &str = "01945f2c-0000-7000-8000-0000000000aa";
 
 /// A Dashboard over a status file holding `projects`, with the actions setting as given.
@@ -6024,239 +5972,6 @@ fn answered_project_request(
     }
 }
 
-#[test]
-fn a_project_post_from_the_projects_page_brings_the_operator_back_to_that_page() {
-    for (path, _) in PROJECT_REQUESTS {
-        let label = format!("project-post-back-to-projects{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let _lock = katabatic::lock::acquire(&root).unwrap();
-        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
-        let token = page_token(&dashboard);
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            &format!("{}&page=projects", project_body(&token)),
-        );
-        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
-        let id = header_of(&response, "X-Katabatic-Request").unwrap();
-        assert_eq!(
-            header_of(&response, "Location"),
-            Some(format!("/projects?request={id}&{}=failing", &path[1..]).as_str()),
-            "{response}"
-        );
-    }
-}
-
-#[test]
-fn a_pause_or_resume_post_from_the_projects_page_brings_the_operator_back_to_that_page() {
-    let (_root, dashboard) = dashboard_with_an_applied_build("pause-post-back-to-projects", true);
-    let token = page_token(&dashboard);
-    for path in ["/pause", "/resume"] {
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            &format!("{}&page=projects", pause_body(&token)),
-        );
-        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
-        assert_eq!(
-            header_of(&response, "Location"),
-            Some("/projects"),
-            "{path}: {response}"
-        );
-    }
-}
-
-#[test]
-fn a_project_post_names_only_the_ledger_or_the_projects_page_to_go_back_to() {
-    let (_root, dashboard) = dashboard_with_an_applied_build("pause-post-page-field", true);
-    let token = page_token(&dashboard);
-    for page in [
-        "",
-        "ledger",
-        "events",
-        "//evil.example",
-        "/projects",
-        "projects%2F..%2F",
-    ] {
-        let response = post_to(
-            &dashboard,
-            "/pause",
-            &same_origin(&dashboard),
-            &format!("{}&page={page}", pause_body(&token)),
-        );
-        assert!(response.starts_with("HTTP/1.1 303"), "{page}: {response}");
-        assert_eq!(
-            header_of(&response, "Location"),
-            Some("/"),
-            "{page}: {response}"
-        );
-    }
-}
-
-/// Each Project action the Dashboard answers with a Request, by the path it posts to.
-const PROJECT_REQUESTS: [(&str, katabatic::requests::Kind); 2] = [
-    ("/check-now", katabatic::requests::Kind::CheckNow),
-    ("/try-again", katabatic::requests::Kind::TryAgain),
-];
-
-fn project_body(token: &str) -> String {
-    format!("project=failing&token={token}")
-}
-
-#[test]
-fn an_accepted_project_post_answers_with_the_requests_id_and_writes_it() {
-    for (path, kind) in PROJECT_REQUESTS {
-        let label = format!("project-post-accepted{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let _lock = katabatic::lock::acquire(&root).unwrap();
-        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
-        let token = page_token(&dashboard);
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            &project_body(&token),
-        );
-        assert!(response.starts_with("HTTP/1.1 303"), "{path}: {response}");
-        let id = header_of(&response, "X-Katabatic-Request")
-            .unwrap_or_else(|| panic!("{path}: {response}"));
-        assert_eq!(
-            header_of(&response, "Location"),
-            Some(format!("/?request={id}&{}=failing", &path[1..]).as_str()),
-            "{response}"
-        );
-        assert!(body_of(&response).contains(id), "{response}");
-        let taken = katabatic::requests::take_up(&root).unwrap();
-        assert_eq!(taken.requests.len(), 1, "{taken:?}");
-        let request = &taken.requests[0];
-        assert_eq!(request.id, id);
-        assert_eq!(request.kind, kind);
-        assert_eq!(request.target, "failing");
-        assert_eq!(request.origin, katabatic::requests::Origin::Dashboard);
-    }
-}
-
-#[test]
-fn a_forged_project_post_is_refused_and_writes_nothing() {
-    for (path, _) in PROJECT_REQUESTS {
-        let label = format!("project-post-forged{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let _lock = katabatic::lock::acquire(&root).unwrap();
-        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
-        let token = page_token(&dashboard);
-        let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
-        let cases = [
-            (
-                "a foreign Origin",
-                "Origin: http://evil.example\r\n".to_string(),
-                project_body(&token),
-            ),
-            (
-                "a null Origin",
-                "Origin: null\r\n".to_string(),
-                project_body(&token),
-            ),
-            (
-                "a foreign Referer",
-                "Referer: http://evil.example/page\r\n".to_string(),
-                project_body(&token),
-            ),
-            ("no Origin or Referer", String::new(), project_body(&token)),
-            (
-                "no token",
-                same_origin(&dashboard),
-                "project=failing".to_string(),
-            ),
-            ("an empty token", same_origin(&dashboard), project_body("")),
-            (
-                "a wrong token",
-                same_origin(&dashboard),
-                project_body(&other),
-            ),
-            (
-                "a short token",
-                same_origin(&dashboard),
-                project_body(&token[..63]),
-            ),
-        ];
-        for (what, headers, body) in cases {
-            let response = post_to(&dashboard, path, &headers, &body);
-            assert!(
-                response.starts_with("HTTP/1.1 403"),
-                "{path} with {what}: {response}"
-            );
-            assert!(header_of(&response, "X-Katabatic-Request").is_none());
-        }
-        nothing_requested(&root);
-    }
-}
-
-#[test]
-fn with_katabatic_not_running_a_project_post_is_refused_as_the_command_would_and_writes_nothing() {
-    for (path, _) in PROJECT_REQUESTS {
-        let label = format!("project-post-stopped{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
-        let token = page_token(&dashboard);
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            &project_body(&token),
-        );
-        assert!(response.starts_with("HTTP/1.1 409"), "{path}: {response}");
-        assert!(
-            body_of(&response).contains(&format!(
-                "Katabatic is not running with the State root {}",
-                root.display()
-            )),
-            "{response}"
-        );
-        nothing_requested(&root);
-    }
-}
-
-#[test]
-fn with_actions_off_a_project_post_is_refused_and_writes_nothing() {
-    for (path, _) in PROJECT_REQUESTS {
-        let label = format!("project-post-off{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let _lock = katabatic::lock::acquire(&root).unwrap();
-        let dashboard =
-            dashboard_with_projects_at(&root, &label, project_actions_projects(), false);
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            "project=failing&token=",
-        );
-        assert!(response.starts_with("HTTP/1.1 405"), "{path}: {response}");
-        nothing_requested(&root);
-    }
-}
-
-#[test]
-fn a_project_post_naming_no_project_is_refused_and_writes_nothing() {
-    for (path, _) in PROJECT_REQUESTS {
-        let label = format!("project-post-none{}", path.replace('/', "-"));
-        let root = scratch(&label);
-        let _lock = katabatic::lock::acquire(&root).unwrap();
-        let dashboard = dashboard_with_projects_at(&root, &label, project_actions_projects(), true);
-        let token = page_token(&dashboard);
-        for body in [format!("token={token}"), format!("project=&token={token}")] {
-            let response = post_to(&dashboard, path, &same_origin(&dashboard), &body);
-            assert!(response.starts_with("HTTP/1.1 400"), "{path}: {response}");
-            assert!(
-                body_of(&response).contains("names no Project"),
-                "{response}"
-            );
-        }
-        nothing_requested(&root);
-    }
-}
-
 /// A State root whose Applied build holds the fixture description (Project `demo`), and a
 /// Dashboard over it. No Katabatic runs: pause and resume do not need one.
 fn dashboard_with_an_applied_build(label: &str, actions: bool) -> (PathBuf, Dashboard) {
@@ -6272,11 +5987,6 @@ fn dashboard_with_an_applied_build(label: &str, actions: bool) -> (PathBuf, Dash
     (root, dashboard)
 }
 
-/// The form the lone Pause button sends: no `length` field.
-fn pause_body(token: &str) -> String {
-    format!("project=demo&token={token}")
-}
-
 /// The fixture description's `pause.longest`.
 const LONGEST: u64 = 86401;
 
@@ -6290,210 +6000,6 @@ fn assert_ends_in(ends: SystemTime, length: u64) {
         (length.saturating_sub(10)..=length).contains(&from_now),
         "ends {from_now}s from now, wanted about {length}s"
     );
-}
-
-#[test]
-fn a_pause_post_with_no_length_pauses_the_project_for_the_longest_pause_without_katabatic() {
-    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-longest", true);
-    let token = page_token(&dashboard);
-
-    let response = post_to(
-        &dashboard,
-        "/pause",
-        &same_origin(&dashboard),
-        &pause_body(&token),
-    );
-
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-    assert_eq!(header_of(&response, "Location"), Some("/"), "{response}");
-    let Some(katabatic::pauses::Found::Known(pause)) = katabatic::pauses::read(&root, "demo")
-    else {
-        panic!("no pause: {response}");
-    };
-    assert_eq!(pause.origin, katabatic::requests::Origin::Dashboard);
-    assert_ends_in(pause.ends, LONGEST);
-    nothing_requested(&root);
-}
-
-/// Posts a pause carrying `length`, as a tab opened before the upgrade does, and asserts
-/// it is neither refused nor shortened.
-fn assert_an_old_tab_pause_lasts_the_longest_pause(label: &str, length: &str) {
-    let (root, dashboard) = dashboard_with_an_applied_build(label, true);
-    let token = page_token(&dashboard);
-
-    let response = post_to(
-        &dashboard,
-        "/pause",
-        &same_origin(&dashboard),
-        &format!("project=demo&length={length}&token={token}"),
-    );
-
-    assert!(response.starts_with("HTTP/1.1 303"), "{length}: {response}");
-    let Some(katabatic::pauses::Found::Known(pause)) = katabatic::pauses::read(&root, "demo")
-    else {
-        panic!("{length}: no pause: {response}");
-    };
-    assert_eq!(pause.origin, katabatic::requests::Origin::Dashboard);
-    assert_ends_in(pause.ends, LONGEST);
-}
-
-#[test]
-fn a_pause_post_from_an_old_tab_carrying_a_valid_length_still_pauses_for_the_longest_pause() {
-    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-length", "1h");
-}
-
-#[test]
-fn a_pause_post_from_an_old_tab_carrying_a_length_over_the_longest_is_not_refused() {
-    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-long-length", "48h");
-}
-
-#[test]
-fn a_pause_post_from_an_old_tab_carrying_an_invalid_length_is_not_refused() {
-    assert_an_old_tab_pause_lasts_the_longest_pause("pause-post-bad-length", "soon");
-}
-
-#[test]
-fn a_pause_post_refused_by_the_library_writes_nothing() {
-    let (root, dashboard) = dashboard_with_an_applied_build("pause-post-refused", true);
-    let token = page_token(&dashboard);
-    for (body, status, said) in [
-        (
-            format!("project=nobody&token={token}"),
-            400,
-            "there is no Project named nobody".to_string(),
-        ),
-        (
-            format!("project=&token={token}"),
-            400,
-            "names no Project".to_string(),
-        ),
-    ] {
-        let response = post_to(&dashboard, "/pause", &same_origin(&dashboard), &body);
-        assert!(
-            response.starts_with(&format!("HTTP/1.1 {status}")),
-            "{body}: {response}"
-        );
-        assert!(body_of(&response).contains(&said), "{body}: {response}");
-        assert_eq!(katabatic::pauses::read(&root, "demo"), None);
-        assert_eq!(katabatic::pauses::read(&root, "nobody"), None);
-    }
-}
-
-#[test]
-fn a_pause_post_with_nothing_applied_is_refused_and_writes_nothing() {
-    let root = scratch("pause-post-unapplied");
-    let dashboard = dashboard_with_projects_at(
-        &root,
-        "pause-post-unapplied",
-        project_actions_projects(),
-        true,
-    );
-    let token = page_token(&dashboard);
-
-    let response = post_to(
-        &dashboard,
-        "/pause",
-        &same_origin(&dashboard),
-        &pause_body(&token),
-    );
-
-    assert!(response.starts_with("HTTP/1.1 409"), "{response}");
-    assert!(
-        body_of(&response).contains("nothing is Applied"),
-        "{response}"
-    );
-    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
-}
-
-#[test]
-fn a_resume_post_removes_the_pause_without_katabatic() {
-    let (root, dashboard) = dashboard_with_an_applied_build("resume-post", true);
-    let token = page_token(&dashboard);
-    let paused = post_to(
-        &dashboard,
-        "/pause",
-        &same_origin(&dashboard),
-        &pause_body(&token),
-    );
-    assert!(paused.starts_with("HTTP/1.1 303"), "{paused}");
-    assert!(katabatic::pauses::read(&root, "demo").is_some());
-
-    let response = post_to(
-        &dashboard,
-        "/resume",
-        &same_origin(&dashboard),
-        &format!("project=demo&token={token}"),
-    );
-
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
-    assert_eq!(header_of(&response, "Location"), Some("/"), "{response}");
-    assert_eq!(katabatic::pauses::read(&root, "demo"), None);
-}
-
-#[test]
-fn a_forged_pause_or_resume_post_is_refused_and_writes_nothing() {
-    for path in ["/pause", "/resume"] {
-        let label = format!("pause-post-forged{}", path.replace('/', "-"));
-        let (root, dashboard) = dashboard_with_an_applied_build(&label, true);
-        let token = page_token(&dashboard);
-        let other = token.replace(&token[..1], if token.starts_with('0') { "1" } else { "0" });
-        let kept = katabatic::pauses::pause(
-            &root,
-            &katabatic::description::read(&root.join("applied/description.json")).unwrap(),
-            "demo",
-            None,
-            katabatic::requests::Origin::Dashboard,
-            SystemTime::now(),
-        )
-        .unwrap();
-        let cases = [
-            (
-                "a foreign Origin",
-                "Origin: http://evil.example\r\n".to_string(),
-                pause_body(&token),
-            ),
-            (
-                "a foreign Referer",
-                "Referer: http://evil.example/page\r\n".to_string(),
-                pause_body(&token),
-            ),
-            ("no Origin or Referer", String::new(), pause_body(&token)),
-            (
-                "no token",
-                same_origin(&dashboard),
-                "project=demo".to_string(),
-            ),
-            ("a wrong token", same_origin(&dashboard), pause_body(&other)),
-        ];
-        for (what, headers, body) in cases {
-            let response = post_to(&dashboard, path, &headers, &body);
-            assert!(
-                response.starts_with("HTTP/1.1 403"),
-                "{path} with {what}: {response}"
-            );
-        }
-        let found = katabatic::pauses::read(&root, "demo");
-        assert!(
-            matches!(found, Some(katabatic::pauses::Found::Known(ref p)) if *p == kept),
-            "{path} changed the pause: {found:?}"
-        );
-    }
-}
-
-#[test]
-fn with_actions_off_a_pause_or_resume_post_is_refused_and_writes_nothing() {
-    for path in ["/pause", "/resume"] {
-        let label = format!("pause-post-off{}", path.replace('/', "-"));
-        let (root, dashboard) = dashboard_with_an_applied_build(&label, false);
-        let response = post_to(
-            &dashboard,
-            path,
-            &same_origin(&dashboard),
-            "project=demo&token=",
-        );
-        assert!(response.starts_with("HTTP/1.1 405"), "{path}: {response}");
-        assert_eq!(katabatic::pauses::read(&root, "demo"), None);
-    }
 }
 
 #[test]
