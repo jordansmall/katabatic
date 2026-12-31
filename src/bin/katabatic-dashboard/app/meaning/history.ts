@@ -10,6 +10,7 @@ import type { PageQuery } from './query.ts';
 import { paletteSlot } from './events-page.ts';
 import { isPlain, sentence, type Link, type Phrase } from './sentences.ts';
 import { clockMoment, dayHeading, dayNumber, MONTHS, type Moment } from './times.ts';
+import { compactDuration } from '../wording.ts';
 
 const history = object({
   rows: array(
@@ -110,14 +111,6 @@ export function repositoryOf(tracker: History['trackers'][string] | undefined): 
   return rest.length === 0 && plain(owner) && plain(repo) ? `https://github.com/${owner}/${repo}` : null;
 }
 
-/** `1h 05m`, `5m`, `30s`: seconds show only under a minute. */
-function runText(seconds: number): string {
-  const hours = Math.floor(seconds / 3600);
-  const minutes = Math.floor(seconds / 60) % 60;
-  if (hours > 0) return `${hours}h ${String(minutes).padStart(2, '0')}m`;
-  return minutes > 0 ? `${minutes}m` : `${seconds % 60}s`;
-}
-
 const VERDICTS: Record<string, Settle> = { recommend: 'success', unclear: 'warning', reject: 'muted' };
 
 const isComplete = (child: ChildEntry): boolean => child.result.outcome?.case === 'known' && child.result.outcome.word === 'complete';
@@ -182,7 +175,7 @@ function childRow(child: ChildEntry, page: History, longest: number, zone: strin
       open: child.id !== null && isPlain(child.id) ? `/child/${child.id}` : null,
     },
     outcome: outcomeOf(child),
-    run: child.duration === null ? null : { text: runText(child.duration), percent: longest > 0 ? Math.floor((child.duration * 100) / longest) : 0 },
+    run: child.duration === null ? null : { text: compactDuration(child.duration), percent: longest > 0 ? Math.floor((child.duration * 100) / longest) : 0 },
     pr:
       child.pr === null
         ? null
