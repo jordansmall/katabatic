@@ -247,6 +247,25 @@ test('a Running card carries the kind and the chip', () => {
   assert.equal(cardOf({ phase: null })?.progress, null);
 });
 
+const CHILD_ID = '01945f2c-0000-7000-8000-000000000000';
+const cardAt = (search: string, id = CHILD_ID) => {
+  const live = withSlots(1, [busy(0, 'busy', { id })], { children: [{ ...childOf(0, 'busy', 'work', 212), id }] });
+  const view = ledgerView(live, parseQuery(search), NOW, 'UTC');
+  assert.equal(view.status.kind, 'status');
+  return (view.status as Extract<typeof view.status, { kind: 'status' }>).running.cards[0];
+};
+
+test('a Running card opens its logs on the Ledger, keeping the query but the tab, and closes them without open and tab', () => {
+  assert.deepEqual(cardAt('?look=x&tab=2&live=off')?.log, { text: 'Open Child log', href: `/?look=x&live=off&open=${CHILD_ID}`, shown: false });
+  assert.deepEqual(cardAt(`?look=x&open=${CHILD_ID}&tab=2`)?.log, { text: 'Close Child log', href: '/?look=x', shown: true });
+  assert.deepEqual(cardAt(`?open=${CHILD_ID}`)?.log, { text: 'Close Child log', href: '/', shown: true });
+});
+
+test('an open naming another Child, or a Child whose id is not plain, opens nothing', () => {
+  assert.equal(cardAt('?open=other')?.log?.shown, false);
+  assert.equal(cardAt('?open=a/b', 'a/b')?.log, null);
+});
+
 // a_card_peeks_at_the_last_three_lines_of_its_child_log, a_child_with_no_child_log_has_no_peek
 test('a Running card carries its Child log peek as the lines it is, and none when Live gives none', () => {
   assert.equal(cardOf({ peek: 'three\nfour\nfive' })?.peek, 'three\nfour\nfive');
