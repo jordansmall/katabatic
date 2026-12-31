@@ -568,6 +568,71 @@ fn with_actions_off_the_root_answers_the_apps_page_with_live_and_history_inlined
 }
 
 #[test]
+fn a_ledger_with_a_child_open_carries_that_childs_facts_beside_the_history() {
+    let root = scratch("app-ledger-open-child");
+    events_history::write_fixture_history(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let id = "01945f2c-0000-7000-8000-000000000007";
+    let api = dashboard.get(&format!("/api/v0/children/{id}"));
+    let etag = header_of(&api, "ETag").unwrap();
+    let response = dashboard.get(&format!("/?open={id}&look=gruvbox"));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let page = body_of(&response);
+    assert!(history_block(page).is_some(), "{page}");
+    let (tag, text) = child_block(page).unwrap_or_else(|| panic!("no child block: {page}"));
+    assert_eq!(
+        tag,
+        format!(
+            "<script type=\"application/json\" id=\"child\" data-etag=\"{}\">",
+            etag.replace('"', "&quot;")
+        ),
+    );
+    assert!(!text.contains('<'), "{text}");
+    assert_eq!(text, body_of(&api));
+}
+
+#[test]
+fn a_ledger_with_no_child_to_open_carries_no_child_facts_and_still_draws() {
+    let root = scratch("app-ledger-open-none");
+    events_history::write_fixture_history(&root);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    for query in [
+        "",
+        "?open=",
+        // No Child has it.
+        "?open=01945f2c-0000-7000-8000-000000000099",
+        // Its row is `not-started`: that Child never started.
+        "?open=01945f2c-0000-7000-8000-000000000008",
+        // Not plain: the app does not count it as open either.
+        "?open=01945f2c-0000-7000-8000-000000000007%2F",
+        "?open=..%2F..",
+    ] {
+        let response = dashboard.get(&format!("/{query}"));
+        assert!(response.starts_with("HTTP/1.1 200"), "{query}: {response}");
+        let page = body_of(&response);
+        assert!(history_block(page).is_some(), "{query}: {page}");
+        assert!(child_block(page).is_none(), "{query}: {page}");
+    }
+}
+
+#[test]
+fn a_ledger_with_a_child_open_whose_facts_cannot_be_read_carries_no_child_facts() {
+    let root = scratch("app-ledger-open-unread");
+    let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
+    db.execute_batch(
+        "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+    )
+    .unwrap();
+    drop(db);
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let response = dashboard.get(&format!("/?open={}", child_id_of(7)));
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
+    let page = body_of(&response);
+    assert!(page.contains("<div id=\"app\"></div>"), "{page}");
+    assert!(child_block(page).is_none(), "{page}");
+}
+
+#[test]
 fn an_unknown_childs_address_answers_the_apps_no_such_page() {
     let root = scratch("app-child-unknown");
     events_history::write_fixture_history(&root);

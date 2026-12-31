@@ -88,15 +88,25 @@ fn child_page(
     if !is_plain(id) {
         return None;
     }
-    let inline = match api::child_with_etag(state_root, id, now) {
+    // Live first: see `app_page`.
+    let live = api::live(state_root, actions, now).body;
+    let blocks = match api::child_with_etag(state_root, id, now) {
         // No page, so the address is the app's "No such page".
         api::InlineChild::Unknown => return None,
-        api::InlineChild::Unread => Inline::Nothing,
-        api::InlineChild::Found(etag, body) => Inline::Child(etag, body),
+        api::InlineChild::Unread => Vec::new(),
+        api::InlineChild::Found(etag, body) => vec![("child", Some((etag, body)))],
     };
-    Some(app_page(
-        state_root, query, actions, now, 200, "Child", inline,
-    ))
+    Some(page_shell(live, blocks, query, actions, 200, "Child"))
+}
+
+/// The Child the Ledger's `open` names, when it is plain and has started: the app draws its logs
+/// at once. Any other `open` carries nothing, and the Ledger draws as usual.
+fn open_child(state_root: &Path, query: &Query, now: SystemTime) -> Option<(String, Vec<u8>)> {
+    let id = query.get("open").filter(|id| is_plain(id))?;
+    match api::child_with_etag(state_root, id, now) {
+        api::InlineChild::Found(etag, body) => Some((etag, body)),
+        api::InlineChild::Unknown | api::InlineChild::Unread => None,
+    }
 }
 
 /// The Projects the status file names, none when it cannot be read: the names the Events filter
@@ -140,16 +150,18 @@ fn inert_json(body: Vec<u8>) -> String {
         .replace('\u{2029}', "\\u2029")
 }
 
+/// A block the page carries: the script's `id` and, when it has one, the list's `ETag` and body.
+type Block = (&'static str, Option<(String, Vec<u8>)>);
+
 /// What the app's page carries besides the Live view.
 enum Inline {
     /// The Events list its query asks for, left out when it is not a 200: the app then asks.
     Events,
     /// The Projects resource, which has no query.
     Projects,
-    /// The History its query asks for, left out when it is not a 200: the app then asks.
+    /// The History its query asks for, left out when it is not a 200: the app then asks; and,
+    /// when its `open` names a started Child, that Child's facts as the `child` block.
     History,
-    /// A started Child's resource, as `api::child_with_etag` answers it, with its `ETag`.
-    Child(String, Vec<u8>),
     /// A page that has no list to draw first: one with no page at that address.
     Nothing,
 }
@@ -157,7 +169,8 @@ enum Inline {
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
 /// first-frame script and the bundle, with nothing inline that runs. It names its build on
 /// `<html>`, and carries the list its page draws, with that list's `ETag`, as a second block
-/// (`events`, `projects`, `history` or `child`), so the first view arrives filled in.
+/// (`events`, `projects` or `history`), so the first view arrives filled in. The Ledger also
+/// carries the `child` block of the Child it has open.
 fn app_page(
     state_root: &Path,
     query: &Query,
@@ -167,21 +180,42 @@ fn app_page(
     title: &str,
     inline: Inline,
 ) -> Response {
-    let live = inert_json(api::live(state_root, actions, now).body);
-    let (id, listed) = match inline {
-        Inline::Events => ("events", api::events_with_etag(state_root, query)),
-        Inline::Projects => ("projects", Some(api::projects_with_etag(state_root))),
-        Inline::History => ("history", api::history_with_etag(state_root, query)),
-        Inline::Child(etag, body) => ("child", Some((etag, body))),
-        Inline::Nothing => ("", None),
+    // Live before any Child: the app seeds its Child's version from the Live block, so a Child
+    // read first could be older than the version the app then trusts it to match.
+    let live = api::live(state_root, actions, now).body;
+    let blocks = match inline {
+        Inline::Events => vec![("events", api::events_with_etag(state_root, query))],
+        Inline::Projects => vec![("projects", Some(api::projects_with_etag(state_root)))],
+        Inline::History => vec![
+            ("history", api::history_with_etag(state_root, query)),
+            ("child", open_child(state_root, query, now)),
+        ],
+        Inline::Nothing => Vec::new(),
     };
-    let list = listed.map_or(String::new(), |(etag, body)| {
-        format!(
-            "<script type=\"application/json\" id=\"{id}\" data-etag=\"{}\">{}</script>\n",
-            escape(&etag),
-            inert_json(body)
-        )
-    });
+    page_shell(live, blocks, query, actions, status, title)
+}
+
+/// The document around the Live body and the blocks that carry their lists.
+fn page_shell(
+    live: Vec<u8>,
+    blocks: Vec<Block>,
+    query: &Query,
+    actions: &Actions,
+    status: u16,
+    title: &str,
+) -> Response {
+    let live = inert_json(live);
+    let list: String = blocks
+        .into_iter()
+        .filter_map(|(id, listed)| {
+            let (etag, body) = listed?;
+            Some(format!(
+                "<script type=\"application/json\" id=\"{id}\" data-etag=\"{}\">{}</script>\n",
+                escape(&etag),
+                inert_json(body)
+            ))
+        })
+        .collect();
     // Only the configured default is drawn here: the first-frame script puts the reader's own
     // Look and theme on the root element, from their storage and the link's `look`.
     let configured = Query::parse("").with_default_look(query.default_look());
