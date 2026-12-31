@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { parseQuery, rawQuery } from './query.ts';
+import { differsOnlyInOpenChild, parseQuery, rawQuery } from './query.ts';
 
 test('with drops every segment of a name, keeps the rest as received, and appends the new one', () => {
   const cases: [string, string, string | null, string][] = [
@@ -44,4 +44,21 @@ test('rawQuery keeps tz where parseQuery drops it, so a rewritten address loses 
   assert.equal(rawQuery('?look=nord&tz=60&&project=a').with('look', null), '?tz=60&project=a');
   assert.equal(rawQuery('?look=nord').with('look', null), '');
   assert.equal(rawQuery('tz=60').segments.length, 1);
+});
+
+test('two queries differ only in the open Child when what is not open, tab or log is the same', () => {
+  const cases: [string, string, boolean][] = [
+    ['', 'open=demo-1', true],
+    ['open=demo-1', '', true],
+    ['open=demo-1&tab=1', 'open=demo-1&tab=0&log=raw', true],
+    ['look=nord&open=demo-1', 'look=nord', true],
+    ['look=nord&open=demo-1', 'open=demo-1&look=nord', true],
+    ['', '', true],
+    ['look=nord', 'look=ledger&open=demo-1', false],
+    ['size=10', 'open=demo-1', false],
+    ['project=a&open=demo-1', 'project=b&open=demo-1', false],
+  ];
+  for (const [from, to, expected] of cases) {
+    assert.equal(differsOnlyInOpenChild(parseQuery(from), parseQuery(to)), expected, `${from} -> ${to}`);
+  }
 });

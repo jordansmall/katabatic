@@ -16,7 +16,7 @@ import type { PauseAction, RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { openedChild } from './meaning/ledger.ts';
-import { parseQuery, rawQuery } from './meaning/query.ts';
+import { differsOnlyInOpenChild, parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
@@ -352,7 +352,11 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
       if (leaving !== null) router.remember(shownSearch, leaving, shownPath);
     }
   }
-  if (shownKey !== null) scrolls.set(shownKey, scrollY);
+  const leftAt = scrollY;
+  if (shownKey !== null) scrolls.set(shownKey, leftAt);
+  // Opening, closing or switching the Child open on the Ledger keeps the page where it is; any other pushed link starts at the top.
+  const inPlace =
+    href !== null && path === '/' && shownPath === '/' && search !== shownSearch && differsOnlyInOpenChild(parseQuery(shownSearch), parseQuery(search));
   if (href !== null && path === shownPath && search === shownSearch && keyOf(history.state) === shownKey) {
     // A link to the address already on show adds no entry, as a browser treats it; the entry on show keeps its key.
     if (shownKey !== null) scrolls.delete(shownKey);
@@ -382,7 +386,7 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
   // So a screen reader announces the new page; the scroll is set below, not by the focus.
   root?.querySelector('h1')?.focus({ preventScroll: true });
   const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
-  scrollTo(0, href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
+  scrollTo(0, inPlace ? leftAt : href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }
 
 /** The page and query string of the address `target` is in a link to, if the app would move to it itself. */
