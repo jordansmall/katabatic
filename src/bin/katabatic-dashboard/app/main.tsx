@@ -15,6 +15,7 @@ import { childId, createRouter, movedPage, pagePath, type PagePath } from './dat
 import type { PauseAction, RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
+import { openedChild } from './meaning/ledger.ts';
 import { parseQuery, rawQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { Header } from './presentation/header.tsx';
@@ -70,7 +71,8 @@ const poller = createPoller({
   answered: forgetReload,
   wantsList: shownPath === '/events',
   wantsProjects: shownPath === '/projects',
-  wantsChild: bootChild ?? undefined,
+  // On the Ledger an open Child is asked for by the first round; the page carries no first answer for it.
+  wantsChild: bootChild ?? (shownPath === '/' ? (openedChild(query) ?? undefined) : undefined),
   wantsHistory: shownPath === '/',
 });
 

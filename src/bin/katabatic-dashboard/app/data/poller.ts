@@ -1,6 +1,7 @@
 // The Live view and the page's list as the page last knew them, kept up to date by asking the API.
 // Nothing here knows Preact; a subscriber is told of each change and reads the snapshot.
 
+import { openedChild } from '../meaning/ledger.ts';
 import type { Live } from '../meaning/live.ts';
 import type { PageQuery } from '../meaning/query.ts';
 import { loadChild, type ChildAnswer } from './child.ts';
@@ -272,7 +273,8 @@ export function createPoller(deps: PollerDeps) {
     update({ history: answer });
   }
 
-  function showHistory(answer: HistoryAnswer & { build?: string | null }): void {
+  /** `alongside` is what moves with the answer, so one change tells it all once. */
+  function showHistory(answer: HistoryAnswer & { build?: string | null }, alongside: Partial<Snapshot> = {}): void {
     historyAsk++;
     if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
       announce();
@@ -282,7 +284,7 @@ export function createPoller(deps: PollerDeps) {
     listHeard = !failed;
     sameForHistory = null;
     historyVersion = answer.kind === 'page' ? answer.etag : failed ? null : (snapshot.live?.versions.history ?? null);
-    update({ history: answer });
+    update({ ...alongside, history: answer });
     announce();
   }
 
@@ -409,17 +411,33 @@ export function createPoller(deps: PollerDeps) {
       showChild(id, answer);
     },
     /**
-     * The page moved to the Ledger at `next`, whose History `answer` is; a move to another query of it comes here too.
+     * The page moved to the Ledger at `next`, whose History `answer` is; a move to another query of it comes here too,
+     * and the Child `next` opens is asked for.
      * Taken at once, as `navigate` is: an ask still out is of the address it left.
      */
     navigateHistory(next: PageQuery, answer: HistoryAnswer & { build?: string | null }): void {
       query = next;
       wantsList = false;
       wantsProjects = false;
-      wantsChild = null;
-      childAsk++;
       wantsHistory = true;
-      showHistory(answer);
+      const open = openedChild(next);
+      let alongside: Partial<Snapshot> = {};
+      // The Child already open stays on show through a move of the Ledger's tab or view; another is not drawn from the one left.
+      if (open !== wantsChild) {
+        wantsChild = open;
+        childAsk++;
+        childVersion = null;
+        childAt = null;
+        childAskedAt = now();
+        alongside = { child: null };
+        if (open !== null) {
+          void enqueue(async () => {
+            if (snapshot.live) await syncChild(snapshot.live.versions.events);
+            announce();
+          });
+        }
+      }
+      showHistory(answer, alongside);
     },
     /** The Ledger's own first answer, if it arrives after the poller started; ignored if the poller got there first. */
     seedHistory(answer: HistoryAnswer & { build?: string | null }): void {
