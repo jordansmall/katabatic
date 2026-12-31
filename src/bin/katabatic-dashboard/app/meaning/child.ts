@@ -40,6 +40,7 @@ const child = object({
   result: nullable(result),
   pr: nullable(number),
   ciWait: nullable(object({ pr: nullable(number), run: nullable(number) })),
+  tracker: nullable(object({ name: string, scope: string })),
   imageBuilds: array(decodeEntry),
   logs: object({ child: nullable(log), passes: array(log) }),
 });

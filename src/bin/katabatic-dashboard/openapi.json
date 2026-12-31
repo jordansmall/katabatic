@@ -2418,7 +2418,7 @@
         "additionalProperties": false,
         "required": [
           "id", "project", "number", "kind", "issue", "slot", "note", "why", "started", "ended",
-          "result", "pr", "ciWait", "imageBuilds", "logs"
+          "result", "pr", "ciWait", "tracker", "imageBuilds", "logs"
         ],
         "properties": {
           "id": { "type": "string" },
@@ -2456,6 +2456,10 @@
           "ciWait": {
             "description": "Null unless it is waiting on CI.",
             "oneOf": [{ "$ref": "#/components/schemas/CiWait" }, { "type": "null" }]
+          },
+          "tracker": {
+            "description": "The Tracker of its Project, from the status file; null while the status file names none or does not read.",
+            "oneOf": [{ "$ref": "#/components/schemas/Tracker" }, { "type": "null" }]
           },
           "imageBuilds": {
             "description": "Its own image build events, oldest first, as the Events resource gives them.",

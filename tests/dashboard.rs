@@ -2159,6 +2159,14 @@ fn api_golden_child_root() -> PathBuf {
         })
         .collect();
     seed_event_lines(&root, &[("2026-01-03.jsonl".into(), lines.join("\n"))]);
+    let demo = ProjectStatus {
+        tracker: Some(TrackerStatus {
+            name: "github".into(),
+            scope: "owner/repo".into(),
+        }),
+        ..project_status("demo")
+    };
+    status::write(&root, fixed_status_time(), &status_of_projects(vec![demo])).unwrap();
     root
 }
 
@@ -7996,6 +8004,40 @@ fn live_and_events_answer_a_strong_etag() {
         header_of(&dashboard.get("/api/v0/openapi.json"), "ETag").is_none(),
         "the OpenAPI document is not versioned"
     );
+}
+
+#[test]
+fn the_child_resource_carries_the_tracker_of_its_project_or_null() {
+    let root = scratch("api-child-tracker");
+    seed_events(
+        &root,
+        &[
+            ("2026-01-03T01:00:00Z", child_started("demo", 1, 7, "work")),
+            ("2026-01-03T01:00:01Z", child_started("other", 2, 8, "work")),
+        ],
+    );
+    let projects = vec![
+        ProjectStatus {
+            tracker: Some(TrackerStatus {
+                name: "github".into(),
+                scope: "owner/repo".into(),
+            }),
+            ..project_status("demo")
+        },
+        project_status("other"),
+    ];
+    status::write(&root, fixed_status_time(), &status_of_projects(projects)).unwrap();
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let tracked = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(7)));
+    let untracked = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(8)));
+
+    assert_eq!(
+        tracked["tracker"],
+        serde_json::json!({ "name": "github", "scope": "owner/repo" })
+    );
+    assert_eq!(untracked["tracker"], serde_json::Value::Null);
+    assert!(untracked.as_object().unwrap().contains_key("tracker"));
 }
 
 #[test]

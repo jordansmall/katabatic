@@ -31,5 +31,9 @@
   },
   "slot": 2,
   "started": 1767402600,
+  "tracker": {
+    "name": "github",
+    "scope": "owner/repo"
+  },
   "why": null
 }
