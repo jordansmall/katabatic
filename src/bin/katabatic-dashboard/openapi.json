@@ -837,14 +837,10 @@
         "description": "What became of the status file.",
         "oneOf": [
           {
-            "description": "Epoch seconds the file says it was written, and how long before now in seconds; each null when the file gives no time that reads.",
+            "description": "The file was read and could be parsed.",
             "type": "object",
             "additionalProperties": false,
-            "required": ["written", "age"],
-            "properties": {
-              "written": { "type": ["integer", "null"], "minimum": 0 },
-              "age": { "type": ["integer", "null"], "minimum": 0 }
-            }
+            "properties": {}
           },
           {
             "type": "object",

@@ -96,10 +96,8 @@ test('an unreadable status, an unavailable database and an unknown Hold decode',
   ]);
 });
 
-test('a status that was read has its time or null, never both shapes', () => {
-  rejectedAt(edited((live) => (live.status = { written: 1, age: 2, unreadable: 'missing' })), '$.status');
-  assert.deepEqual(decodeLive(edited((live) => (live.status = { written: null, age: null }))).status, {
-    written: null,
-    age: null,
-  });
+test('a status that was read carries nothing, and never both shapes', () => {
+  rejectedAt(edited((live) => (live.status = { unreadable: 'missing', extra: 1 })), '$.status');
+  rejectedAt(edited((live) => (live.status = { written: 1, age: 2 })), '$.status');
+  assert.deepEqual(decodeLive(edited((live) => (live.status = {}))).status, {});
 });

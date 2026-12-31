@@ -27,7 +27,7 @@ export type NotAvailable = Decoded<typeof notAvailable>;
 export const decodeNotAvailable = (json: unknown): NotAvailable => decodeWith(notAvailable, json);
 
 const statusFile = oneOf(
-  object({ written: nullable(number), age: nullable(number) }),
+  object({}),
   object({ unreadable: literal('missing', 'unreadable', 'not-json') }),
 );
 export type StatusFile = Decoded<typeof statusFile>;

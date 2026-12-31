@@ -19,7 +19,7 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::logs::{self, LogState};
 use crate::markup::is_plain;
-use crate::pages::{status_epoch, status_projects};
+use crate::pages::status_projects;
 use crate::query::{MAX_HISTORY_DEPTH, Query};
 use crate::read_model::{
     self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
@@ -133,12 +133,8 @@ struct LiveVersions {
 #[derive(Serialize)]
 #[serde(untagged)]
 enum StatusFile {
-    /// Epoch seconds the file says it was written, and how long before now; each `null` when the
-    /// file gives no time that reads.
-    Read {
-        written: Option<u64>,
-        age: Option<u64>,
-    },
+    /// The file was read and could be parsed; the answer is `{}`.
+    Read {},
     Unreadable {
         unreadable: Why,
     },
@@ -309,16 +305,13 @@ pub(crate) fn live(state_root: &Path, actions: &Actions, now: SystemTime) -> Res
         .unwrap_or_default();
     let (status, pool, projects) = match &read {
         Ok(status) => {
-            let written = status_epoch(status);
-            // A status written in the future (a clock set back) is as fresh as one can be.
-            let age = written.zip(epoch(now)).map(|(w, n)| n.saturating_sub(w));
             let projects = status
                 .projects
                 .iter()
                 .map(|project| LiveProject::of(project, state_root, now))
                 .collect();
             (
-                StatusFile::Read { written, age },
+                StatusFile::Read {},
                 Some(LivePool::of(status, &held.children)),
                 projects,
             )

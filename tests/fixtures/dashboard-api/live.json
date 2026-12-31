@@ -299,10 +299,7 @@
       "weight": null
     }
   ],
-  "status": {
-    "age": 0,
-    "written": 1767323045
-  },
+  "status": {},
   "usage": {
     "bucketSeconds": 1800,
     "buckets": [
