@@ -2004,7 +2004,7 @@ katabatic.lib.mkConfiguration {
 | `child.turnBound`        | The bound on how long a Child may hold the starting turn before it passes on, in seconds. A positive integer, default 120 (2 minutes); provisional until a hand trial of a real Project measures how long a healthy launcher takes to reach its claim. |
 | `dashboard.listenAddress` | The address the Dashboard listens on, as `ip:port` or `[ipv6]:port`; a host name, or an address with no port, is refused naming the option. Default `127.0.0.1:8098` (loopback). A non-loopback address serves every Project's logs to anyone who can reach it, unauthenticated. The Dashboard of a build listens on its own build's value (see The Dashboard). |
 | `dashboard.look` | The look the Dashboard opens every page in when the query names none: one of `ledger` (the Ledger's own neutral look), `solarized`, `catppuccin-frappe`, `catppuccin-macchiato`, `catppuccin-mocha`, `gruvbox`, `tokyo-night`, `tokyo-night-storm`, `tokyo-night-moon`, `dracula`, `nord` or `nord-snow-storm`. Any other value is refused naming the option. Default `ledger`. The Dashboard of a build opens in its own build's value (see The Dashboard). |
-| `dashboard.actions.enable` | Whether the Dashboard offers actions and accepts writes. Off, no page renders an action and every `POST` is answered `405`. On, each Running card on the Ledger offers an abort, and each Project offers to check for work now, try again now, pause and resume (see The Dashboard). Default `false`. |
+| `dashboard.actions.enable` | Whether the Dashboard offers actions and accepts writes. Off, no page offers an action and a `POST` to one is answered `403`. On, each Running card on the Ledger offers an abort, and each Project offers to check for work now, try again now, pause and resume (see The Dashboard). Default `false`. |
 | `dashboard.actions.behindAuthenticatingProxy` | Declares that an authenticating proxy fronts the Dashboard. With `dashboard.actions.enable` on and a `dashboard.listenAddress` that is not loopback, the Dashboard exits 1 at start unless this is `true`; with it `true`, a write is also accepted for a `Host` that is not loopback. Default `false`. It authenticates nothing itself: it is the operator's word. |
 | `runtimes.bwrap.program` | The package whose main program is the `bwrap` every launcher runs, or the absolute location of a `bwrap` on the host as a string. Default: Katabatic's nixpkgs `bubblewrap`. |
 | `runtimes.bwrap.helperPrograms` | The packages whose main programs a launcher's `bwrap` runs by bare name, in search-path order; an entry may instead be the absolute location of a program on the host as a string, reached by its last component. Default, in order: `pasta` (from `passt`) and `sh` (from `dash`). A declared list replaces the default, in the order written. |
@@ -3915,22 +3915,24 @@ instance to read what happened after a crash.
   stderr and exits 2. Once bound it prints `katabatic-dashboard: serving
   <addr>` on stdout. A non-loopback address also prints a warning on stderr at
   start that it is serving every Project's logs unauthenticated.
-- It answers `GET` and `HEAD` and, with actions on, `POST` to `/abort`,
-  `/check-now`, `/try-again`, `/pause` and `/resume` (see below), and the same
-  five as JSON under `/api/v0`, the app's private API, which
+- It answers `GET` and `HEAD` and, with actions on, `POST` to the five actions
+  under `/api/v0` (see below). `/api/v0` is the app's private API, which
   `/api/v0/openapi.json` describes and which also serves, to `GET`, the Live
   view, the Events list, the Projects facts (`/api/v0/projects`: what a
   Project's card shows beyond the Live view), one Child's facts
   (`/api/v0/children/<id>`, below) and History (`/api/v0/history`, below).
-  Any other method, and any other `POST` with actions off, is answered `405`
-  with `Allow: GET, HEAD`; `404` is for a path that is not below (the `404`
-  page is described under `/events`). It is a plain HTTP server on the
-  standard library, one thread per connection and at most 32 at once; a
-  connection beyond that is answered `503`.
+  Any other method is answered `405` with `Allow: GET, HEAD`, as plain text
+  (`This address only answers GET and HEAD.`) and, below `/api/v0`, as
+  `{"error":"method-not-allowed"}`. There are no form endpoints: a `POST` to
+  `/abort`, `/check-now`, `/try-again`, `/pause` or `/resume` is answered `405`
+  like any other address outside `/api/v0`. `404` is for a path that is not
+  below (the `404` page is described under `/events`). It is a plain HTTP
+  server on the standard library, one thread per connection and at most 32 at
+  once; a connection beyond that is answered `503`.
 - `GET` and `HEAD` for `/assets/<name>` answer the app's bundle (JavaScript)
-  and the stylesheet the pages inline. `<name>` carries a hash of the asset's
+  and the stylesheet, which every page the app draws links. `<name>` carries a hash of the asset's
   bytes, so it changes with each build that changes the asset, and a name
-  from another build is answered `404`. No page links them yet. Each is sent
+  from another build is answered `404`. Each is sent
   gzipped when `Accept-Encoding` accepts gzip (named, or by `*`, with a weight
   above zero) and uncompressed otherwise, with `Vary: Accept-Encoding` and
   `Cache-Control: public, max-age=31536000, immutable`.
@@ -3943,10 +3945,7 @@ instance to read what happened after a crash.
   drawn from Panels registered by name, from the Live view and History
   (`GET /api/v0/history`, below), served inside the page so the first view
   arrives filled in. With actions on, each Running card offers an abort (see
-  below). The server's own Ledger, the page the app replaced, is answered at
-  no path now; what follows of `open`, `tab` and the script that swaps its
-  parts describes it, and says where the app's differs. Its header says how
-  long ago the status file was
+  below). Its header says how long ago the status file was
   written (`just now` for a time in the future). It opens with a headline,
   `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
   with zero to twelve written as words and larger numbers as digits, and
@@ -3974,56 +3973,19 @@ instance to read what happened after a crash.
   shown as the Projects page shows times), `Held`, `Backing off`,
   `probe failing` (its latest probe failed), `running N`, `has Demand` (a count
   above zero) and `idle`. A Project whose name is plain is a link to its card, `/projects#<name>`,
-  keeping `look`, `theme`, `tz` and `live`; a name that is not plain is not
+  keeping `look`, `theme` and `live`; a name that is not plain is not
   linked.
-  On the server's Ledger the query parameter
-  `open=<id>`, with `<id>` the Child's identity (the Child page's key, compared
-  as received), opens that Child in place, in its Running card or, once
-  finished, in its History row: one tab for its Child log,
-  then one for each Pass log its events name, in order. `tab=<n>` selects a
-  tab, `0` being the Child log; a value that is not plain digits or names no
-  tab selects the Child log. The selected tab shows the last 64 KiB of its log
-  as escaped plain text, from the first whole line in that window (the whole
-  window when it holds no line break), with no script needed; a log no longer
-  on disk shows `pruned` or `missing` as a Child's page works it out, one that
-  cannot be read shows `unreadable`, and a Child with no Child log shows
-  `none`. A key that names no Child shown in Running or History (one filtered
-  out of History, or past the page shown) opens nothing. A Pass log whose shown
-  lines include a JSON object reads as rows by default, each whole line on
-  its own; a line that is not a JSON object is shown as written. Assistant
-  text is a speech row; a `tool_use` is `→ <name>  <first of the input's
-  description, command, file_path, pattern, prompt>` cut to 400 characters;
-  thinking is `(thinking)`. A user `tool_result` is `← <content, whitespace
-  collapsed>` cut to 240 characters; a user line whose content is a string
-  shows that string cut to 240. A system
-  line is dropped for `thinking_tokens`, else is `subagent <subtype>` for a
-  `task_*` subtype or `system <subtype>`, then ` · <model>` and
-  ` · <description or summary>`; a result is `result <subtype>`; any other
-  type is dropped. Each row is coloured by its kind from the look, and all
-  text is escaped. `log=raw` shows the log as written; an unknown value is
-  ignored. The bar's link names the other view (`as written` or `readable`)
-  and is offered only for such a Pass log, never the Child log; tab links,
-  `Close` and the refresh keep `log`. The raw and readable views each take
-  keyboard focus, named `Raw log` and `Readable log`, so the keyboard scrolls
-  them. Each busy Slot's card in the strip, and the run line of its Running
-  card (not the log peek after it), links to `open` for its Child, keeping the
-  page's other query parameters but `tab`. A live Child's identity
+  A busy Slot's card, a Running card's run line and a History row link to the
+  Child's page, `/child/<id>`, where the logs are. A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
   Child holds. A Child with no running row (the database unavailable, or
   behind the status file) has no phase, log peek or link, and a live one
-  takes its start from the status file's `started`; with the database missing, unopenable or
-  without its views, Running says why after its cards. A Slot with no
-  identity, or whose identity holds a
-  character outside `A-Za-z0-9-._~:`, is not linked. A Slot's card always
-  links to `open`; the open History row's link and the open Running card's run
-  line go to `/` without `open` and `tab` (other parameters kept), so
-  activating either again closes it. The open Running card's logs also carry
-  a `Close` link to the same place. The app's Ledger reads neither `open` nor
-  `tab`: a busy Slot's card, a Running card's run line and a History row link
-  to the Child's page, `/child/<id>`, where the logs are, and nothing opens in
-  place.
+  takes its start from the status file's `started`; with the database missing,
+  unopenable or without its views, Running says why after its cards. A Slot
+  with no identity, or whose identity holds a character outside
+  `A-Za-z0-9-._~:`, is not linked.
   Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
   shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
@@ -4062,26 +4024,19 @@ instance to read what happened after a crash.
   take over from hours past 48 (`2d 2h`). Under that line is a faded peek at
   the last three lines of its Child log, indented to the Project's name, read
   from at most the last 4 KiB of the file and escaped; a Child with no Child
-  log yet, or one that cannot be read or is blank, has none, and the peek is
-  left out while the card is open, its tabs and selected log showing below its
-  line. The app's Ledger has no open card, and takes the peek from the Live
-  view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
+  log yet, or one that cannot be read or is blank, has none. The peek is
+  taken from the Live view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
   when its Project's `tracker.name` in the status file is `github`, the
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
   other Tracker, or when the status file names none, it stays a plain
   `#<number>`. History's issue links the same way, while the Slots' cards and
-  the Events page keep it plain. The card's link is named `Open Child log`
-  (`Close Child log` while the card is open) wherever the card links; only
-  where the issue is a link is it stretched over the run line alone from
-  beside it, under the issue's. When no Slot is busy it says
+  the Events page keep it plain. The card's link is named `Open Child`; where the run line holds
+  another link or the abort, the card's link is stretched over the card from
+  beside the line, under them. When no Slot is busy it says
   `Nothing is running.` The page follows the system's light or dark setting
-  unless the query says `theme=light` or `theme=dark`, which pins that theme;
-  any other value, or none, follows the system. (The Events page is the
-  exception: it does not read `theme`, and keeps its Look and theme in the
-  browser, as set out after the Look menu below.)
-  The header's switch cycles Auto, Light, Dark as plain links that
-  keep the page's other query parameters. It is a small pill showing an icon
-  of the current setting, an inline line drawing in the text colour: a
+  unless the reader has chosen a theme (below).
+  The header's switch cycles Auto, Light, Dark. It is a small pill showing an
+  icon of the current setting, an inline line drawing in the text colour: a
   half-filled circle for Auto, a sun for Light and a moon for Dark. Its
   accessible name and tooltip name the current setting and the next, such as
   `Theme: Auto. Switch to Light`. The colours come from a look,
@@ -4107,20 +4062,17 @@ instance to read what happened after a crash.
   carry the same ring, and a Project card's edge stripe is drawn in the
   shade, all reaching 3:1 against what they sit on. Two looks have one side
   only: Nord is dark only and Nord Snow Storm is light only. A one-sided look
-  ignores `theme` and the system's setting and always renders its one side,
+  ignores the theme and the system's setting and always renders its one side,
   and in place of the switch the header shows a fixed pill with that side's
-  moon or sun, not a link, labelled `Dark only` or `Light only`. The Look
-  menu's links still keep `theme`, so choosing a two-sided look again restores
-  the pin. The header's Look menu, beside the switch, lists every look
+  moon or sun, not a link, labelled `Dark only` or `Light only`. The header's Look menu, beside the switch, lists every look
   (Ledger, Solarized, Catppuccin Frappé, Catppuccin Macchiato, Catppuccin
   Mocha, Gruvbox, Tokyo Night, Tokyo Night Storm, Tokyo Night Moon, Dracula,
   Nord, then Nord Snow Storm) and marks the current one; each entry is a plain
   link that keeps the page's other query parameters. The default look's entry
   links without `look`; every other entry carries its own `look` value, the
-  Ledger's too when it is not the default. The switch's links keep `look`.
-  On the Events page (`/events`), the Projects page (`/projects`), a Child's
-  page (`/child/<id>`) and the Ledger (`/`) the Look and theme are the
-  reader's own,
+  Ledger's too when it is not the default.
+  On every page the app draws (`/`, `/projects`, `/events`, a Child's page
+  and the `404` page) the Look and theme are the reader's own,
   kept in the browser's local storage rather than the query: choosing a Look
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
@@ -4129,48 +4081,26 @@ instance to read what happened after a crash.
   With nothing remembered, the default look applies and the theme follows
   the system. `look=` in a link applies for that visit only and leaves the
   remembered choice alone; choosing from the menu during such a visit makes
-  the choice the reader's own and drops `look` from the address. Those
-  pages do not read `theme` from the query, and their nav links carry neither
-  `look` nor `theme`, with actions on or off.
-  Every page carries this header and reads `live` as the Ledger does; every
-  page but `/events`, `/projects`, a Child's and `/` reads `look`, `theme` and
-  `tz` that way too, and those show times in the browser's own time zone. The `404` page, the app's own like `/events`, takes the Look
-  and theme from the reader the same way. `/projects`, `/events`, a Child's
-  page, the app's Ledger and the `404` and `405` pages show the nav, the status file's age
-  (when it can be shown), the Look menu and the switch or fixed pill, and the
-  Look menu and switch link back to the page they are on, with its query; on
-  `/events`, `/projects`, a Child's page, the app's Ledger and the `404` page
-  the Look menu's links drop `theme` and the switch's link is `#`.
+  the choice the reader's own and drops `look` from the address. The pages do
+  not read `theme` from the query, and their nav links carry neither `look`
+  nor `theme`, with actions on or off.
+  Every page shows the nav, the status file's age (when it can be shown), the
+  Look menu and the switch or fixed pill. The Look menu's links drop `theme`
+  and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
-  nav's links keep only `look`, `theme`, `tz` and `live` (on `/events`,
-  `/projects`, a Child's page and the app's Ledger, only `live`), never
-  another page's parameters such as `project`, `failed`, `open` or `tab`, and the link to the
-  current page has `aria-current="page"`. The header also holds a live updates
-  control, after the theme control: a `Pause updates` link to the page it is on
-  with `live=off` added or, when the query's first `live` value is `off`,
-  `Updates paused.` with a `Resume updates` link to the page with `live`
-  removed. While paused the page script makes no timed refresh and no refresh on
-  load, follows no open Child's log and does not tick times, so times stay as
-  the server rendered them (UTC without `tz`) until a link is followed; a
-  followed link still loads or swaps, and resuming that way restarts refresh,
-  log following and ticking without a reload. Every clock time the server
-  draws is UTC, and
-  every page's header says `Times are in UTC.`, unless the query says
-  `tz=<minutes east of UTC>`: whole minutes, `-?digits`, from -720 to 840
-  (UTC-12 to UTC+14). With it History's day headings and its end and start
-  times, Last 24 hours' hover ranges, summary and axis, and Running's
-  `resets HH:MM` are at that offset, and the header says nothing of
-  UTC. Any other `tz` (a `+` sign, a decimal, out of range) is ignored,
-  as if absent. The half hours stay whole UTC half hours; only their labels
-  move, and with `tz` a range drops its ` UTC` suffix. Unknown or malformed
-  query parameters are ignored on every page. When the status file cannot be
+  nav's links keep only `live`, never another page's parameters such as
+  `project`, `failed` or `tab`, and the link to the current page has
+  `aria-current="page"`. With `live=off` as the first `live` in the address, a
+  Child's page does not follow its open log. No control sets it; the nav keeps
+  it. Every clock time is shown in the browser's own time zone, and `tz` in
+  the query is ignored. The half hours of Last 24 hours stay whole UTC half
+  hours; only their labels move. Unknown or malformed query parameters are
+  ignored on every page. When the status file cannot be
   shown, its explanation replaces the headline, Slots, Projects and Running;
   Last 24 hours and History still show (each explains an Events database it
-  cannot read in its own place, as below), and a finished Child still opens
-  in its History row, where an absent log reads `missing` (`pruned` needs
-  the status file's log removal days).
+  cannot read in its own place, as below).
   History, below them, lists the Children that have finished, read from
   the Events database (`children_v1`): newest finished first, ties in start
   order, a page of 100 by default (paged as below), grouped by the day each
@@ -4223,13 +4153,10 @@ instance to read what happened after a crash.
   `failed` when it is on. Each keeps the page's
   other query parameters but `before`, so a changed filter starts from the
   newest Child, and the active ones are marked. A filter matching
-  nothing says `No finished Child matches.` Each row links to `open` for its
-  Child (the issue and kind cell, stretched over the row; with a linked issue,
-  the row's link covers the kind alone), keeping the page's
-  other query parameters but `tab`, so a finished Child opens in place with
-  its tabs as a running one does, its row marked open; a Child
+  nothing says `No finished Child matches.` Each row links to its Child's page (the issue and kind cell, stretched over
+  the row; with a linked issue, the row's link covers the kind alone); a Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
-  is not linked. A row link keeps `before`. A cell wraps its text rather than
+  is not linked. A cell wraps its text rather than
   cutting it off, at every width, and on a page narrower than 40rem each row
   stacks its cells one to a line.
   History shows 100 Children by default; `size=<n>` asks for more, held to
@@ -4247,8 +4174,7 @@ instance to read what happened after a crash.
   `No older Child.` and a `Newest` link to the first page. The Ledger also
   takes `through=<id>`: History then renders from the newest finished Child (or
   from just past `before`) down to and including that Child in finish order,
-  whatever `size` says, with one heading per day and the log of an open Child
-  among those rows. Its depth is held to 1,000 Children: past that History
+  whatever `size` says, with one heading per day. Its depth is held to 1,000 Children: past that History
   renders the first 1,000 and says `History shows at most 1000 Children at
   once.`, the `Older` link still below. A `through` that is not a canonical
   lower-case UUIDv7 is ignored. One naming no Child History shows (an id
@@ -4257,100 +4183,17 @@ instance to read what happened after a crash.
   finished later than every Child the page would show is dropped: the page
   is one of `size`.
   With `through` and nothing older, History ends with `No older Child.`. The
-  `Older` link drops `through`, so a page without the script pages on past
-  the last row shown; without `through` it is as before. The same `size` and
+  `Older` link drops `through`. The same `size` and
   `before` rules hold on `/events`, where `before` is an event's `id` in
   `events_v1`; `/events` has no `through`. An Events database that is
   missing, cannot be opened or read, or lacks its views is explained in place
   of the rows, and the status file's parts still show; Running (after its
   cards) and Last 24 hours explain it the same way, each in its own place.
   The Projects page reads only the status file.
-  While the page is visible, a small inline script fetches it again every
-  five seconds, and once on load and each time the tab becomes visible again,
-  and swaps the result in; it does nothing while the tab is hidden or while
-  updates are paused (see the header, above). Each
-  fetch sets `tz` to the browser's offset, in place of any `tz` in the
-  query, so times show in the browser's zone. A refresh replaces only the
-  parts whose markup differs from what is on screen: the status age, the
-  headline, the Slots, the Projects line, Last 24 hours, Running and
-  History; when anything else differs,
-  it replaces the whole page. A part left alone keeps a hover, a selection
-  and focus in it. Within Slots, Running and History, each card or row
-  carries a `data-key` (a Slot's number, a Child's durable identity), and
-  a changed part is swapped by key: an unchanged card or row is left alone
-  (so a selection or focus in it survives), a changed one is swapped in
-  place, a new key is inserted where the server puts it, and a missing one
-  is removed. A part with no keyed children, or whose markup differs
-  outside them, is replaced whole. A new card or row fades in over about
-  150 ms, as does a Slot's card that changes (a Running card whose log peek
-  changes does not), and one a refresh drops fades out where it stands and
-  is removed once the fade ends, so the cards below close up only then. A
-  part swapped whole (Running's last card going, History's first row or a
-  new day) still fades the keyed cards that come or go, swapping once the
-  leaving ones are gone. Unchanged cards and rows do not fade, nor does the
-  first refresh to land: the one made on load, or on first showing a page
-  loaded in a hidden tab. Under `prefers-reduced-motion: reduce` nothing
-  fades and changes show at once. Any refresh keeps the open log's body
-  and where it is scrolled, in a Running card or a History row, unless the
-  view changed (a click, or another
-  tab or Child). A selection in the open log's body survives too, unless
-  the log moves to another part (its Child finishing moves it from Running
-  to History). Any refresh, including one that replaces the whole page,
-  keeps keyboard focus on the same link, and on a focused disclosure (the
-  Look menu, an event row's details). After a link the script handles is
-  activated, focus returns to that link if it is still there, unless the
-  reader moved focus while it loaded; otherwise it moves to the open
-  Child's log view when a Child was opened, or to its card when one was
-  closed. A Slot card instead moves focus to the open Child's log view
-  and scrolls the Child's Running card, not its log view, to the top
-  of the window, gliding unless the reader prefers reduced motion (a Child
-  that has just finished has only its log view, in History, scrolled into
-  view); opening a Child from its Running card, or loading the page with a
-  Child open, does not scroll. When a mouse click moves focus to the
-  log view or to the closed Child's card, no focus ring shows where it
-  lands; after the keyboard (Enter on the link) it does. Choosing a Look
-  from the keyboard leaves the Look menu open with focus on the chosen
-  entry; a mouse click shuts the menu and leaves focus on its summary. A
-  text selection outside the open log's body is cleared when its part is
-  replaced.
-  When the operator opens a Child, its open logs draw down from the top of
-  the card to their full size over about 200 milliseconds, and Close, or the
-  open card's run line, draws them back up before they are removed. Only the
-  operator's own open and close do this: not a timed refresh, not another
-  tab or view of the same Child, and not a page loaded with a Child open.
-  With reduced motion preferred, the logs appear and disappear at once.
-  The server writes, beside a Running card's elapsed time and the status
-  age, the instant each is measured from (`data-since` and `data-ago`, in
-  Unix seconds). While the page is visible the script rewrites both once a
-  second from the browser's clock, in the same forms; without the script
-  the server's text stands, as it does while updates are paused.
-  The script also follows the open Child's log. On opening a tab it asks
-  `/log` for the log's last 64 KiB (from the first whole line), and every two
-  seconds while the page is visible, for only the bytes past what it has; no
-  new bytes changes nothing, and a log replaced underneath (shorter than what
-  the script has) starts again from its end. The log stays where the
-  operator scrolled it as it grows, and keeps to the bottom only when the
-  operator is already there. Following stops when the Child is closed or the
-  tab is hidden, and the log's text is shown uninterpreted. A readable view
-  is followed the same way with readable ranges and its new rows appended;
-  the five-second refresh keeps the grown log rather than the server's
-  tail. Following any of the Ledger's own links to `/` (the nav's Ledger link,
-  `open`, `tab`, the History filters, and the theme switch and Look menu on
-  `/`) with a plain click updates the address in place and refreshes by the
-  same per-part swap, except that the open log is not kept. Activating the
-  Ledger's `Older` link loads the older rows into History in place: the
-  script asks the link's page which Child it ends on, puts `through=` that
-  Child in the address (replacing any `through`, so Back leaves the Ledger),
-  refreshes, and moves focus to the first row it added; the five-second
-  refresh keeps `through`. The same load runs, without moving focus, when the
-  `Older` link comes within 400px of the view. A polite live region announces
-  the result: `Loaded N older Children.` (`Loaded 1 older Child.` for one,
-  followed by `No older Child.` when that was the last) or `No older Child.`.
-  Once History shows the depth cap the link is an ordinary page load and the
-  scroll load stops.
-  The app's Ledger draws the same parts (headline, Slots, Projects line, Last
-  24 hours, Running and History) from Panels registered by name, with an
-  abort on each Running card when actions are on (see below). It asks for the Live view about once a second while the tab is
+  The Ledger draws these parts (headline, Slots, Projects line, Last 24
+  hours, Running and History) from Panels registered by name, with an abort
+  on each Running card when actions are on (see below). It asks for the Live
+  view about once a second while the tab is
   visible, and for History, with the `ETag` it holds, only when Live's
   `versions.history` moves or its query changes. History's filters and
   `Older` move the page in place (below), and each shows a new page rather
@@ -4396,14 +4239,14 @@ instance to read what happened after a crash.
   has. A card
   whose name is plain, a disabled one too, has it as its anchor
   (`id="<name>"`) and ends with two links, History to `/?project=<name>` and
-  Events to `/events?project=<name>`, each keeping only `look`, `theme`, `tz`
+  Events to `/events?project=<name>`, each keeping only `look`, `theme`
   and `live`; a name that is not plain gets neither the anchor nor the links.
   With actions on, a card also offers the Project's actions between its facts
   and its settings block, and says what became of one just asked in a status
   region of its own (see below); a disabled Project's card offers a check now
   only. The time
   Demand was asked, the sweep ended, the next Trial Child is due and a Foreign
-  claim was stamped show as a clock time at the `tz` offset, naming the day
+  claim was stamped show as a clock time in the browser's own time zone, naming the day
   when more than a day away, with the full time on hover. When the status file
   is absent, cannot be read or has another marker, the page says so in place of
   the cards, as the Ledger does. It reads the status file for its cards, so they show
@@ -4412,8 +4255,8 @@ instance to read what happened after a crash.
   newest first, 100 rows by default (paged as below), from `events_v1` in the
   Events database. With the database missing, unopenable or without the `_v1` views, or a query on it
   failing, the page says so in place of the feed. Rows sit under day headings
-  (Today, Yesterday, then the weekday with day and month) by their `at` at the
-  `tz` offset, or UTC days without it. Each row shows its clock time, with the
+  (Today, Yesterday, then the weekday with day and month) by their `at` in the
+  browser's own time zone. Each row shows its clock time, with the
   full `at` on hover, the Project's dot and name in its colour (`host` for an
   event without a Project), one sentence for the event, such as `Child 4 (#212)
   ended: complete`, and its Slot. As in History, a cell wraps its text rather
@@ -4464,10 +4307,9 @@ instance to read what happened after a crash.
   the events; a name that is not plain gets no link), the current kind with a
   link to clear it, and show routine or hide routine. Each row's kind, in its
   disclosure, links to its own `kind=` filter. Every link keeps the page's other
-  parameters (`look`, `theme`, `tz`, `size` and the other filters) and works
-  without the script; a filter link drops `before`, so it starts from the
+  parameters (`look`, `size` and the other filters); a filter link drops `before`, so it starts from the
   newest row. When nothing matches, the page says `No events match.` with a link
-  that clears the filters, keeping `look`, `theme`, `tz` and `live`.
+  that clears the filters, keeping `look`, `theme` and `live`.
 - Within the pages it draws, `/events`, `/projects`, a Child's and `/`, the app
   moves between its own addresses without a page load. A plain click on a
   filter link, the `Older` and `Newest` links, the link that clears the
@@ -4480,8 +4322,7 @@ instance to read what happened after a crash.
   whole and adds its address to the browser's history. A click with a modifier
   key, a middle click, a link that opens elsewhere or downloads, a link with a
   fragment, and a link to any page the app does not draw are left to the
-  browser and load whole, as is every link
-  when the script does not run. The list is asked for ahead of the click when
+  browser and load whole. The list is asked for ahead of the click when
   the pointer rests on a link for about 80 ms, when a link takes focus and
   when it is pressed. Up to 16 pages are kept, the least recently used going
   first, each with the version of the list it was read at; a kept page is
@@ -4542,15 +4383,32 @@ instance to read what happened after a crash.
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.
   Absent facts read `none` or `unknown`. The Child log and the Pass logs
-  are in a section of their own, `Open Child`, as on the Ledger: a tab for
-  each, linking to the page itself with `tab=<n>` and the query kept, the log
-  of the selected tab (`pruned`, `missing` or `none` as on the Ledger), and no
-  Close link. A Pass log that reads as rows is shown as rows, as on the Ledger,
-  with the same `log=raw` and link between the two views; the page asks `/log`
-  for the view, as below. The app follows the open log from the `/log`
+  are in a section of their own, `Open Child`: a tab for each, `0` being the
+  Child log, linking to the page itself with `tab=<n>` and the query kept (a
+  value that is not plain digits or names no tab selects the Child log), and
+  the log of the selected tab: its last 64 KiB as escaped plain text, from the
+  first whole line in that window (the whole window when it holds no line
+  break). A log no longer on disk shows `pruned` or `missing` (below), and a
+  Child with no Child log shows `none`. A Pass log whose shown lines include a
+  JSON object reads as rows by default, each whole line on its own; a line that
+  is not a JSON object is shown as written. Assistant text is a speech row; a
+  `tool_use` is `→ <name>  <first of the input's description, command,
+  file_path, pattern, prompt>` cut to 400 characters; thinking is
+  `(thinking)`. A user `tool_result` is `← <content, whitespace collapsed>`
+  cut to 240 characters; a user line whose content is a string shows that
+  string cut to 240. A system line is dropped for `thinking_tokens`, else is
+  `subagent <subtype>` for a `task_*` subtype or `system <subtype>`, then
+  ` · <model>` and ` · <description or summary>`; a result is `result
+  <subtype>`; any other type is dropped. Each row is coloured by its kind from
+  the look, and all text is escaped. `log=raw` shows the log as written; an
+  unknown value is ignored. The link between the views names the other view
+  (`as written` or `readable`) and is offered only for such a Pass log, never
+  the Child log. The raw and readable views each take keyboard focus, named
+  `Raw log` and `Readable log`, so the keyboard scrolls them. The page asks
+  `/log` for the view, as below. The app follows the open log from the `/log`
   addresses, which are unchanged: it asks for the last 64 KiB (from the first
-  whole line), and every two seconds while the tab is visible and updates are
-  not paused, for only the bytes past what it has, as a `Range` request, with
+  whole line), and every two seconds while the tab is visible and `live=off` is not
+  in the address, for only the bytes past what it has, as a `Range` request, with
   `Log-View: readable` for rows. No new bytes changes nothing, and a log
   replaced underneath (shorter than what is shown) starts again from its end.
   The log stays where the reader scrolled it as it grows and keeps to the
@@ -4590,7 +4448,7 @@ instance to read what happened after a crash.
   or an `events_v1` event's `childLog`, `passLog`, `passLogs` or `output`
   (such as a Box build's or a sweep's output). No Events file is read to
   decide. With the database missing or unavailable no log is served: the
-  answer is `503` and the page says why. The request is compared as received
+  answer is `503` and its plain text says why. The request is compared as received
   against the percent-encoded form of each path the database gives; it is
   never decoded, joined or normalised, so no request, a traversal included,
   reaches a file the database did not name. Anything else is `404`. A file is
@@ -4634,8 +4492,9 @@ instance to read what happened after a crash.
 - There is no authentication and no per-Project visibility: anyone who can
   reach the address sees every Project, whether or not actions are on.
 
-Actions are off unless `dashboard.actions.enable` is set. Off, no page renders
-an action or a form and every `POST` is answered `405`. On, there is an abort,
+Actions are off unless `dashboard.actions.enable` is set. Off, no page offers
+an action, a `POST` to one under `/api/v0` is answered `403` and any other `POST`
+`405`. On, there is an abort,
 made on a Running card on the Ledger, and four actions on a Project, each
 offered on its card on the Projects page. All are the app's own buttons, which
 ask under `/api/v0` (below) and say what came of it in place, without moving
@@ -4678,9 +4537,8 @@ the page:
   number of `s`, `m`, `h` or `d`, such as `2h` (or bare seconds), as `katabatic
   pause` does; left empty it is the longest pause the description allows. The
   field and `Pause` are replaced by `Resume` while the Project is Paused, and a
-  disabled Project offers neither. These buttons make no form post: they ask
-  under `/api/v0` and write what came of it in place, without moving the
-  page. While an action waits on an answer its button stays where it is,
+  disabled Project offers neither. They ask under `/api/v0` and write what
+  came of it in place, without moving the page. While an action waits on an answer its button stays where it is,
   marked unavailable, so keyboard focus is not lost; Enter in the length's
   field pauses; what was typed is kept until the pause is made and when it is
   refused.
@@ -4716,20 +4574,24 @@ the page:
   `disabled`, `too-long` and `ends-too-far`. A `POST` to `/api/v0/pause` or
   `/resume` that is done answers `200` with the Project and the `pause` it has
   now (`null` for none).
-- Every other `POST` is checked before anything is written, in this order, and
-  turned away with a plain-text sentence saying why: `403` when it names
-  neither `Origin` nor `Referer` (the first is used when both are sent), or the
-  one it names is not the host and port of its `Host` header, or, unless
+- A `POST` to an action is checked before anything is written, in this order,
+  and turned away with `{"error":"<word>"}`: `403` `actions-off` when actions
+  are off; `403` `other-origin` when it names neither `Origin` nor `Referer`
+  (the first is used when both are sent), or the one it names is not the host
+  and port of its `Host` header, or, unless
   `dashboard.actions.behindAuthenticatingProxy` is set, that `Host` is not
   loopback (`localhost`, `127.x.x.x` or `[::1]`), which keeps a page of another
-  domain rebound to the Dashboard's address from being the same origin. Then
-  `400` for one with no `Content-Length`, `413` for a body over 4096 bytes and
-  `400` for one that does not arrive; `403` for a `token` that is not the
-  page's; `400` for a form naming no `child` (an abort) or no `project` (the rest). For
-  a Request, then `409` with `Katabatic is not
-  running with the State root <dir>` when no Katabatic holds the State root
-  lock, as the commands say; and `500` when that cannot be told or the Request
-  cannot be made or written. A `POST` to any other path is answered `405`.
+  domain rebound to the Dashboard's address from being the same origin; `415`
+  `not-json` for a content type that is not JSON; `403` `no-token` for no token
+  and `403` `stale-page` for one that is not the page's. Then `400` `no-length`
+  for a body with no `Content-Length`, `413` `too-large` for one over 4096
+  bytes, and `400` `bad-body` for one that does not arrive, is not JSON or
+  names no `child` (an abort) or no `project` (the rest). For a Request, then
+  `409` `not-running` when no Katabatic holds the State root lock, as the
+  commands say; and `500` `cannot-tell` when that cannot be told or
+  `cannot-write` when the Request cannot be written. A `POST` to any address
+  below `/api/v0` that is not one of the five actions is answered `405`
+  `{"error":"method-not-allowed"}`.
 - A proxy in front of the Dashboard must pass on the browser's `Host` header.
   One that rewrites `Host` to the Dashboard's own address makes every `POST`
   fail the same-origin check with `403`, as the browser's `Origin` names the
@@ -4740,22 +4602,14 @@ the page:
   A new build's Dashboard, which replaces the old one in the same process, makes
   a new token, so a page loaded before the replacement is answered `403` until
   it is reloaded.
-- An accepted `POST` to `/abort`, `/check-now` or `/try-again` writes a Request
-  of that kind with the library function the command uses, and origin
+- An accepted `POST` to `/api/v0/abort`, `/check-now` or `/try-again` writes a
+  Request of that kind with the library function the command uses, and origin
   `{"via": "dashboard"}`, so the Events page says it was `made on the
-  Dashboard`. It answers `303` to `/?request=<id>&abort=<child>`, or for a
-  Project to `/?request=<id>&check-now=<project>` or
-  `/?request=<id>&try-again=<project>`, with `/projects` in place of `/` from
-  the Projects page, and the Request's id also in `X-Katabatic-Request`. No
-  page the Dashboard draws posts such a form now, and the app reads none of
-  those parameters, so it says nothing of what became of the Request.
-  Katabatic takes the Request up as for the command (see The abort command),
-  so it waits for the next tick of the link watcher. An accepted `/pause` or
-  `/resume` writes no Request and answers `303` to `/` or, when the form
-  names `page`, `/projects` with
-  nothing in the query; a pause made on the Dashboard reads `made on the
-  Dashboard` in the sentence of its `paused` event, as a Request does.
-- The app tells what became of an ask in a status region on the card it was
+  Dashboard`. Katabatic takes the Request up as for the command (see The abort
+  command), so it waits for the next tick of the link watcher. An accepted
+  `/pause` or `/resume` writes no Request; a pause made on the Dashboard reads
+  `made on the Dashboard` in the sentence of its `paused` event, as a Request
+  does.- The app tells what became of an ask in a status region on the card it was
   asked on, announced as its text changes: a Running card's for an abort
   (above), and for a Project, in these words, the Project's card's on the
   Projects page. A check or a try again shows `Asking Katabatic to <do it>.` at once,
