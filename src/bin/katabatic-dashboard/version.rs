@@ -12,9 +12,9 @@ use katabatic::events_database::FILE_NAME;
 use katabatic::status_reader;
 use katabatic::{pauses, status};
 
-use crate::ledger;
 use crate::logs;
 use crate::read_model;
+use crate::slots;
 use crate::usage;
 
 /// A version, as the text of a strong entity tag.
@@ -159,10 +159,10 @@ fn peeked_logs(state_root: &Path, hasher: &mut DefaultHasher) {
     let Ok(model) = read_model::open(state_root) else {
         return;
     };
-    let held = model.children_of_slots(&ledger::holders(&status));
+    let held = model.children_of_slots(&slots::holders(&status));
     for slot in status.pool.slots.iter().filter(|slot| slot.state == "busy") {
         if let Some(path) =
-            ledger::matched(&held.children, slot).and_then(|child| child.child_log.as_deref())
+            slots::matched(&held.children, slot).and_then(|child| child.child_log.as_deref())
         {
             stat_of(Path::new(path), hasher);
         }

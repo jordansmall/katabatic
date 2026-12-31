@@ -150,7 +150,7 @@ mod tests {
     }
 
     #[test]
-    fn the_stylesheet_is_the_one_the_pages_inline() {
+    fn the_stylesheet_is_the_one_build_rs_compiled() {
         assert!(STYLESHEET.path.starts_with("/assets/style-") && STYLESHEET.path.ends_with(".css"));
         assert_eq!(STYLESHEET.raw, STYLE.as_bytes());
         assert_eq!(STYLESHEET.gzip[..2], [0x1f, 0x8b]);

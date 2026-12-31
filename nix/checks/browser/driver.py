@@ -2,7 +2,7 @@
 
 Each test is a function taking a Harness; failures print and exit non-zero.
 Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATIC_DESCRIPTION
-naming the fixture description, and KATABATIC_DURATIONS the table of duration cases.
+naming the fixture description.
 """
 
 import fcntl
