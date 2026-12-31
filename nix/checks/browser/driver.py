@@ -922,6 +922,28 @@ def test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_a
     assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
 
 
+def test_opening_from_a_running_card_leaves_the_scroll_where_it_was(harness):
+    root, _ = open_log_fixture(harness, "ledger-open-scroll")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    page.evaluate("window.__marker = 'same document'")
+    # Playwright scrolls a target out of view into it before clicking; the card has to be in view already.
+    page.evaluate("scrollTo(0, scrollY + document.querySelector('section[data-part=\"running\"] a[aria-label=\"Open Child log\"]').getBoundingClientRect().top - 60)")
+    left_at = page.evaluate("scrollY")
+    assert left_at > 0, left_at
+
+    link.click()
+    page.wait_for_url(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
+    page.wait_for_timeout(200)
+    assert page.evaluate("scrollY") == left_at, page.evaluate("scrollY")
+    assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
+
+
 def test_the_open_log_on_the_ledger_grows_as_its_file_does(harness):
     root, log = open_log_fixture(harness, "ledger-open-follow")
     url = harness.serve(root)
@@ -3591,6 +3613,7 @@ TESTS = [
     test_the_open_childs_log_follows_appended_lines,
     test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_and_the_address_shows_open,
     test_the_open_log_on_the_ledger_grows_as_its_file_does,
+    test_opening_from_a_running_card_leaves_the_scroll_where_it_was,
     test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it,
     test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing,
     test_clicking_a_history_row_opens_its_logs_inside_it_without_a_page_load_and_clicking_again_closes_them,
