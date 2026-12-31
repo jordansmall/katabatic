@@ -22,6 +22,7 @@ import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
+import { shadeOpen } from './presentation/shade.ts';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -91,6 +92,11 @@ const askRequest = (kind: RequestKind, target: string): void => void requests?.a
 const pauses = token === null ? null : createPauses({ token, now: () => Date.now(), live: () => poller.snapshot().live, changed: () => draw() });
 const changePause = (action: PauseAction, project: string): void => void pauses?.change(action, project);
 
+// The Child a reader's move has just opened on the Ledger, until its logs are on the page and drawn down. The
+// Child's page arrives after the click, so the logs mount at a later draw; a live refresh or a page load never sets it.
+let opening: string | null = null;
+const OPENED_LOGS = 'main section[data-part="open-child"]';
+
 // Whether the bar for a wait on a page is drawn; see `waitStarted`.
 let barOn = false;
 
@@ -144,6 +150,13 @@ function draw(): void {
     ),
     root,
   );
+  if (opening !== null) {
+    const logs = root.querySelector<HTMLElement>(OPENED_LOGS);
+    if (logs !== null) {
+      opening = null;
+      void shadeOpen(logs);
+    }
+  }
 }
 
 function chooseLook(look: string): void {
@@ -342,6 +355,9 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
     requests?.leave();
     pauses?.leave();
   }
+  const wasOpen = shownPath === '/' ? openedChild(query) : null;
+  const nowOpen = arrival.path === '/' ? openedChild(arrival.query) : null;
+  opening = nowOpen !== wasOpen ? nowOpen : null;
   shownPath = arrival.path;
   query = arrival.query;
   const arrivedChild = childId(arrival.path);

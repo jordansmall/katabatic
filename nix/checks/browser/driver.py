@@ -1038,6 +1038,129 @@ def test_changing_a_history_filter_with_a_child_open_keeps_it_open(harness):
     assert page.evaluate("window.__marker") == "same document", "the filter loaded the page again"
 
 
+RECORD_SHADES = """() => {
+  window.shades = [];
+  window.shadeEnded = false;
+  for (const type of ['transitionrun', 'transitionend']) {
+    document.addEventListener(type, (event) => {
+      if (event.target.matches('section[data-part="open-child"]')) {
+        window.shades.push({
+          type, property: event.propertyName, connected: event.target.isConnected,
+        });
+        if (type === 'transitionend' && event.propertyName === 'height') {
+          window.shadeEnded = true;
+          window.shadeHeight = event.target.getBoundingClientRect().height;
+        }
+      }
+    }, true);
+  }
+}"""
+
+SHADE_SECTION = 'section[data-part="running"] li section[data-part="open-child"]'
+STYLE_GONE = "!document.querySelector('section[data-part=\"open-child\"]').hasAttribute('style')"
+
+
+def settled(page, expression, seconds=3):
+    """Polls a page expression until it is truthy. Not `wait_for_function`: it evaluates its expression as a
+    string, which the app's Content-Security-Policy refuses here (`unsafe-eval` is not an allowed source)."""
+    for _ in range(seconds * 20):
+        if page.evaluate(expression):
+            return
+        page.wait_for_timeout(50)
+    raise AssertionError(f"never true: {expression}")
+
+
+def shade_fixture(harness, name):
+    """One running Child with a long log, so the open log view has a height worth drawing."""
+    return open_log_fixture(harness, name, "".join(f"line {n}\n" for n in range(40)))
+
+
+def test_opening_a_child_on_the_ledger_draws_its_logs_down_to_their_full_size(harness):
+    root, _ = shade_fixture(harness, "shade-open")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_have_count(1)
+
+    page.evaluate(RECORD_SHADES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section).to_have_count(1)
+    settled(page, "window.shadeEnded")
+
+    events = page.evaluate("window.shades")
+    assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
+    # The page's own listener on the section runs after this capture-phase one.
+    settled(page, STYLE_GONE)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    height = section.evaluate("el => el.getBoundingClientRect().height")
+    assert section.evaluate("el => el.getAttribute('style')") is None
+    ended = page.evaluate("window.shadeHeight")
+    assert abs(ended - height) < 1, f"the shade ended at {ended}, short of the {height} it drew down to"
+
+    page.goto(url + "/?open=demo-1")
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    unshaded = section.evaluate("el => el.getBoundingClientRect().height")
+    assert height == unshaded, f"shaded {height}, as loaded {unshaded}"
+
+
+def test_a_refresh_with_the_ledgers_child_still_open_runs_no_transition(harness):
+    root, log = shade_fixture(harness, "shade-refresh")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    section = page.locator(SHADE_SECTION)
+    expect(section).to_have_count(1)
+    settled(page, STYLE_GONE)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+
+    page.evaluate(RECORD_SHADES)
+    with log.open("a") as appended:
+        appended.write("a later line\n")
+    expect(section.locator("pre[data-log]")).to_contain_text("a later line", timeout=10_000)
+    # A shade would start on the frame after the swap.
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+    expect(section).to_have_count(1)
+
+
+def test_loading_the_ledger_with_a_child_open_runs_no_transition(harness):
+    root, _ = shade_fixture(harness, "shade-load")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.add_init_script(f"({RECORD_SHADES})()")
+    page.goto(url + "/?open=demo-1")
+    section = page.locator(SHADE_SECTION)
+    expect(section).to_have_count(1)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+    assert section.evaluate("el => el.getAttribute('style')") is None
+
+
+def test_with_reduced_motion_emulated_opening_a_child_on_the_ledger_runs_no_transition(harness):
+    root, _ = shade_fixture(harness, "shade-reduced")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=True)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_have_count(1)
+
+    page.evaluate(RECORD_SHADES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section).to_have_count(1)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    page.wait_for_timeout(500)
+
+    assert page.evaluate("window.shades") == []
+    assert section.evaluate("el => el.getAttribute('style')") is None
+
+
 def seed_history_and_events(root, project):
     """Three ended Children of `project`, each with a PR link and a child-started event."""
     for n in range(1, 4):
@@ -3372,6 +3495,10 @@ TESTS = [
     test_clicking_a_history_row_opens_its_logs_inside_it_without_a_page_load_and_clicking_again_closes_them,
     test_a_finished_childs_log_that_was_pruned_says_pruned_in_its_row,
     test_changing_a_history_filter_with_a_child_open_keeps_it_open,
+    test_opening_a_child_on_the_ledger_draws_its_logs_down_to_their_full_size,
+    test_a_refresh_with_the_ledgers_child_still_open_runs_no_transition,
+    test_loading_the_ledger_with_a_child_open_runs_no_transition,
+    test_with_reduced_motion_emulated_opening_a_child_on_the_ledger_runs_no_transition,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
