@@ -78,6 +78,9 @@ const MIGRATIONS: &[&str] = &[
      CREATE INDEX children_leftover ON children (project, number) WHERE ended_by = 'leftover';
      -- The earliest event is a seek, and the prune's `at < ?` a range.
      CREATE INDEX events_at ON events (at);",
+    // Apart from `pr_url` because the late `pr-merged` lookup keys on `pr_url IS NOT NULL`: a
+    // Child that only waited on CI must not become its target.
+    "ALTER TABLE children ADD COLUMN ci_pr_url TEXT",
 ];
 
 /// The `user_version` a fully migrated database has.
@@ -97,7 +100,8 @@ const VIEWS: &str = "
                CAST(strftime('%s', ended_at) AS INTEGER)
                    - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
                issue, record_id, exit, code, signal, reason, time_limit_seconds,
-               stopped_on_request, outcome, note, why, recover, pr_url, pr_merged_at,
+               stopped_on_request, outcome, note, why, recover,
+               COALESCE(pr_url, ci_pr_url) AS pr_url, pr_merged_at,
                child_log, pass_logs, limit_waits, adopted, ended_by
         FROM children;
 ";
@@ -584,6 +588,26 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
                 params![child_id, int(*child), project, int(*slot), issue],
             )?;
         }
+        Event::WaitingOnCi {
+            project,
+            slot,
+            child,
+            child_id,
+            issue,
+            pr_url,
+            run_url: _,
+        } => {
+            let Some(child_id) = child_id else {
+                return Ok(());
+            };
+            tx.execute(
+                "INSERT INTO children (id, number, project, slot, state, issue, ci_pr_url)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6)
+                 ON CONFLICT(id) DO UPDATE SET
+                    ci_pr_url = COALESCE(ci_pr_url, excluded.ci_pr_url)",
+                params![child_id, int(*child), project, int(*slot), issue, pr_url],
+            )?;
+        }
         Event::PrMerged {
             project,
             slot,
@@ -616,6 +640,8 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             }
             None if *late => {
                 // A late one names no Child. A `childId` is a UUIDv7, so `id` is start order.
+                // It keys on the raw `pr_url`, not `ci_pr_url`: a Child that only waited on CI
+                // is never its target.
                 tx.execute(
                     "UPDATE children SET pr_merged_at = COALESCE(pr_merged_at, ?3)
                      WHERE id = (SELECT id FROM children
@@ -672,7 +698,6 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
         // Kinds that never change a Child's row. Listed, not wildcarded, so a new kind has to
         // be placed on one side or the other.
         Event::WaitingOutALimitEnded { .. }
-        | Event::WaitingOnCi { .. }
         | Event::ReportLineUndecodable { .. }
         | Event::ImageBuildStarted { .. }
         | Event::ImageBuildFinished { .. }

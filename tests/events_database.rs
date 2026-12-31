@@ -2409,3 +2409,44 @@ fn one_event_of_every_kind_that_affects_a_child_fills_every_column_of_its_row() 
     }
     let _ = fs::remove_dir_all(&root);
 }
+
+fn waiting_on_ci(child_id: Option<&str>, pr_url: &str) -> Event {
+    Event::WaitingOnCi {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: child_id.map(str::to_owned),
+        issue: "42".into(),
+        pr_url: pr_url.into(),
+        run_url: None,
+    }
+}
+
+#[test]
+fn a_running_child_that_waited_on_ci_has_that_pr() {
+    let root = scratch("waiting-on-ci-pr");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as(
+            "e2",
+            at(),
+            &waiting_on_ci(Some("child-a"), "https://example.test/pr/1"),
+        )
+        .unwrap();
+    writer
+        .write_as(
+            "e3",
+            at(),
+            &waiting_on_ci(Some("child-a"), "https://example.test/pr/2"),
+        )
+        .unwrap();
+
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_url").as_deref(),
+        Some("https://example.test/pr/1")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
