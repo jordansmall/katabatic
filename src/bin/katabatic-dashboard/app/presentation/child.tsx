@@ -5,7 +5,7 @@
 import { Fragment, type ComponentChild } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';
 import { createLogFollower, FOLLOW_MS, following, realLogFetch, type LogChange, type LogView } from '../data/log.ts';
-import { LOG_UNREADABLE, type ChildFact, type ImageBuildRow, type LogBody } from '../meaning/child.ts';
+import { LOG_UNREADABLE, type ChildFact, type ChildLogs, type ImageBuildRow, type LogBody } from '../meaning/child.ts';
 import type { Link, Phrase } from '../meaning/sentences.ts';
 import type { ChildPage } from '../view.ts';
 
@@ -151,9 +151,11 @@ const Anchor = ({ link, class: className }: { link: Link; class?: string }) => (
   </a>
 );
 
-export function ChildLogsPanel({ page }: { page: ChildPage | null }) {
-  if (page?.kind !== 'view') return null;
-  const { label, tabsLabel, tabs, toggle, body } = page.view.logs;
+export const ChildLogsPanel = ({ page }: { page: ChildPage | null }) => (page?.kind === 'view' ? <LogsPanel logs={page.view.logs} /> : null);
+
+/** The logs Panel of the open Child, wherever it sits: the Child's page, or the Ledger. */
+export function LogsPanel({ logs }: { logs: ChildLogs }) {
+  const { label, tabsLabel, tabs, toggle, body, close } = logs;
   return (
     <section aria-label={label} data-part="open-child">
       <div class="tabs">
@@ -167,6 +169,7 @@ export function ChildLogsPanel({ page }: { page: ChildPage | null }) {
           ))}
         </ul>
         {toggle !== null && <Anchor link={toggle} class="view" />}
+        {close !== null && <Anchor link={close} class="close" />}
       </div>
       <Body body={body} />
     </section>

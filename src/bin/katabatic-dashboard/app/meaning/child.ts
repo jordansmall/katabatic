@@ -6,7 +6,7 @@
 import { array, boolean, decodeWith, literal, nullable, number, object, string, tagged, type Decoded } from './decode.ts';
 import { decodeEntry, type Entry } from './events.ts';
 import { paletteSlot } from './events-page.ts';
-import type { PageQuery } from './query.ts';
+import { ledgerWithoutChild, type PageQuery } from './query.ts';
 import { sentence, timeText, type Link, type Phrase } from './sentences.ts';
 import { clockMoment, type Moment } from './times.ts';
 import { compactDuration } from '../wording.ts';
@@ -87,6 +87,8 @@ export type ChildLogs = {
   /** Offered for a Pass log that reads as rows: to show it as written, or back as rows. */
   toggle: Link | null;
   body: LogBody;
+  /** Offered where the logs sit on a page that is not the Child's, to leave them. */
+  close: Link | null;
 };
 
 /** What a present log says when its text could not be fetched, which only the page finds out. */
@@ -139,8 +141,8 @@ function selectedTab(query: PageQuery, passes: number): number {
   return at <= passes ? at : 0;
 }
 
-function logsView(child: Child, query: PageQuery): ChildLogs {
-  const page = `/child/${child.id}`;
+/** `page` is the path the links are built on, with the query as the page has it. */
+function logsView(child: Child, query: PageQuery, page: string, close: Link | null): ChildLogs {
   const selected = selectedTab(query, child.logs.passes.length);
   const labels = [child.logs.child === null ? 'Child log (none)' : 'Child log', ...child.logs.passes.map((_, at) => `Pass log ${at + 1}`)];
   const tabs = labels.map((text, at) => ({ text, href: `${page}${query.with('tab', String(at))}`, current: at === selected }));
@@ -154,8 +156,12 @@ function logsView(child: Child, query: PageQuery): ChildLogs {
     if (log.readable) toggle = raw ? { text: 'readable', href: `${page}${query.with('log', null)}` } : { text: 'as written', href: `${page}${query.with('log', 'raw')}` };
     body = log.readable && !raw ? { kind: 'readable', label: 'Readable log', address: log.address } : { kind: 'raw', label: 'Raw log', address: log.address };
   }
-  return { label: 'Open Child', tabsLabel: 'Logs', tabs, toggle, body };
+  return { label: 'Open Child', tabsLabel: 'Logs', tabs, toggle, body, close };
 }
+
+/** The logs of the Child open on the Ledger: its links stay on the Ledger, keeping `open`, and Close drops `open` and `tab`. */
+export const ledgerLogsView = (child: Child, query: PageQuery): ChildLogs =>
+  logsView(child, query, '/', { text: 'Close', href: ledgerWithoutChild(query) });
 
 /** What the page says of the Child, `now` in epoch seconds. */
 export function childView(child: Child, query: PageQuery, now: number, zone?: string): ChildView {
@@ -182,5 +188,5 @@ export function childView(child: Child, query: PageQuery, now: number, zone?: st
   const title = `Child ${child.number} of ${child.project}`;
   const rows = child.imageBuilds.flatMap((entry) => imageBuildRow(entry, zone) ?? []);
   const imageBuilds = rows.length === 0 ? null : { heading: 'Box image', rows };
-  return { title, heading: `${title}, started ${started?.iso ?? 'unknown'}`, colour, label: 'Child', facts, imageBuilds, logs: logsView(child, query) };
+  return { title, heading: `${title}, started ${started?.iso ?? 'unknown'}`, colour, label: 'Child', facts, imageBuilds, logs: logsView(child, query, `/child/${child.id}`, null) };
 }

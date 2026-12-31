@@ -41,3 +41,6 @@ export const parseQuery = (search: string): PageQuery =>
 
 /** Like `parseQuery`, but keeps `tz`: for rewriting the address bar, which must not lose what it did not own. */
 export const rawQuery = (search: string): PageQuery => queryOf(segmentsOf(search));
+
+/** The address of the Ledger with no Child open: `open` and the `tab` that belonged to it are dropped. */
+export const ledgerWithoutChild = (query: PageQuery): string => `/${query.without('open').with('tab', null)}`;
