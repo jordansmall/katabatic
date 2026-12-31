@@ -217,7 +217,7 @@ function projectLine(project: LiveProject, settings: string, now: number, zone: 
   };
 }
 
-function slotItem(live: Live, slot: LiveSlot): SlotItem {
+function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
   const key = String(slot.slot ?? 0);
   if (slot.state !== 'busy') return { key, kind: 'free', text: 'free' };
   const child = childOf(live, slot);
@@ -229,7 +229,7 @@ function slotItem(live: Live, slot: LiveSlot): SlotItem {
     kind: 'busy',
     project: { name, colour: paletteSlot(name) },
     work: [issue === null ? 'claiming' : `#${issue}`, ...optional(kind), ...optional(progress(child)), ...(child?.ciWait ? [WAITING_ON_CI] : [])].join(' · '),
-    open: id !== null && isPlain(id) ? `/child/${id}` : null,
+    open: id !== null && isPlain(id) ? `/${query.without('tab').with('open', id)}` : null,
   };
 }
 
@@ -284,7 +284,7 @@ function usageView(live: Live, zone: string | undefined): UsageView {
 export function ledgerView(live: Live, query: PageQuery, now: number, zone?: string): LedgerView {
   const usage = usageView(live, zone);
   if ('unreadable' in live.status) return { status: { kind: 'no-status', message: NO_STATUS[live.status.unreadable] }, usage };
-  const items = (live.pool?.slots ?? []).map((slot) => slotItem(live, slot));
+  const items = (live.pool?.slots ?? []).map((slot) => slotItem(live, slot, query));
   const settings = query.settings();
   return {
     usage,

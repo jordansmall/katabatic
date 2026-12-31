@@ -810,10 +810,12 @@ def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
     page.go_back()
     on_the_ledger("Back from a Running card's open log")
 
-    page.locator('section[data-part="slots"] li a[href="/child/demo-1"]').click()
-    on_the_child("/child/demo-1", "a Slot")
+    page.locator('section[data-part="slots"] li a[href="/?open=demo-1"]').click()
+    page.wait_for_url(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="running"] section[data-part="open-child"]')).to_be_visible()
+    stayed("a Slot")
     page.go_back()
-    on_the_ledger("Back from a Slot's Child")
+    on_the_ledger("Back from a Slot's open log")
 
     page.locator(f'section[data-part="history"] a[data-open][href="/?open={child_id(2)}"]').first.click()
     page.wait_for_url(url + f"/?open={child_id(2)}")
