@@ -1,7 +1,7 @@
 import { render } from 'preact';
 import { applyToRoot, remember, remembered } from './data/appearance.ts';
 import { loadChild, readChild } from './data/child.ts';
-import { freezable } from './data/clock.ts';
+import { freezable, pageNow } from './data/clock.ts';
 import { loadEvents, readEvents } from './data/feed.ts';
 import { loadHistory, readHistory } from './data/history.ts';
 import { readLive } from './data/live.ts';
@@ -49,9 +49,8 @@ const historyAnswer = shownPath === '/' && inlinedHistory === null ? loadHistory
 const defaultLook = document.documentElement.dataset.defaultLook ?? 'ledger';
 // The first-frame script has already put this on the root element, from the same inputs.
 let inForce = appearance(query.get('look'), remembered(), defaultLook);
-const now = (): number => Date.now() / 1000;
 // Once the page is updated its figures stop where they were, so they are not mistaken for live ones.
-const clock = freezable(now);
+const clock = freezable(pageNow);
 const visible = (): boolean => document.visibilityState === 'visible';
 
 // The page's own build, under which a reload is remembered for the rest of the tab's life.
@@ -91,7 +90,7 @@ const pauses = token === null ? null : createPauses({ token, now: () => Date.now
 const changePause = (action: PauseAction, project: string): void => void pauses?.change(action, project);
 
 // The status age in a Live view is the server's as of when it was sent, so it is aged from when it came.
-let heard = now();
+let heard = pageNow();
 let heardLive: Snapshot['live'] = poller.snapshot().live;
 
 // Whether the bar for a wait on a page is drawn; see `waitStarted`.
