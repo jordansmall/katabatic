@@ -499,7 +499,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
                     reason = excluded.reason, time_limit_seconds = excluded.time_limit_seconds,
                     stopped_on_request = excluded.stopped_on_request,
                     outcome = excluded.outcome, note = excluded.note, why = excluded.why,
-                    recover = excluded.recover, pr_url = excluded.pr_url,
+                    recover = excluded.recover, pr_url = COALESCE(excluded.pr_url, pr_url),
                     child_log = COALESCE(child_log, excluded.child_log)",
                 params![
                     child_id,
