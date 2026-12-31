@@ -4,12 +4,13 @@
 
 import { eventsUnavailable, type Explanation } from './chrome.ts';
 import { paletteSlot } from './events-page.ts';
-import { childLogLink, repositoryOf } from './history.ts';
+import { childLogLink } from './history.ts';
 import type { Live, LiveChild, LiveProject, LiveSlot } from './live.ts';
 import { NO_STATUS, stateWord, type Tone } from './projects.ts';
 import type { PageQuery } from './query.ts';
 import { isPlain } from './sentences.ts';
 import { cardMoment, clockMoment, type Moment } from './times.ts';
+import { ciHref, repositoryOf } from './tracker.ts';
 import { compactDuration } from '../wording.ts';
 
 export type SlotItem =
@@ -152,13 +153,6 @@ function slotWidth(items: SlotItem[]): number {
     lineWidth('free'),
   );
   return Math.ceil(widest / 10);
-}
-
-/** Where "waiting on CI" links: the CI run when known, else the pull request. Live names only their numbers, so only a GitHub Tracker has pages to link to. */
-function ciHref(repository: string | null, wait: NonNullable<LiveChild['ciWait']>): string | null {
-  if (repository === null) return null;
-  if (wait.run !== null) return `${repository}/actions/runs/${wait.run}`;
-  return wait.pr === null ? null : `${repository}/pull/${wait.pr}`;
 }
 
 const waitingNote = (reset: number | null, zone: string | undefined): string =>
