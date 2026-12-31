@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { pageNow } from '../data/clock.ts';
-import { childView, decodeChild, LOG_UNREADABLE, type ChildView } from './child.ts';
+import { childView, decodeChild, ledgerLogsView, LOG_UNREADABLE, type ChildView } from './child.ts';
 import { DecodeError } from './decode.ts';
 import { paletteSlot } from './events-page.ts';
 import { parseQuery } from './query.ts';
@@ -186,6 +186,21 @@ test('a Child has a tab for its Child log and one for each Pass log, the Child l
 test('the tabs keep the rest of the query, but not the time zone, which the browser has', () => {
   const logs = logsOf(fixture('child.ended'), '?look=dark&tz=%2B01:00&tab=2&log=raw');
   assert.equal(logs.tabs[1]?.href, `/child/${ID}?look=dark&log=raw&tab=1`);
+});
+
+const ledgerLogsOf = (child: object, search: string) => ledgerLogsView(decodeChild(child), parseQuery(search));
+
+test('the logs view on the Ledger links its tabs and view switch to the Ledger with the open Child kept, and offers Close', () => {
+  const logs = ledgerLogsOf(fixture('child.ended'), `?look=dark&open=${ID}&tab=1&tz=%2B01:00`);
+  assert.equal(logs.tabs[2]?.href, `/?look=dark&open=${ID}&tab=2`);
+  assert.equal(logs.tabs.findIndex((tab) => tab.current), 1);
+  assert.deepEqual(logs.toggle, { text: 'as written', href: `/?look=dark&open=${ID}&tab=1&log=raw` });
+  assert.deepEqual(logs.close, { text: 'Close', href: '/?look=dark' });
+  assert.equal(ledgerLogsOf(fixture('child.ended'), `?open=${ID}`).close?.href, '/');
+});
+
+test('the logs view on the Child page offers no Close', () => {
+  assert.equal(logsOf(fixture('child.ended')).close, null);
 });
 
 test('a Child with no Child log says so on its tab, and a log is none, pruned, missing, or shown as the Child log or a Pass log', () => {
