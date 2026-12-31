@@ -2679,15 +2679,15 @@ fn an_abort_posted_to_the_dashboard_makes_the_named_child_stop_as_the_command_do
         dashboard.serving
     ));
     let token = page_token(&page);
-    let body = format!("child={child_id}&token={token}");
+    let body = format!("{{\"child\":\"{child_id}\"}}");
 
     let response = dashboard.request(&format!(
-        "POST /abort HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/v0/abort HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nX-Katabatic-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
         dashboard.serving,
         body.len()
     ));
 
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    assert!(response.starts_with("HTTP/1.1 202"), "{response}");
     let ends = run.wait_for_event_where("child-ended", |e| e["project"] == "demo");
     assert_eq!(ends[0]["stoppedOnRequest"], true, "{ends:?}");
     let log = run.log();
@@ -2754,15 +2754,15 @@ fn a_pause_posted_to_the_dashboard_holds_the_project_as_the_command_does_with_or
         dashboard.serving
     ));
     let token = page_token(&page);
-    let body = format!("project=demo&token={token}");
+    let body = "{\"project\":\"demo\"}";
 
     let response = dashboard.request(&format!(
-        "POST /pause HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nContent-Type: application/x-www-form-urlencoded\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
+        "POST /api/v0/pause HTTP/1.1\r\nHost: {0}\r\nOrigin: http://{0}\r\nX-Katabatic-Token: {token}\r\nContent-Type: application/json\r\nContent-Length: {1}\r\nConnection: close\r\n\r\n{body}",
         dashboard.serving,
         body.len()
     ));
 
-    assert!(response.starts_with("HTTP/1.1 303"), "{response}");
+    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
     let paused = run.wait_for_event("paused");
     assert_eq!(paused[0]["project"], "demo", "{paused:?}");
     assert_eq!(
