@@ -2848,7 +2848,8 @@ are close-on-exec, so none survives a Handoff.
   | `started_at`, `claimed_at`, `ended_at`, `seconds` | RFC 3339 text; `seconds` is derived from start and end, in whole seconds, and null until the row has both `started_at` and `ended_at` |
   | `issue`, `record_id` | from its claim |
   | `exit`, `code`, `signal`, `reason`, `time_limit_seconds`, `stopped_on_request` | how it ended; `stopped_on_request` is 0 or 1 |
-  | `outcome`, `note`, `why`, `recover`, `pr_url` | its settled result |
+  | `outcome`, `note`, `why`, `recover` | its settled result |
+  | `pr_url` | its pull request: the one its end gave, or a named `pr-merged` that made its row; failing that, the first one it reported waiting on CI for, so a running Child, or a recover Child whose end names none, has one too |
   | `pr_merged_at` | when Katabatic learned its pull request merged |
   | `child_log`, `pass_logs` | `pass_logs` is a JSON array of the Pass logs, in order |
   | `limit_waits` | how many times it began Waiting out a limit |
@@ -2863,9 +2864,11 @@ are close-on-exec, so none survives a Handoff.
 - A Child's row is updated in the same transaction as the event that changes
   it, and an event whose `id` is already present changes no row. A started
   event, an adopted event, a not-started event and a claim write their
-  columns. A Box started adds its Pass log to `pass_logs`. An image build
+  columns. A Box started adds its Pass log to `pass_logs`. A `waiting-on-ci`
+  gives a row its pull request when no earlier report gave one. An image build
   event changes no row. Waiting out a limit counts up `limit_waits`. An ended
-  event sets `ended_by` to `katabatic`. A leftover event (`leftover-child-gone`,
+  event sets `ended_by` to `katabatic`; one that names no pull request leaves
+  `pr_url` as it was. A leftover event (`leftover-child-gone`,
   `leftover-child-asked-to-stop` or `leftover-child-ended`) closes a row
   still `running` as `ended`, with `ended_by` `leftover` and `ended_at` the
   event's `at`; a row already ended keeps what it has, so the
@@ -2873,18 +2876,22 @@ are close-on-exec, so none survives a Handoff.
   `recover-outcome` sets `recover` on the latest ended row for its Project
   and issue. A `pr-merged` sets `pr_merged_at` on the named Child's row, or,
   for a late one, which names none, on the Project's latest row for the issue
-  that has a `pr_url`; the first time learned is kept. An event with no
+  whose `pr_url` came from its end or a named `pr-merged`, never one that has
+  it only from waiting on CI; the first time learned is kept. An event with no
   `childId` changes no row otherwise. A Child whose first event seen is not
   its start, such as one that ended with no start recorded, still gets a row,
   from the fields of the events seen. A `child-adopted` writes the row of a
   Child taken up across the upgrade with no identity, with `adopted` 1; its
   later events and its end update that row like any other. A Child handed
-  across an ordinary Handoff keeps its one row, with `adopted` 0.
+  across an ordinary Handoff keeps its one row, with `adopted` 0. Opening a
+  database written before Children kept the pull request they waited on CI
+  for gives each row the first one its recorded `waiting-on-ci` events name.
 
 - The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
   database up to date at open, in one transaction that also redefines
-  `events_v1` and `children_v1`, so each view keeps its columns and meanings.
+  `events_v1` and `children_v1`, so each view keeps its columns and, apart from `children_v1.pr_url` now
+  also giving the pull request a Child waited on CI for, their meanings.
 - An event whose `id` is already present is not inserted again.
 - Each event, with its Child row update, joins a queue in memory, and the
   whole queue is written in order, in one transaction, on each event; it is
