@@ -19,6 +19,7 @@ import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from urllib.parse import parse_qs, urlparse
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -67,11 +68,15 @@ class StateRoot:
         self.events = sqlite3.connect(self.path / "katabatic.db", isolation_level=None)
         self.events.executescript(EVENTS_SCHEMA)
 
-    def write_status(self, size, busy=(), children=(), projects=(), at="2026-01-02T03:04:05Z"):
+    def write_status(
+        self, size, busy=(), children=(), projects=(), at="2026-01-02T03:04:05Z", removal_days=None
+    ):
         """`at` is when Katabatic wrote the file. `busy` maps a Slot number to (project, child number); `children` are status.json
         Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."};
         `projects` are its Project entries, e.g. {"name": "demo", "pause": {"ends": "..."}}. The Live view does not read a pause
-        from here but from the pause file (`write_pause`); the Ledger still does."""
+        from here but from the pause file (`write_pause`); the Ledger still does. `removal_days` is the
+        `logRemoval.days` Katabatic writes while it deletes old logs: a Child log that is absent and
+        named by nothing newer than that many days reads `pruned`, not `missing`."""
         slots = [
             {"slot": n, "state": "busy", "project": busy[n][0], "child": busy[n][1]}
             if n in busy
@@ -81,7 +86,7 @@ class StateRoot:
         document = {
             "schema": 1,
             "at": at,
-            "katabatic": {},
+            "katabatic": {} if removal_days is None else {"logRemoval": {"days": removal_days}},
             "pool": {"size": size, "slots": slots},
             "children": list(children),
             "leftovers": [],
@@ -810,10 +815,12 @@ def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
     page.go_back()
     on_the_ledger("Back from a Slot's Child")
 
-    page.locator(f'section[data-part="history"] a[data-open][href="/child/{child_id(2)}"]').first.click()
-    on_the_child(f"/child/{child_id(2)}", "a History row")
+    page.locator(f'section[data-part="history"] a[data-open][href="/?open={child_id(2)}"]').first.click()
+    page.wait_for_url(url + f"/?open={child_id(2)}")
+    expect(page.locator('section[data-part="history"] li.open section[data-part="open-child"]')).to_be_visible()
+    stayed("a History row")
     page.go_back()
-    on_the_ledger("Back from a History row's Child")
+    on_the_ledger("Back from a History row's open log")
 
     page.locator("header nav").get_by_role("link", name="Projects", exact=True).click()
     page.wait_for_url(url + "/projects")
@@ -965,6 +972,70 @@ def test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_n
     expect(page.locator('section[data-part="running"] li')).to_have_count(1)
     expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
     expect(page.locator("main h1")).not_to_have_text("Not found")
+
+
+def finished_child_fixture(harness, name, log_text=None, removal_days=None):
+    """The Ledger with two finished Children, the newer of which (`child_id(2)`) names a Child log:
+    one holding `log_text`, or, when that is None, a path that is not there."""
+    root = harness.state_root(name)
+    seeded_history(root, 2)
+    log = str(root.write_log("finished.log", log_text)) if log_text is not None else "/nonexistent/finished.log"
+    root.end_child(child_id(2), child_log=log)
+    root.write_status(size=2, projects=[{"name": "demo"}], removal_days=removal_days)
+    return root
+
+
+def test_clicking_a_history_row_opens_its_logs_inside_it_without_a_page_load_and_clicking_again_closes_them(harness):
+    root = finished_child_fixture(harness, "history-open", log_text="finished line\n")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="history"] li')).to_have_count(2)
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    page.evaluate("window.__marker = 'same document'")
+
+    page.locator('section[data-part="history"] a[aria-label="Open Child log"]').first.click()
+    page.wait_for_url(url + f"/?open={child_id(2)}")
+    shown = page.locator('section[data-part="history"] li.open section[data-part="open-child"]')
+    expect(shown).to_have_count(1)
+    expect(shown.locator("pre[data-log]")).to_contain_text("finished line")
+    expect(page.locator('section[data-part="history"] li.open')).to_have_count(1)
+    assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
+
+    page.locator('section[data-part="history"] a[aria-label="Close Child log"]').first.click()
+    page.wait_for_url(url + "/")
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    expect(page.locator('section[data-part="history"] li.open')).to_have_count(0)
+    expect(page.locator('section[data-part="history"] li')).to_have_count(2)
+    assert page.evaluate("window.__marker") == "same document", "closing the log loaded the page again"
+
+
+def test_a_finished_childs_log_that_was_pruned_says_pruned_in_its_row(harness):
+    root = finished_child_fixture(harness, "history-pruned", removal_days=1)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + f"/?open={child_id(2)}")
+
+    shown = page.locator('section[data-part="history"] li.open section[data-part="open-child"]')
+    expect(shown.get_by_text("pruned", exact=True)).to_be_visible()
+
+
+def test_changing_a_history_filter_with_a_child_open_keeps_it_open(harness):
+    root = finished_child_fixture(harness, "history-open-filter", log_text="finished line\n")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + f"/?open={child_id(2)}")
+    shown = page.locator('section[data-part="history"] li.open section[data-part="open-child"]')
+    expect(shown.locator("pre[data-log]")).to_contain_text("finished line")
+    page.evaluate("window.__marker = 'same document'")
+
+    page.locator('section[data-part="history"] a[href*="project=demo"]').first.click()
+    page.wait_for_url(re.compile(r"project=demo"))
+    query = parse_qs(urlparse(page.url).query)
+    assert query == {"open": [child_id(2)], "project": ["demo"]}, page.url
+    expect(shown.locator("pre[data-log]")).to_contain_text("finished line")
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(1)
+    assert page.evaluate("window.__marker") == "same document", "the filter loaded the page again"
 
 
 def seed_history_and_events(root, project):
@@ -3298,6 +3369,9 @@ TESTS = [
     test_the_open_log_on_the_ledger_grows_as_its_file_does,
     test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it,
     test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing,
+    test_clicking_a_history_row_opens_its_logs_inside_it_without_a_page_load_and_clicking_again_closes_them,
+    test_a_finished_childs_log_that_was_pruned_says_pruned_in_its_row,
+    test_changing_a_history_filter_with_a_child_open_keeps_it_open,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
