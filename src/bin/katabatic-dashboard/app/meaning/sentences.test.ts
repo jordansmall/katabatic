@@ -16,8 +16,8 @@ const spoken = (phrase: Phrase): string =>
 
 const said = (entry: Entry, zone = 'UTC'): string => spoken(sentence(entry, { zone }).words);
 
-// What today's Events page says of the fixture's entries, by event id (its last two digits are
-// distinct), taken from the page the server draws for the same State root.
+// What the server's old Events page said of the fixture's entries, by event id (its last two digits are
+// distinct), taken from the page the server drew for the same State root.
 const id = (tail: string): string => `01945f2c-0000-7000-8000-0000000000${tail}`;
 const ofFixture = (tail: string): Entry => {
   const entry = fixture.events.find((entry) => entry.id === id(tail));

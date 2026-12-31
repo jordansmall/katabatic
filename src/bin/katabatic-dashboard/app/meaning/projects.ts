@@ -268,7 +268,7 @@ export const NO_STATUS = {
   'not-json': 'The status file is not valid JSON, so it is not interpreted.',
 } as const;
 
-/** The words the server-rendered page has for a status file that is there but cannot be read, from its why. */
+/** The words for a status file that is there but cannot be read, from its why. */
 function noStatus(word: 'unreadable' | 'not-json', unread: Unread | null): { message: string; raw: string | null } {
   if (unread === null) return { message: NO_STATUS[word], raw: null };
   if (unread.text === null) return { message: `The status file cannot be read: ${unread.why}`, raw: null };

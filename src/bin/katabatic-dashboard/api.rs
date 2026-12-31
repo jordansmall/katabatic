@@ -159,7 +159,7 @@ enum Why {
 struct Projects {
     /// Empty when there is no status to read it from, as the Live view's `projects` is.
     projects: Vec<ProjectMore>,
-    /// Why a status file that is there could not be read, as the server-rendered page says it; `null`
+    /// Why a status file that is there could not be read, for the app to word; `null`
     /// when it was read, and when there is no file.
     unread: Option<NotRead>,
 }
