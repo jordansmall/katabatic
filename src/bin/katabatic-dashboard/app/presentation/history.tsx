@@ -7,7 +7,8 @@ import type { Link } from '../meaning/sentences.ts';
 import type { LedgerPage } from '../view.ts';
 import { LogsPanel } from './child.tsx';
 import { words } from './events.tsx';
-import { ExternalLink, Explained } from './ledger.tsx';
+import { Explained } from './ledger.tsx';
+import { ExternalLink } from './links.tsx';
 import { spaced } from './header.tsx';
 
 const Anchor = ({ link }: { link: Link }) => <a href={link.href}>{link.text}</a>;

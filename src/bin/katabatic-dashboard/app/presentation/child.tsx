@@ -8,6 +8,7 @@ import { createLogFollower, FOLLOW_MS, following, realLogFetch, type LogChange, 
 import { LOG_UNREADABLE, type ChildFact, type ChildLogs, type ImageBuildRow, type LogBody } from '../meaning/child.ts';
 import type { Link, Phrase } from '../meaning/sentences.ts';
 import type { ChildPage } from '../view.ts';
+import { ExternalLink } from './links.tsx';
 
 const words = (phrase: Phrase): ComponentChild[] =>
   phrase.map((word) => (typeof word === 'string' ? word : <a href={word.href}>{word.text}</a>));
@@ -40,7 +41,7 @@ function FactValue({ fact }: { fact: ChildFact }) {
         </dd>
       );
     case 'text':
-      return <dd>{fact.text}</dd>;
+      return <dd>{fact.href === null ? fact.text : <ExternalLink href={fact.href} text={fact.text} />}</dd>;
   }
 }
 

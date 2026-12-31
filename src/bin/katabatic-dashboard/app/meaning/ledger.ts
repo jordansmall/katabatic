@@ -166,7 +166,7 @@ function runningCard(live: Live, slot: LiveSlot, query: PageQuery, now: number, 
   const name = slot.holder?.project ?? child?.project ?? '';
   const id = child?.id ?? slot.holder?.id ?? null;
   const { issue, kind } = held(slot, child);
-  const repository = repositoryOf(live.projects.find((project) => project.name === name)?.tracker ?? undefined);
+  const repository = repositoryOf(live.projects.find((project) => project.name === name)?.tracker);
   return {
     key: id,
     project: { name, colour: paletteSlot(name) },
