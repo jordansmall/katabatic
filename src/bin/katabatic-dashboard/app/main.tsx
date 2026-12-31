@@ -38,9 +38,11 @@ const answer = shownPath === '/events' && inlined === null ? loadEvents(query) :
 const projectsBlock = shownPath === '/projects' ? document.getElementById('projects') : null;
 const inlinedProjects = readProjects(projectsBlock?.textContent ?? null, projectsBlock?.dataset.etag ?? null);
 const projectsAnswer = shownPath === '/projects' && inlinedProjects === null ? loadProjects() : null;
-// A Child's facts come with the page; only when it carries none this build can read are they asked for.
+// A Child's facts come with its page, and with the Ledger's when one is open there; only when the page carries none this
+// build can read are they asked for (by the Child page at once, by the Ledger's first Live round).
 const bootChild = shownPath === null ? null : childId(shownPath);
-const childBlock = bootChild === null ? null : document.getElementById('child');
+const openedOnLedger = shownPath === '/' ? openedChild(query) : null;
+const childBlock = bootChild === null && openedOnLedger === null ? null : document.getElementById('child');
 const inlinedChild = readChild(childBlock?.textContent ?? null, childBlock?.dataset.etag ?? null);
 const childAnswer = bootChild === null || inlinedChild !== null ? null : loadChild(bootChild);
 // The Ledger's History comes with the page too, as a block named `history`.
@@ -72,8 +74,8 @@ const poller = createPoller({
   answered: forgetReload,
   wantsList: shownPath === '/events',
   wantsProjects: shownPath === '/projects',
-  // On the Ledger an open Child is asked for by the first round; the page carries no first answer for it.
-  wantsChild: bootChild ?? (shownPath === '/' ? (openedChild(query) ?? undefined) : undefined),
+  // On the Ledger the open Child is asked for by the first round only when the page carried none.
+  wantsChild: bootChild ?? openedOnLedger ?? undefined,
   wantsHistory: shownPath === '/',
 });
 
