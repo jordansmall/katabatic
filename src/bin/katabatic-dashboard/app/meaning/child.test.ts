@@ -77,7 +77,7 @@ test('a running Child says what it has, the time it has run, and what it waits o
     ['Ended', 'unknown'],
     ['Duration', 'still running, 5m'],
     ['CI', 'waiting on CI run 907'],
-    ['Pull request', 'none'],
+    ['Pull request', '#41'],
   ]);
   assert.equal(view.title, 'Child 11 of demo');
   assert.equal(view.heading, 'Child 11 of demo, started 2026-01-03T02:00:00Z');
