@@ -2571,3 +2571,42 @@ fn a_late_pr_merged_skips_a_recover_child_that_only_waited_on_the_pr() {
     );
     let _ = fs::remove_dir_all(&root);
 }
+
+#[test]
+fn opening_an_older_database_gives_a_child_the_pr_it_waited_on_ci_for() {
+    let root = scratch("migrate-ci-pr");
+    {
+        Writer::new(&root, Stdout::default())
+            .unwrap()
+            .write_as("seed", at(), &Event::Stopping)
+            .unwrap();
+        // Back to the layout before `ci_pr_url`, holding Children as that version recorded them.
+        let old = Connection::open(root.join("katabatic.db")).unwrap();
+        old.execute_batch(
+            "DROP VIEW children_v1;
+            ALTER TABLE children DROP COLUMN ci_pr_url;
+            PRAGMA user_version = 3;
+            INSERT INTO children (id, state) VALUES ('waited', 'ended'), ('merged', 'ended'),
+                ('never', 'ended');
+            UPDATE children SET pr_url = 'https://example.test/pull/9' WHERE id = 'merged';
+            INSERT INTO events (id, at, kind, child_id, event) VALUES
+                ('w2', '2026-01-02T00:00:00Z', 'waiting-on-ci', 'waited',
+                 '{\"event\":\"waiting-on-ci\",\"prUrl\":\"https://example.test/pull/2\"}'),
+                ('w1', '2026-01-01T00:00:00Z', 'waiting-on-ci', 'waited',
+                 '{\"event\":\"waiting-on-ci\",\"prUrl\":\"https://example.test/pull/1\"}'),
+                ('m1', '2026-01-01T00:00:00Z', 'waiting-on-ci', 'merged',
+                 '{\"event\":\"waiting-on-ci\",\"prUrl\":\"https://example.test/pull/3\"}');",
+        )
+        .unwrap();
+    }
+    Writer::new(&root, Stdout::default())
+        .unwrap()
+        .write_as("after", at(), &Event::Stopping)
+        .unwrap();
+
+    let pr = |id| child::<Option<String>>(&root, id, "pr_url");
+    assert_eq!(pr("waited").as_deref(), Some("https://example.test/pull/1"));
+    assert_eq!(pr("merged").as_deref(), Some("https://example.test/pull/9"));
+    assert_eq!(pr("never"), None);
+    let _ = fs::remove_dir_all(&root);
+}

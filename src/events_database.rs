@@ -79,8 +79,15 @@ const MIGRATIONS: &[&str] = &[
      -- The earliest event is a seek, and the prune's `at < ?` a range.
      CREATE INDEX events_at ON events (at);",
     // Apart from `pr_url` because the late `pr-merged` lookup keys on `pr_url IS NOT NULL`: a
-    // Child that only waited on CI must not become its target.
-    "ALTER TABLE children ADD COLUMN ci_pr_url TEXT",
+    // Child that only waited on CI must not become its target. The backfill reads the earliest
+    // `waiting-on-ci` still recorded, so a pruned one is not recovered.
+    "ALTER TABLE children ADD COLUMN ci_pr_url TEXT;
+     UPDATE children SET ci_pr_url = (
+         SELECT json_extract(event, '$.prUrl') FROM events
+         WHERE child_id = children.id AND kind = 'waiting-on-ci'
+           AND json_extract(event, '$.prUrl') IS NOT NULL
+         ORDER BY at, id LIMIT 1
+     );",
 ];
 
 /// The `user_version` a fully migrated database has.
