@@ -6,3 +6,6 @@ export function freezable(now: () => number): (frozen: boolean) => number {
     return stopped ?? now();
   };
 }
+
+/** The page's clock, in epoch seconds; `read` gives epoch milliseconds. */
+export const pageNow = (read: () => number = Date.now): number => read() / 1000;
