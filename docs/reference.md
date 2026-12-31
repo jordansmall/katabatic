@@ -4413,8 +4413,11 @@ instance to read what happened after a crash.
   end), then, only while it waits on CI (it has no end, and its newest
   `box-started` or `waiting-on-ci` is a `waiting-on-ci`), a `CI` line:
   `waiting on CI run <run>`, else `waiting on CI for its PR #<pr>`, else
-  plain `waiting on CI`; and the pull request as `#<pr>`. The pull request
-  and the CI run are given by number, not linked.
+  plain `waiting on CI`; and the pull request as `#<pr>`. On a GitHub
+  Tracker the Issue links to its issue, the pull request to its pull
+  request, and the `CI` line to the CI run when it is known, else to the
+  pull request, as a Running card's does; with any other Tracker, a GitHub
+  one whose scope is not a plain `owner/repo`, or none, they are plain text.
   Below them, a Child that built its own Box image lists its `image-build-started`
   and `image-build-finished` events, oldest first, as lines of the same wording
   as `/events` with the Child not linked; a Child with none has no such list.
@@ -4466,7 +4469,8 @@ instance to read what happened after a crash.
 - `/api/v0/children/<id>` answers one Child's facts as JSON (the `Child`
   schema of `/api/v0/openapi.json`): its number, Project, kind, issue, Slot,
   note, why, start and end, the typed result (what happened, the verdict,
-  the outcome and the reason), the pull request and CI wait as numbers, the
+  the outcome and the reason), the pull request and CI wait as numbers, its
+  Project's Tracker from the status file (`null` when it names none), the
   Box image events, and each log's address, whether it is present, pruned or
   missing, and whether it reads as rows. It gives an `ETag` that covers the
   Events inputs, the status file and each of the Child's logs, and answers
