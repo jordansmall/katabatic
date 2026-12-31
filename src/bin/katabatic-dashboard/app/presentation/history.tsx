@@ -2,8 +2,10 @@
 
 import { Fragment } from 'preact';
 import type { ChildRow, EmptyHistory, EventRow, HistoryDay, HistoryFilters } from '../meaning/history.ts';
+import type { ChildLogs } from '../meaning/child.ts';
 import type { Link } from '../meaning/sentences.ts';
 import type { LedgerPage } from '../view.ts';
+import { LogsPanel } from './child.tsx';
 import { words } from './events.tsx';
 import { ExternalLink, Explained } from './ledger.tsx';
 import { spaced } from './header.tsx';
@@ -24,14 +26,14 @@ function Filters({ filters }: { filters: HistoryFilters }) {
 }
 
 function Work({ work }: { work: ChildRow['work'] }) {
-  const { issue, kind, log: open } = work;
+  const { issue, kind, log } = work;
   const issueText = issue.href === null ? issue.text : <ExternalLink href={issue.href} text={issue.text} />;
   // The row's link is stretched over it, so an issue link cannot sit inside it: it sits beside the link, which then holds only the kind.
-  if (open !== null && issue.href !== null) {
+  if (log !== null && issue.href !== null) {
     return (
       <span data-work="">
         {issueText}{' '}
-        <a data-open="" href={open.href} aria-label={open.text}>
+        <a data-open="" href={log.href} aria-label={log.text}>
           {kind}
         </a>
       </span>
@@ -43,13 +45,14 @@ function Work({ work }: { work: ChildRow['work'] }) {
       {kind !== null && ` ${kind}`}
     </>
   );
-  return open === null ? <span>{text}</span> : <a data-open="" href={open.href} aria-label={open.text}>{text}</a>;
+  return log === null ? <span>{text}</span> : <a data-open="" href={log.href} aria-label={log.text}>{text}</a>;
 }
 
-function Child({ row }: { row: ChildRow }) {
+function Child({ row, logs }: { row: ChildRow; logs: ChildLogs | null }) {
   const { time, outcome, run, pr } = row;
+  const open = row.work.log?.shown === true ? logs : null;
   return (
-    <li data-tone={row.tone} data-colour={row.project.colour}>
+    <li class={open === null ? undefined : 'open'} data-tone={row.tone} data-colour={row.project.colour}>
       <div>
         {time.moment === null ? (
           <time title={time.started ?? undefined}>{time.text}</time>
@@ -82,6 +85,7 @@ function Child({ row }: { row: ChildRow }) {
           <ExternalLink data-pr="" href={pr.href} text={pr.text} />
         )}
       </div>
+      {open !== null && <LogsPanel logs={open} />}
     </li>
   );
 }
@@ -107,13 +111,13 @@ function Event({ row }: { row: EventRow }) {
   );
 }
 
-function Days({ days }: { days: HistoryDay[] }) {
+function Days({ days, logs }: { days: HistoryDay[]; logs: ChildLogs | null }) {
   return (
     <>
       {days.map((day) => (
         <Fragment key={day.key}>
           <h3>{day.heading}</h3>
-          <ul>{day.rows.map((row, at) => (row.type === 'child' ? <Child key={row.id ?? `#${at}`} row={row} /> : <Event key={row.id} row={row} />))}</ul>
+          <ul>{day.rows.map((row, at) => (row.type === 'child' ? <Child key={row.id ?? `#${at}`} row={row} logs={logs} /> : <Event key={row.id} row={row} />))}</ul>
         </Fragment>
       ))}
     </>
@@ -144,7 +148,7 @@ export function HistoryPanel({ page }: { page: LedgerPage | null }) {
         <>
           <Filters filters={history.view.filters} />
           {history.view.empty !== null && <Empty empty={history.view.empty} />}
-          <Days days={history.view.days} />
+          <Days days={history.view.days} logs={page.open} />
           {history.view.capped !== null && <p data-capped="">{history.view.capped}</p>}
           {history.view.older !== null && (
             <p>
