@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
+import { pageNow } from '../data/clock.ts';
 import { childView, decodeChild, LOG_UNREADABLE, type ChildView } from './child.ts';
 import { DecodeError } from './decode.ts';
 import { paletteSlot } from './events-page.ts';
@@ -81,6 +82,12 @@ test('a running Child says what it has, the time it has run, and what it waits o
   assert.equal(view.title, 'Child 11 of demo');
   assert.equal(view.heading, 'Child 11 of demo, started 2026-01-03T02:00:00Z');
   assert.equal(view.colour, paletteSlot('demo'));
+});
+
+test('a running Child never shows a fraction of a second in how long it has run', () => {
+  const drawn = pageNow(() => (1767405600 + 7) * 1000 + 318);
+  const view = childView(decodeChild(fixture('child.running')), parseQuery(''), drawn, 'UTC');
+  assert.equal(view.facts.find((fact) => fact.label === 'Duration')?.text, 'still running, 7s');
 });
 
 test('an ended Child says how it went, and when, on the clock of the zone asked for', () => {
