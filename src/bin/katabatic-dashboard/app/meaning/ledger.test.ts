@@ -90,9 +90,9 @@ test('each Slot is a card naming its Project, issue and kind, or says free', () 
     children: [childOf(0, 'demo', 'work', 42), childOf(2, 'other', 'research', null)],
   });
   assert.deepEqual(statusOf(live).slots.items, [
-    { key: '0', kind: 'busy', project: { name: 'demo', colour: paletteSlot('demo') }, work: '#42 · work', open: '/child/01945f2c-0000-7000-8000-000000000000' },
+    { key: '0', kind: 'busy', project: { name: 'demo', colour: paletteSlot('demo') }, work: '#42 · work', open: '/?open=01945f2c-0000-7000-8000-000000000000' },
     { key: '1', kind: 'free', text: 'free' },
-    { key: '2', kind: 'busy', project: { name: 'other', colour: paletteSlot('other') }, work: 'claiming · research', open: '/child/01945f2c-0000-7000-8000-000000000002' },
+    { key: '2', kind: 'busy', project: { name: 'other', colour: paletteSlot('other') }, work: 'claiming · research', open: '/?open=01945f2c-0000-7000-8000-000000000002' },
   ]);
 });
 
@@ -264,6 +264,17 @@ test('a Running card opens its logs on the Ledger, keeping the query but the tab
 test('an open naming another Child, or a Child whose id is not plain, opens nothing', () => {
   assert.equal(cardAt('?open=other')?.log?.shown, false);
   assert.equal(cardAt('?open=a/b', 'a/b')?.log, null);
+});
+
+test('a busy Slot card opens its Child on the Ledger, keeping the query but the tab', () => {
+  const slotAt = (search: string) => {
+    const live = withSlots(1, [busy(0, 'busy', { id: CHILD_ID })], { children: [{ ...childOf(0, 'busy', 'work', 212), id: CHILD_ID }] });
+    const view = ledgerView(live, parseQuery(search), NOW, 'UTC');
+    const item = (view.status as Extract<typeof view.status, { kind: 'status' }>).slots.items[0];
+    return item?.kind === 'busy' ? item.open : undefined;
+  };
+  assert.equal(slotAt('?look=x&tab=2&live=off'), `/?look=x&live=off&open=${CHILD_ID}`);
+  assert.equal(slotAt(''), `/?open=${CHILD_ID}`);
 });
 
 // a_card_peeks_at_the_last_three_lines_of_its_child_log, a_child_with_no_child_log_has_no_peek
