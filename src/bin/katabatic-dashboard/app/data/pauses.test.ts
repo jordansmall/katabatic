@@ -49,7 +49,7 @@ test('a click is asked at once; the answer clears the typed length and leaves th
 });
 
 const live = decodeLive(JSON.parse(readFileSync(new URL('../../../../../tests/fixtures/dashboard-api/live.json', import.meta.url), 'utf8')));
-const withPause = (pause: LivePause | null) => ({ ...live, status: { written: null, age: 0 }, projects: live.projects.map((p) => (p.name === 'quiet' ? { ...p, pause } : p)) });
+const withPause = (pause: LivePause | null) => ({ ...live, projects: live.projects.map((p) => (p.name === 'quiet' ? { ...p, pause } : p)) });
 const pauseOf = (shown: typeof live) => shown.projects.find((p) => p.name === 'quiet')?.pause;
 
 /** Answers a pause (or, for none, a resume) of `quiet` while the poller holds `at`, as a click would. */
@@ -105,14 +105,6 @@ test('a resume right after a pause is not dropped by the poll from before the pa
   assert.equal(pauseOf(holding.apply(withPause(PAUSED))), null);
   assert.equal(pauseOf(holding.apply(withPause(null))), null);
   assert.deepEqual(pauseOf(holding.apply(withPause(PAUSED))), PAUSED);
-});
-
-const writtenAt = (shown: typeof live, written: number | null) => ({ ...shown, status: { written, age: 0 } });
-
-test('drawing the same not yet updated Live view again, as the clock ticks, keeps the cover', async () => {
-  const stale = writtenAt(withPause(null), 500);
-  const holding = await paused(PAUSED, stale);
-  for (let draws = 0; draws < 5; draws += 1) assert.deepEqual(pauseOf(holding.apply(stale)), PAUSED);
 });
 
 test('an answer the Live view never agrees with stops covering it after COVER_MS', async () => {

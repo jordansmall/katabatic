@@ -1,7 +1,5 @@
 use std::path::Path;
-use std::time::{SystemTime, UNIX_EPOCH};
-
-use katabatic::events::parse_rfc3339;
+use std::time::SystemTime;
 
 use crate::api;
 use crate::assets;
@@ -10,7 +8,7 @@ use crate::logs;
 use crate::markup::{escape, is_plain};
 use crate::query::{Look, Query, Side};
 use crate::read_model::Explanation;
-use katabatic::status_reader::{self, Reading, Status};
+use katabatic::status_reader::{self, Reading};
 
 /// `query` is the raw text after `?`.
 #[expect(clippy::too_many_arguments)]
@@ -108,12 +106,6 @@ pub(crate) fn status_projects(state_root: &Path) -> Vec<String> {
         Reading::Decoded(status) => status.projects.iter().map(|p| p.name.clone()).collect(),
         _ => Vec::new(),
     }
-}
-
-/// Whole epoch seconds of the instant `status.at` names, when it parses and is not before the epoch.
-pub(crate) fn status_epoch(status: &Status) -> Option<u64> {
-    let written = parse_rfc3339(status.at.as_deref()?)?;
-    Some(written.duration_since(UNIX_EPOCH).ok()?.as_secs())
 }
 
 /// The `color-scheme` a look declares: both sides unless the look has one only.
@@ -231,7 +223,7 @@ fn app_page(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::Duration;
+    use std::time::{Duration, UNIX_EPOCH};
 
     /// A State root removed on drop, so a failed assertion leaves nothing behind.
     struct TempRoot(std::path::PathBuf);

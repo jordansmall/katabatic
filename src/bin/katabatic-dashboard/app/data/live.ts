@@ -4,7 +4,7 @@ import { DecodeError } from '../meaning/decode.ts';
 import { decodeLive, type Live } from '../meaning/live.ts';
 import { BUILD_HEADER, realFetch, type Fetch } from './fetch.ts';
 
-/** `null` when the page carries none, or one this build does not understand: the header then leaves its age out. */
+/** `null` when the page carries none, or one this build does not understand. */
 export function readLive(text: string | null): Live | null {
   if (text === null) return null;
   try {

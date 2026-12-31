@@ -2124,11 +2124,6 @@ fn produce_api(root: &PathBuf) -> PathBuf {
                 *version = "\"0000000000000000\"".into();
             }
         }
-        // The age is the one fact that depends on the clock the Dashboard reads.
-        if let Some(age) = answer.pointer_mut("/status/age") {
-            assert!(age.is_u64(), "age is not seconds: {age}");
-            *age = 0.into();
-        }
         // The half hours are counted from the clock, so only their order and spacing are given.
         if let Some(buckets) = answer
             .pointer_mut("/usage/buckets")
@@ -6938,43 +6933,12 @@ fn epoch_now() -> u64 {
 }
 
 #[test]
-fn the_live_resource_gives_when_the_status_was_written_and_its_age_in_seconds() {
-    let root = scratch("api-live-age");
+fn the_live_resource_says_only_that_a_status_was_read() {
+    let root = scratch("api-live-read");
     status::write(&root, seconds_ago(90), &status_of_projects(vec![])).unwrap();
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let before = epoch_now();
     let live = api_json(&dashboard, "/api/v0/live");
-    let after = epoch_now();
-
-    let written = live["status"]["written"].as_u64().unwrap();
-    let age = live["status"]["age"].as_u64().unwrap();
-    assert!((before - 90..=after - 90).contains(&written), "{live}");
-    assert!((90..=after - written).contains(&age), "{live}");
-    assert_eq!(live["status"].as_object().unwrap().len(), 2, "{live}");
-}
-
-#[test]
-fn the_live_resource_gives_no_age_for_a_status_with_no_time_and_none_for_one_from_the_future() {
-    let root = scratch("api-live-no-time");
-    fs::write(
-        root.join(status::FILE),
-        r#"{"at":"yesterday","projects":[]}"#,
-    )
-    .unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let live = api_json(&dashboard, "/api/v0/live");
-    assert_eq!(
-        live["status"],
-        serde_json::json!({ "written": null, "age": null })
-    );
-
-    let root = scratch("api-live-future");
-    let ahead = SystemTime::now() + Duration::from_secs(3600);
-    status::write(&root, ahead, &status_of_projects(vec![])).unwrap();
-    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let live = api_json(&dashboard, "/api/v0/live");
-    assert_eq!(live["status"]["age"], 0, "{live}");
-    assert!(live["status"]["written"].as_u64().unwrap() > epoch_now());
+    assert_eq!(live["status"], serde_json::json!({}), "{live}");
 }
 
 /// Projects whose Holds and pause are every shape the writer gives them; `live_projects` is what
