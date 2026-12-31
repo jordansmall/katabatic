@@ -4051,9 +4051,12 @@ instance to read what happened after a crash.
   go at once. The issue link and the abort on the run line work as before. An
   `open` that names no Child on a card, or is not plain (`A-Za-z0-9-._~:`),
   opens nothing and the Ledger is drawn as usual; a bookmarked `/?open=<id>`
-  opens that Child. When no Slot is busy it says `Nothing is running.` The
-  page follows the system's light or dark setting unless the reader has chosen
-  a theme (below).
+  opens that Child. That Child's facts (`GET /api/v0/children/<id>`, below)
+  are then served inside the page beside History, as on the Child's page, so
+  its logs are drawn in the first view; an `open` that names no Child, or is
+  not plain, carries none. When no Slot is busy it says `Nothing is running.`
+  The page follows the system's light or dark setting unless the reader has
+  chosen a theme (below).
   The header's switch cycles Auto, Light, Dark. It is a small pill showing an
   icon of the current setting, an inline line drawing in the text colour: a
   half-filled circle for Auto, a sun for Light and a moon for Dark. Its
