@@ -944,6 +944,98 @@ def test_opening_from_a_running_card_leaves_the_scroll_where_it_was(harness):
     assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
 
 
+def test_clicking_a_slot_card_scrolls_its_open_logs_into_view_and_focuses_them(harness):
+    root, _ = open_log_fixture(harness, "slot-click-scroll", "first line\n" * 40)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/")
+    link = page.locator('section[data-part="slots"] a[href]')
+    expect(link).to_be_visible()
+    page.evaluate("window.__marker = 'same document'")
+    page.evaluate("window.__scrolls = []; addEventListener('scroll', () => window.__scrolls.push(scrollY))")
+
+    link.click()
+    page.wait_for_url(url + "/?open=demo-1")
+    logs = page.locator('section[data-part="running"] li section[data-part="open-child"]')
+    expect(logs.locator("pre[data-log]")).to_contain_text("first line")
+    # The glide settles with the section's top at the window's top.
+    top = "document.querySelector('section[data-part=\"open-child\"]').getBoundingClientRect().top"
+    for _ in range(50):
+        if abs(page.evaluate(top)) < 5:
+            break
+        page.wait_for_timeout(100)
+    assert abs(page.evaluate(top)) < 5, page.evaluate(top)
+    focused = page.evaluate("document.activeElement.matches('section[data-part=\"open-child\"] pre[data-log]')")
+    assert focused, page.evaluate("document.activeElement.outerHTML.slice(0, 100)")
+    # A glide passes through places between where it began and where it ends.
+    assert len(set(page.evaluate("window.__scrolls"))) > 2, page.evaluate("window.__scrolls")
+    assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
+
+
+def test_a_slot_cards_pending_scroll_is_abandoned_when_the_reader_scrolls_before_the_logs_are_drawn(harness):
+    root, _ = open_log_fixture(harness, "slot-click-abandoned", "first line\n" * 40)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/")
+    link = page.locator('section[data-part="slots"] a[href]')
+    expect(link).to_be_visible()
+    held = []
+    page.route("**/api/v0/children/*", lambda route: held.append(route))
+
+    link.click()
+    page.wait_for_url(url + "/?open=demo-1")
+    wait_for_held(page, held, 1)
+    page.mouse.wheel(0, 40)
+    page.wait_for_timeout(200)
+    left_at = page.evaluate("scrollY")
+    for route in held:
+        route.continue_()
+    page.unroute("**/api/v0/children/*")
+    expect(page.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
+    page.wait_for_timeout(500)
+    assert page.evaluate("scrollY") == left_at, (left_at, page.evaluate("scrollY"))
+    focused = page.evaluate("document.activeElement.matches('section[data-part=\"open-child\"] pre[data-log]')")
+    assert not focused, "the late answer pulled focus to the logs"
+
+
+def test_with_reduced_motion_a_slot_cards_scroll_is_instant(harness):
+    root, _ = open_log_fixture(harness, "slot-click-instant", "first line\n" * 40)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=True)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/")
+    link = page.locator('section[data-part="slots"] a[href]')
+    expect(link).to_be_visible()
+    # Playwright scrolls a target out of view into it before clicking, which would be a scroll of its own.
+    link.scroll_into_view_if_needed()
+    page.wait_for_timeout(200)
+    page.evaluate("window.__scrolls = []; addEventListener('scroll', () => window.__scrolls.push(scrollY))")
+
+    link.click()
+    page.wait_for_url(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="open-child"] pre[data-log]')).to_be_focused()
+    page.wait_for_timeout(1000)
+    # One jump: the only position the page was ever seen at is where it landed.
+    scrolls = page.evaluate("window.__scrolls")
+    assert len(set(scrolls)) == 1 and scrolls[0] > 0, scrolls
+
+
+def test_loading_the_ledger_with_a_child_open_does_not_scroll(harness):
+    root, _ = open_log_fixture(harness, "ledger-open-load-scroll", "first line\n" * 40)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.add_init_script("window.__scrolls = []; addEventListener('scroll', () => window.__scrolls.push(scrollY))")
+    page.goto(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
+    page.wait_for_timeout(1000)
+    assert page.evaluate("scrollY") == 0, page.evaluate("scrollY")
+    assert page.evaluate("window.__scrolls") == [], page.evaluate("window.__scrolls")
+    assert not page.evaluate("document.activeElement.matches('pre[data-log]')"), "the open logs took focus on load"
+
+
 def test_the_open_log_on_the_ledger_grows_as_its_file_does(harness):
     root, log = open_log_fixture(harness, "ledger-open-follow")
     url = harness.serve(root)
@@ -3614,6 +3706,10 @@ TESTS = [
     test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_and_the_address_shows_open,
     test_the_open_log_on_the_ledger_grows_as_its_file_does,
     test_opening_from_a_running_card_leaves_the_scroll_where_it_was,
+    test_clicking_a_slot_card_scrolls_its_open_logs_into_view_and_focuses_them,
+    test_a_slot_cards_pending_scroll_is_abandoned_when_the_reader_scrolls_before_the_logs_are_drawn,
+    test_with_reduced_motion_a_slot_cards_scroll_is_instant,
+    test_loading_the_ledger_with_a_child_open_does_not_scroll,
     test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it,
     test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing,
     test_clicking_a_history_row_opens_its_logs_inside_it_without_a_page_load_and_clicking_again_closes_them,

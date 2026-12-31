@@ -243,8 +243,13 @@ window.addEventListener('click', (event) => {
 });
 
 let ticking: ReturnType<typeof setInterval> | null = null;
+// Set while a click on a Slot card waits for the logs it opened to be drawn.
+let revealPending = false;
+// A reader who scrolls or moves focus before the logs arrive must not be pulled back by the late answer.
+for (const type of ['wheel', 'touchstart', 'keydown', 'pointerdown']) addEventListener(type, () => (revealPending = false), { capture: true, passive: true });
 poller.subscribe(() => {
   draw();
+  revealOpenLogs();
   if (poller.snapshot().updated) {
     tick(); // stops the clock's interval; ticking cannot change a frozen page
     watchForReload();
@@ -308,8 +313,9 @@ function waitOver(): void {
 
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
 // the history to; `null` is Back or Forward, which have already moved it.
-async function moveTo(path: PagePath, search: string, href: string | null): Promise<void> {
+async function moveTo(path: PagePath, search: string, href: string | null, revealing = false): Promise<void> {
   const mine = ++moves;
+  revealPending = false;
   waitStarted();
   // From one tab of a Child's logs to another is the same page: what is known of it is held before it is asked for.
   const staying = path === shownPath ? shownChild() : null;
@@ -383,10 +389,31 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
   else if (arrivedChild !== null) poller.navigateChild(arrivedChild, arrival.list);
   // A move between tabs of one Child brings the very same answer, which tells no one; the query is what changed.
   draw();
+  if (revealing) {
+    // The Child's facts are asked for as the page moves, so the logs are usually drawn by a later answer, not this draw.
+    revealPending = true;
+    revealOpenLogs();
+    return;
+  }
   // So a screen reader announces the new page; the scroll is set below, not by the focus.
   root?.querySelector('h1')?.focus({ preventScroll: true });
   const wasAt = shownKey === null ? undefined : scrolls.get(shownKey);
   scrollTo(0, inPlace ? leftAt : href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
+}
+
+/** Brings the logs a Slot card's click opened into view and into focus, once they are drawn; gives up if the Child cannot be shown. */
+function revealOpenLogs(): void {
+  if (!revealPending) return;
+  const logs = root?.querySelector('[data-part="open-child"]');
+  if (!logs) {
+    // An answer that drew no logs (not found, refused) is the end of the wait.
+    if (poller.snapshot().child !== null) revealPending = false;
+    return;
+  }
+  revealPending = false;
+  // Focus is told not to scroll so the glide below is the only motion, and honours reduced motion.
+  logs.querySelector<HTMLElement>('[data-log], [data-readable]')?.focus({ preventScroll: true });
+  logs.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
 
 /** The page and query string of the address `target` is in a link to, if the app would move to it itself. */
@@ -409,7 +436,7 @@ root?.addEventListener('click', (event) => {
   const link = movingLink(event.target);
   if (link === null) return;
   event.preventDefault();
-  void moveTo(link.path, link.search, `${link.path}${link.search}`);
+  void moveTo(link.path, link.search, `${link.path}${link.search}`, link.anchor.closest('[data-part="slots"]') !== null);
 });
 
 addEventListener('popstate', () => {
