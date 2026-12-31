@@ -1228,7 +1228,7 @@
         "properties": {
           "projects": { "type": "array", "items": { "$ref": "#/components/schemas/ProjectMore" } },
           "unread": {
-            "description": "Why the status file, which is there, could not be read, as the Dashboard's server-rendered page says it. Null when it was read and when there is no file.",
+            "description": "Why the status file, which is there, could not be read, for the app to word. Null when it was read and when there is no file.",
             "oneOf": [{ "$ref": "#/components/schemas/NotRead" }, { "type": "null" }]
           }
         }

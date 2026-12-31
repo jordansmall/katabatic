@@ -385,7 +385,7 @@ const noStatus = (unreadable: string, unread: unknown, projects: unknown[] = [])
   return projectsView(decodeLive(live), decodeProjects({ projects, unread }), parseQuery(''), NOW, 'UTC');
 };
 
-test('a status file that cannot be read says why, as the server-rendered page does', () => {
+test('a status file that cannot be read says why', () => {
   assert.deepEqual(noStatus('unreadable', { why: 'Permission denied (os error 13)', text: null }), {
     kind: 'no-status',
     heading: 'Projects',
@@ -394,7 +394,7 @@ test('a status file that cannot be read says why, as the server-rendered page do
   });
 });
 
-test('a status file that is not JSON is shown raw, with its text, as the server-rendered page does', () => {
+test('a status file that is not JSON is shown raw, with its text', () => {
   assert.deepEqual(noStatus('not-json', { why: 'It is not valid JSON (EOF).', text: '{"at":<b>' }), {
     kind: 'no-status',
     heading: 'Projects',

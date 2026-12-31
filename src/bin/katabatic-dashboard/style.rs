@@ -692,8 +692,7 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
 .progress { position: fixed; top: 0; left: 0; right: 0; z-index: 3; height: 3px;
   background: var(--text); pointer-events: none; }
-/* Only here: the page script removes a leaving card at once when it has no running
-   animations, so reduced motion must leave none to wait for. */
+/* Only here, so reduced motion leaves no animation to wait for. */
 @media (prefers-reduced-motion: no-preference) {
   @keyframes fade-in { from { opacity: 0; } }
   @keyframes fade-out { to { opacity: 0; } }

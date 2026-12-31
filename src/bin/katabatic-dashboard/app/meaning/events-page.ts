@@ -11,7 +11,7 @@ const PALETTE = 8n;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
 
-/** FNV-1a over the name's UTF-8 bytes, so a Project's colour depends on its name alone, as on the server's pages. */
+/** FNV-1a over the name's UTF-8 bytes, so a Project's colour depends on its name alone, as it did on the server's old pages. */
 export function paletteSlot(name: string): number {
   let hash = FNV_OFFSET;
   for (const byte of new TextEncoder().encode(name)) {
@@ -130,7 +130,7 @@ const isoDate = (seconds: number): string => new Date(seconds * 1000).toISOStrin
 const writtenOn = (id: string): string | null =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id) ? isoDate(parseInt(id.slice(0, 8) + id.slice(9, 13), 16) / 1000) : null;
 
-/** A string as itself, anything else as compact JSON, as the server's page wrote a field. */
+/** A string as itself, anything else as compact JSON, as the server's old page wrote a field. */
 const plain = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
 
 // The API renames the line's `kind`, and gives these times as epoch seconds.

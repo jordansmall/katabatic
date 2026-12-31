@@ -97,7 +97,7 @@ export const FOLLOW_MS = 2000;
 
 /**
  * Whether the open log is followed now: while the page is visible, and not paused by `live=off` in `search`.
- * As on the server, the first `live=` segment decides: `?live=on&live=off` is live.
+ * The first `live=` segment decides: `?live=on&live=off` is live.
  */
 export const following = (search: string, visible: boolean): boolean =>
   visible && search.replace(/^\?/, '').split('&').find((segment) => segment.startsWith('live=')) !== 'live=off';
