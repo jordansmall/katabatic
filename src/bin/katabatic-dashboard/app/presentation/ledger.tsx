@@ -9,15 +9,8 @@ import type { ChildLogs } from '../meaning/child.ts';
 import type { ProjectLine, RunningCard, SlotItem, UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
 import { LogsPanel } from './child.tsx';
+import { ExternalLink } from './links.tsx';
 import type { RequestsView } from './projects.tsx';
-
-/** A link to a page of another site: in a new tab, which the visually-hidden words say. */
-export const ExternalLink = ({ href, text, ...rest }: { href: string; text: string; 'data-pr'?: string }) => (
-  <a {...rest} href={href} target="_blank" rel="noopener noreferrer">
-    {text}
-    <span class="visually-hidden"> (opens in a new tab)</span>
-  </a>
-);
 
 export const Explained = ({ explanation }: { explanation: Explanation }) => (
   <p>{explanation.map((part) => (typeof part === 'string' ? part : <code>{part.code}</code>))}</p>
