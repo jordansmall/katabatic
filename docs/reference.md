@@ -3973,9 +3973,9 @@ instance to read what happened after a crash.
   above zero) and `idle`. A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme` and `live`; a name that is not plain is not
   linked.
-  A busy Slot's card and a History row link to the Child's page,
-  `/child/<id>`, where the logs are. A Running card's run line opens the Child
-  on the Ledger instead (below). A live Child's identity
+  A busy Slot's card links to the Child's page, `/child/<id>`, where the logs
+  are. A Running card's run line and a History row open the Child on the
+  Ledger instead (below). A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
@@ -4165,8 +4165,18 @@ instance to read what happened after a crash.
   `failed` when it is on. Each keeps the page's
   other query parameters but `before`, so a changed filter starts from the
   newest Child, and the active ones are marked. A filter matching
-  nothing says `No finished Child matches.` Each row links to its Child's page (the issue and kind cell, stretched over
-  the row; with a linked issue, the row's link covers the kind alone); a Child
+  nothing says `No finished Child matches.` Each row links to its Child on
+  the Ledger (the issue and kind cell, stretched over the row; with a linked
+  issue, the row's link covers the kind alone), named `Open Child log` and
+  working as a Running card's does:
+  `open=<id>`, the page's other query parameters kept but `tab`, in place.
+  With `open` naming that Child, its logs are drawn inside the row, as beneath
+  an open Running card (above), and the row's link is named `Close Child log`
+  and does the same as `Close`. Only the first row for the open Child draws
+  them, so a Child recorded twice opens once, and no row does when the Child's
+  Running card shows them. A finished Child's log that is pruned or missing
+  reads `pruned` or `missing`, as on its page. The filters and `Older` keep
+  `open`, so the Child stays open across them and live updates. A Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
   is not linked. A cell wraps its text rather than
   cutting it off, at every width, and on a page narrower than 40rem each row
@@ -4396,8 +4406,8 @@ instance to read what happened after a crash.
   as `/events` with the Child not linked; a Child with none has no such list.
   Absent facts read `none` or `unknown`. The Child log and the Pass logs
   are in a section of their own, `Open Child` (the Ledger draws the same
-  section beneath the open Child's Running card, its links kept on the Ledger
-  and with `open`): a tab for each, `0` being the
+  section beneath the open Child's Running card or inside its History row,
+  its links kept on the Ledger and with `open`): a tab for each, `0` being the
   Child log, linking to the page itself with `tab=<n>` and the query kept (a
   value that is not plain digits or names no tab selects the Child log), and
   the log of the selected tab: its last 64 KiB as escaped plain text, from the
