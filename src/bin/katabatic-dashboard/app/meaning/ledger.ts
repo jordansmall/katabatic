@@ -7,7 +7,7 @@ import { paletteSlot } from './events-page.ts';
 import { repositoryOf } from './history.ts';
 import type { Live, LiveChild, LiveProject, LiveSlot } from './live.ts';
 import { NO_STATUS, stateWord, type Tone } from './projects.ts';
-import type { PageQuery } from './query.ts';
+import { ledgerWithoutChild, type PageQuery } from './query.ts';
 import { isPlain } from './sentences.ts';
 import { cardMoment, clockMoment, type Moment } from './times.ts';
 import { compactDuration } from '../wording.ts';
@@ -41,8 +41,8 @@ export type RunningCard = {
   peek: string | null;
   /** How long it has run, with the instant it started behind it; none when no start reads. */
   since: { text: string; moment: Moment } | null;
-  /** The Child's page, when its id can be linked. */
-  open: string | null;
+  /** The run line's link to the Child's logs on the Ledger, when its id can be linked: it opens them, or closes them while `shown`. */
+  log: { text: string; href: string; shown: boolean } | null;
   /** The id to ask an abort of the Child by, only when the Dashboard has actions on: an offer, not a state of the Child. */
   abortOffer: string | null;
 };
@@ -164,7 +164,14 @@ function ciHref(repository: string | null, wait: NonNullable<LiveChild['ciWait']
 const waitingNote = (reset: number | null, zone: string | undefined): string =>
   reset === null ? 'waiting out a limit' : `waiting out a limit, resets ${clockMoment(reset, zone).text}`;
 
-function runningCard(live: Live, slot: LiveSlot, now: number, zone: string | undefined): RunningCard {
+/** Raw compare: an `open` that is not plain, or names no Child, opens nothing. */
+function logLink(id: string | null, query: PageQuery): RunningCard['log'] {
+  if (id === null || !isPlain(id)) return null;
+  if (query.get('open') === id) return { text: 'Close Child log', href: ledgerWithoutChild(query), shown: true };
+  return { text: 'Open Child log', href: `/${query.without('tab').with('open', id)}`, shown: false };
+}
+
+function runningCard(live: Live, slot: LiveSlot, query: PageQuery, now: number, zone: string | undefined): RunningCard {
   const child = childOf(live, slot);
   const name = slot.holder?.project ?? child?.project ?? '';
   const id = child?.id ?? slot.holder?.id ?? null;
@@ -181,19 +188,19 @@ function runningCard(live: Live, slot: LiveSlot, now: number, zone: string | und
     peek: child?.peek ?? null,
     // A start in the future (a clock set back) is as recent as one can be.
     since: child?.startedAt === undefined || child.startedAt === null ? null : { text: compactDuration(Math.max(0, now - child.startedAt)), moment: clockMoment(child.startedAt, zone) },
-    open: id !== null && isPlain(id) ? `/child/${id}` : null,
+    log: logLink(id, query),
     abortOffer: live.actions ? id : null,
   };
 }
 
 /** The busy Slots' cards, the oldest start first; Slots that started together, or not at all, keep their order. */
-function running(live: Live, now: number, zone: string | undefined): Running {
+function running(live: Live, query: PageQuery, now: number, zone: string | undefined): Running {
   const busy = (live.pool?.slots ?? []).filter((slot) => slot.state === 'busy');
   const started = (slot: LiveSlot): number | null => childOf(live, slot)?.startedAt ?? null;
   const ordered = busy
     .map((slot) => ({ slot, started: started(slot) }))
     .sort((a, b) => Number(a.started === null) - Number(b.started === null) || (a.started ?? 0) - (b.started ?? 0));
-  const cards = ordered.map(({ slot }) => runningCard(live, slot, now, zone));
+  const cards = ordered.map(({ slot }) => runningCard(live, slot, query, now, zone));
   if (cards.length === 0) return { cards, empty: 'Nothing is running.', unavailable: null };
   return { cards, empty: null, unavailable: live.events === null ? null : eventsUnavailable(live.events.unavailable) };
 }
@@ -290,7 +297,7 @@ export function ledgerView(live: Live, query: PageQuery, now: number, zone?: str
       headline: headline(live),
       slots: { items, width: slotWidth(items) },
       projects: live.projects.map((project) => projectLine(project, settings, now, zone)),
-      running: running(live, now, zone),
+      running: running(live, query, now, zone),
     },
   };
 }

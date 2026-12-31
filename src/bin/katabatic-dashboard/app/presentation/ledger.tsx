@@ -257,16 +257,16 @@ function Card({ card, requests }: { card: RunningCard; requests: RequestsView | 
   const abort = useAbort(card, requests);
   const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
-  if (card.open !== null) {
+  if (card.log !== null) {
     // An anchor cannot nest in the card's own link, so with an issue, CI link or Abort button in the line the card's link is stretched over it from beside.
     const inner = card.issue.href !== null || card.ci?.href != null || abort.glyph !== null;
     body = inner ? (
       <div class="card">
         {line}
-        <a class="card-open" href={card.open} aria-label="Open Child"></a>
+        <a class="card-open" href={card.log.href} aria-label={card.log.text}></a>
       </div>
     ) : (
-      <a href={card.open} aria-label="Open Child">
+      <a href={card.log.href} aria-label={card.log.text}>
         {line}
       </a>
     );
