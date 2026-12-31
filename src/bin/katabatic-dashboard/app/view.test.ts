@@ -190,3 +190,23 @@ test('the Ledger opens no Child for an open that is unknown, another Child, not 
   assert.equal(at(child.id, null).ledger?.open, null);
   assert.equal(at(child.id, { kind: 'refused', why: 'failed' }).ledger?.open, null);
 });
+
+test('a History row opens its Child, unless a Running card already has it open', () => {
+  const raw = fixture('history');
+  const first = raw.rows.find((row: any) => row.row === 'child');
+  const rows = [{ ...first, id: child.id }];
+  const page = decodeHistory({ ...raw, rows });
+  const at = (open: string, running: boolean) =>
+    pageView(
+      { live: running ? live : null, list: null, projects: null, child: null, history: { kind: 'page', page, etag: '"1"' }, current: true, updated: false },
+      parseQuery(`?open=${open}`),
+      1_700_000_000,
+      1_700_000_000,
+      inForce,
+      'ledger',
+      '/',
+    ).ledger?.history;
+  const link = (shown: ReturnType<typeof at>) => (shown?.kind === 'view' ? (shown.view.days[0]?.rows[0] as any).work.log.shown : null);
+  assert.equal(link(at(child.id, false)), true);
+  assert.equal(link(at(child.id, true)), false);
+});

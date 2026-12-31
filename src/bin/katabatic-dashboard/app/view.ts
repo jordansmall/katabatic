@@ -106,17 +106,19 @@ export function pageView(
         ? { kind: 'sentence', text: snapshot.updated ? projectsNotShown : projectsLoading }
         : { kind: 'view', view: projectsView(live, more, query, now) };
   const opened = openedChild(query);
+  const board = at !== '/' || live === null ? null : ledgerView(live, query, now);
+  const onCard = board?.status.kind === 'status' && board.status.running.cards.some((card) => card.log?.shown === true);
   const ledger: LedgerPage | null =
     at !== '/'
       ? null
       : {
           open: opened !== null && snapshot.child?.kind === 'page' && snapshot.child.child.id === opened ? ledgerLogsView(snapshot.child.child, query) : null,
-          ledger: live === null ? { kind: 'sentence', text: snapshot.updated ? ledgerNotShown : ledgerLoading } : { kind: 'view', view: ledgerView(live, query, now) },
+          ledger: board === null ? { kind: 'sentence', text: snapshot.updated ? ledgerNotShown : ledgerLoading } : { kind: 'view', view: board },
           history:
             snapshot.history === null
               ? { kind: 'sentence', text: snapshot.updated ? historyRefused('unreadable') : historyLoading }
               : snapshot.history.kind === 'page'
-                ? { kind: 'view', view: historyView(snapshot.history.page, query, now) }
+                ? { kind: 'view', view: historyView(snapshot.history.page, query, now, undefined, onCard) }
                 : snapshot.history.kind === 'unavailable'
                   ? { kind: 'explanation', explanation: eventsUnavailable(snapshot.history.why) }
                   : { kind: 'sentence', text: historyRefused(snapshot.history.why) },

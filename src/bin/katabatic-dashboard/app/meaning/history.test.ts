@@ -118,7 +118,7 @@ test('a row names when, who, what and how it ended', () => {
     tone: 'success',
     project: { name: 'alpha', colour: paletteSlot('alpha') },
     time: { text: '10:10', moment: { text: '10:10', exact: '2026-12-23 10:10:00 UTC', iso: '2026-12-23T10:10:00Z' }, started: 'started 10:00' },
-    work: { issue: { text: '#12', href: 'https://github.com/owner/repo/issues/12' }, kind: 'work', open: '/child/01945f2c-0000-7000-8000-0000000000c1' },
+    work: { issue: { text: '#12', href: 'https://github.com/owner/repo/issues/12' }, kind: 'work', log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } },
     outcome: { text: 'complete', settle: null, title: null },
     run: { text: '10m', percent: 100 },
     pr: { text: 'PR', number: 9, href: 'https://github.com/owner/repo/pull/9' },
@@ -237,14 +237,14 @@ test('a link is built only from a plain owner/repo and an issue of digits', () =
 });
 
 test('a Child with no issue reads no claim, and one with no kind has none to say', () => {
-  assert.deepEqual(linked({ issue: null }, undefined).work, { issue: { text: 'no claim', href: null }, kind: 'work', open: '/child/01945f2c-0000-7000-8000-0000000000c1' });
+  assert.deepEqual(linked({ issue: null }, undefined).work, { issue: { text: 'no claim', href: null }, kind: 'work', log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } });
   assert.equal(linked({ kind: null }, undefined).work.kind, null);
   assert.equal(linked({ kind: { case: 'unknown', written: null } }, undefined).work.kind, 'unknown');
 });
 
-test('a Child with no identity, or one that cannot be linked, has no page to open', () => {
-  assert.equal(linked({ id: null }, undefined).work.open, null);
-  assert.equal(linked({ id: 'a/b' }, undefined).work.open, null);
+test('a Child with no identity, or one that cannot be linked, has no log to open', () => {
+  assert.equal(linked({ id: null }, undefined).work.log, null);
+  assert.equal(linked({ id: 'a/b' }, undefined).work.log, null);
   assert.equal(linked({ id: null }, undefined).id, null);
 });
 
@@ -328,4 +328,30 @@ test('Older asks for the page before the last row and drops through, and the end
 test('a capped History says how many Children it shows at most', () => {
   assert.equal(view([childRow()], NOW, 'UTC', { capped: true, cap: 1000 }).capped, 'History shows at most 1000 Children at once.');
   assert.equal(view([childRow()], NOW).capped, null);
+});
+
+const ID = '01945f2c-0000-7000-8000-0000000000c1';
+
+test("a row's link opens its Child on the Ledger and keeps the page's query, and an open row's link closes it", () => {
+  const shut = rowsOf(view([childRow()], NOW, 'UTC', {}, '?project=alpha&tab=stderr&before=x'))[0];
+  assert.deepEqual(shut.work.log, { text: 'Open Child log', href: `/?project=alpha&before=x&open=${ID}`, shown: false });
+  const open = rowsOf(view([childRow()], NOW, 'UTC', {}, `?project=alpha&open=${ID}&tab=stderr`))[0];
+  assert.deepEqual(open.work.log, { text: 'Close Child log', href: '/?project=alpha', shown: true });
+  assert.equal(rowsOf(view([childRow({ id: null })], NOW))[0].work.log, null);
+});
+
+test('only the first row for the open Child is open, and none is when a Running card has it open', () => {
+  const rows = [childRow(), childRow({ id: '01945f2c-0000-7000-8000-0000000000c2' }), childRow()];
+  const query = parseQuery(`?open=${ID}`);
+  const links = (onCard?: boolean) =>
+    rowsOf(historyView(decodeHistory(pageOf(rows)), query, T(NOW), 'UTC', onCard)).map((row) => [row.work.log.text, row.work.log.shown]);
+  assert.deepEqual(links(), [['Close Child log', true], ['Open Child log', false], ['Open Child log', false]]);
+  assert.deepEqual(links(true), [['Open Child log', false], ['Open Child log', false], ['Open Child log', false]]);
+});
+
+test('the open Child stays in the filter and Older links', () => {
+  const older = '01945f2c-0000-7000-8000-000000000005';
+  const shown = view([childRow()], NOW, 'UTC', { older }, `?open=${ID}&tab=stderr`);
+  assert.equal(shown.older?.href, `/?open=${ID}&tab=stderr&before=${older}`);
+  assert.equal(shown.filters.failed.href, `/?open=${ID}&tab=stderr&failed=1`);
 });
