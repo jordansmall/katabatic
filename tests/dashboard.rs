@@ -1087,7 +1087,7 @@ fn conflicting_content_lengths_close_the_connection_without_a_second_answer() {
             response.contains("Connection: close"),
             "{order}: {response}"
         );
-        assert!(!response.contains("404"), "{order}: {response}");
+        assert!(!response.contains("HTTP/1.1 404"), "{order}: {response}");
     }
 }
 
@@ -3166,7 +3166,7 @@ fn every_page_works_with_no_events_directory_and_ignores_one() {
 }
 
 #[test]
-fn with_the_database_missing_no_log_is_served_and_the_page_says_why() {
+fn with_the_database_missing_no_log_is_served_and_the_text_says_why() {
     let (root, child_log, _, _) = root_with_logs();
     for suffix in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
@@ -3174,8 +3174,14 @@ fn with_the_database_missing_no_log_is_served_and_the_page_says_why() {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/log{}", child_log.display()));
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert_eq!(
+        header_of(&response, "Content-Type"),
+        Some("text/plain; charset=utf-8"),
+        "{response}"
+    );
     let body = body_of(&response);
     assert!(!body.contains("child log text"), "{response}");
+    assert!(!body.contains('<'), "{response}");
     assert!(
         body.contains("No Events database in this State root"),
         "{response}"
@@ -3202,7 +3208,7 @@ fn with_the_database_missing_a_path_only_resembling_log_is_not_found() {
 }
 
 #[test]
-fn with_views_the_database_cannot_query_no_log_is_served_and_the_page_says_why() {
+fn with_views_the_database_cannot_query_no_log_is_served_and_the_text_says_why() {
     let (root, child_log, _, _) = root_with_logs();
     for suffix in ["", "-wal", "-shm"] {
         let _ = fs::remove_file(root.join(format!("katabatic.db{suffix}")));
@@ -3217,8 +3223,14 @@ fn with_views_the_database_cannot_query_no_log_is_served_and_the_page_says_why()
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let response = dashboard.get(&format!("/log{}", child_log.display()));
     assert!(response.starts_with("HTTP/1.1 503"), "{response}");
+    assert_eq!(
+        header_of(&response, "Content-Type"),
+        Some("text/plain; charset=utf-8"),
+        "{response}"
+    );
     let body = body_of(&response);
     assert!(!body.contains("child log text"), "{response}");
+    assert!(!body.contains('<'), "{response}");
     assert!(
         body.contains("The Events database cannot be read"),
         "{response}"
@@ -4562,17 +4574,23 @@ fn a_dashboard_started_from_a_build_the_link_has_left_moves_on_at_once() {
 }
 
 #[test]
-fn the_method_not_allowed_page_carries_the_header_too() {
-    let root = scratch("405-header");
+fn a_method_a_page_does_not_take_is_refused_in_plain_text() {
+    let root = scratch("405-text");
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
-    let response = dashboard
-        .request("POST /projects?look=catppuccin-mocha&theme=dark HTTP/1.1\r\nHost: x\r\n\r\n");
+    let response = dashboard.request("POST /projects HTTP/1.1\r\nHost: x\r\n\r\n");
     assert!(response.starts_with("HTTP/1.1 405"), "{response}");
-    assert!(
-        response.contains("<html lang=\"en\" data-theme=\"dark\" data-look=\"catppuccin-mocha\">"),
+    assert_eq!(
+        header_of(&response, "Allow"),
+        Some("GET, HEAD"),
         "{response}"
     );
-    assert!(response.contains("aria-label=\"Look\""), "{response}");
+    assert_eq!(
+        header_of(&response, "Content-Type"),
+        Some("text/plain; charset=utf-8"),
+        "{response}"
+    );
+    assert!(!body_of(&response).contains('<'), "{response}");
+    assert!(body_of(&response).contains("GET"), "{response}");
 }
 
 /// The page at `path` for `status` as the real writer wrote it, served beside `events`.
@@ -5113,12 +5131,6 @@ fn the_default_look_is_the_look_of_every_page() {
     assert!(
         response.contains("<html lang=\"en\" data-look=\"dracula\" data-default-look=\"dracula\""),
         "{path}: {response}"
-    );
-    let response = dashboard.request("POST /events HTTP/1.1\r\nHost: x\r\n\r\n");
-    assert!(response.starts_with("HTTP/1.1 405"), "{response}");
-    assert!(
-        response.contains("<html lang=\"en\" data-look=\"dracula\">"),
-        "{response}"
     );
 }
 
