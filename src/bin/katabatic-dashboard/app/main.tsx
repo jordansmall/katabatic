@@ -22,7 +22,7 @@ import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
-import { shadeOpen } from './presentation/shade.ts';
+import { shadeClose, shadeOpen } from './presentation/shade.ts';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -322,6 +322,18 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
     else location.assign(href);
     return;
   }
+  const wasOpen = shownPath === '/' ? openedChild(query) : null;
+  const nowOpen = arrival.path === '/' ? openedChild(arrival.query) : null;
+  // The logs of a Child this move closes draw up before anything is changed, as the draw removes them; a move off the
+  // Ledger removes them with the page, undrawn. A newer move that began meanwhile has the page now.
+  const closing =
+    wasOpen !== null && arrival.path === '/' && nowOpen !== wasOpen
+      ? root?.querySelector<HTMLElement>(OPENED_LOGS)
+      : null;
+  if (closing) {
+    await shadeClose(closing);
+    if (mine !== moves) return;
+  }
   // As it is now, not as it was fetched: it may have been brought up to date since.
   if (shownPath !== null) {
     const child = shownChild();
@@ -355,8 +367,6 @@ async function moveTo(path: PagePath, search: string, href: string | null): Prom
     requests?.leave();
     pauses?.leave();
   }
-  const wasOpen = shownPath === '/' ? openedChild(query) : null;
-  const nowOpen = arrival.path === '/' ? openedChild(arrival.query) : null;
   opening = nowOpen !== wasOpen ? nowOpen : null;
   shownPath = arrival.path;
   query = arrival.query;
