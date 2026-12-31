@@ -10,6 +10,7 @@ import { ledgerWithoutChild, type PageQuery } from './query.ts';
 import { paletteSlot } from './events-page.ts';
 import { isPlain, sentence, type Link, type Phrase } from './sentences.ts';
 import { clockMoment, dayHeading, dayNumber, MONTHS, type Moment } from './times.ts';
+import { repositoryOf } from './tracker.ts';
 import { compactDuration } from '../wording.ts';
 
 const history = object({
@@ -102,14 +103,6 @@ export type HistoryView = {
   /** Said at the end of a page through a Child, which has none older. */
   noOlder: string | null;
 };
-
-/** `https://github.com/<owner>/<repo>` for a GitHub Tracker whose scope is plain; no other Tracker has pages to link to. */
-export function repositoryOf(tracker: History['trackers'][string] | undefined): string | null {
-  if (tracker === undefined || tracker.name !== 'github') return null;
-  const [owner, repo, ...rest] = tracker.scope.split('/');
-  const plain = (segment: string | undefined): segment is string => segment !== undefined && isPlain(segment) && segment !== '.' && segment !== '..';
-  return rest.length === 0 && plain(owner) && plain(repo) ? `https://github.com/${owner}/${repo}` : null;
-}
 
 const VERDICTS: Record<string, Settle> = { recommend: 'success', unclear: 'warning', reject: 'muted' };
 
