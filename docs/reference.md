@@ -3973,9 +3973,11 @@ instance to read what happened after a crash.
   above zero) and `idle`. A Project whose name is plain is a link to its card, `/projects#<name>`,
   keeping `look`, `theme` and `live`; a name that is not plain is not
   linked.
-  A busy Slot's card links to the Child's page, `/child/<id>`, where the logs
-  are. A Running card's run line and a History row open the Child on the
-  Ledger instead (below). A live Child's identity
+  A busy Slot's card links to the Ledger with `open=<id>`, as a Running card's
+  run line and a History row do (below), the page's other query parameters
+  kept but `tab`: the Child opens beneath its Running card, and the page takes
+  the reader there, scrolling the open logs into view and focusing them, with
+  a glide, or a jump under reduced motion. A live Child's identity
   is found in `children_v1`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
@@ -4368,7 +4370,10 @@ instance to read what happened after a crash.
   it pulses only where the reader has not asked for reduced motion
   (`prefers-reduced-motion: no-preference`). After each change, by click, Back
   or Forward, focus moves to the page's heading, so a screen reader announces
-  it.
+  it; a Slot card's click on the Ledger instead scrolls its open logs into
+  view (gliding, or jumping under reduced motion) and focuses them, both
+  dropped if the reader scrolls, presses a key or touches the page before the
+  logs are drawn.
 - An address the Dashboard has no page for (a path that is not `/`,
   `/projects`, `/events`, a Child's page or a log) is answered `404` with
   the app's page, titled `Not found`: the same header and Live view as
@@ -5227,8 +5232,12 @@ covers its line and not its peek, that `Older` pages History in place, that a
 Running card opens its Child's logs beneath it without a reload and `Close` or
 the card's link shuts them, that opening and closing them draw like a shade
 while a refresh, a move off the Ledger, a page loaded with a Child open or
-reduced motion draws none, that the open log follows its file as it grows, and
-that a bookmarked `open` opens its Child while an unknown one opens nothing.
+reduced motion draws none, that a Slot card's click glides its open logs into
+view and focuses them, that with reduced motion it jumps, that a reader's
+scroll before the logs arrive cancels it, that opening from a Running card
+keeps the scroll where it was, that the open log follows its file as it grows,
+that a bookmarked `open` opens its Child while an unknown one opens nothing,
+and that loading the Ledger with `open` does not scroll.
 With actions off it checks that the Ledger offers no control and carries no
 token. With actions on it checks that Abort opens its dialog modally and sends
 nothing until `Abort this Child` is pressed, that Escape and `Cancel` return
