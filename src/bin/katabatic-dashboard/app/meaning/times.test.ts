@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { agoMoment, cardMoment, clockMoment, dayHeading, dayNumber } from './times.ts';
+import { cardMoment, clockMoment, dayHeading, dayNumber } from './times.ts';
 
 const at = (iso: string): number => Date.parse(iso) / 1000;
 
@@ -14,19 +14,6 @@ test('a clock time is shown as HH:MM in the zone, with the exact time and the in
   for (const [instant, zone, expected] of cases) {
     assert.deepEqual(clockMoment(at(instant), zone), expected, `${instant} ${zone}`);
   }
-});
-
-test('a relative time is the ago wording, with the exact time behind it; the future is as fresh as now', () => {
-  const written = at('2026-01-02T12:00:00Z');
-  const exact = '2026-01-02 12:00:00 UTC';
-  const iso = '2026-01-02T12:00:00Z';
-  const cases: [number, string][] = [
-    [written + 3, 'just now'],
-    [written + 180, '3 minutes ago'],
-    [written + 3600, '1 hour ago'],
-    [written - 90, 'just now'],
-  ];
-  for (const [now, text] of cases) assert.deepEqual(agoMoment(written, now, 'UTC'), { text, exact, iso }, text);
 });
 
 test('a day is headed Today, Yesterday, or by its weekday and date, in the zone', () => {

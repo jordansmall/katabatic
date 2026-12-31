@@ -61,7 +61,7 @@ export type PageView = {
   /** The page's title, as the server titles it. */
   title: string;
   current: boolean;
-  /** Said beside the header's age when what is shown is not current; `null` when it is. */
+  /** Said in the header when what is shown is not current; `null` when it is. */
   notice: string | null;
   /** Whether `notice` is the updated mark rather than the not-current one. */
   updated: boolean;
@@ -69,7 +69,6 @@ export type PageView = {
 
 /**
  * `now` is epoch seconds; ages and day headings are worked out from it, so a later `now` is a later page.
- * `heard` is when the snapshot's Live view arrived: the status age in it is the server's as of then.
  * `at` is the path the page is served at; only `/events` is the Events page, `/projects` the Projects page and `/` the Ledger.
  * The nav's link to the Ledger is the app's own, with no look or theme to carry.
  */
@@ -77,17 +76,11 @@ export function pageView(
   snapshot: Snapshot,
   query: PageQuery,
   now: number,
-  heard: number,
   inForce: InForce,
   defaultLook: string,
   at = '/events',
 ): PageView {
   const { list, live } = snapshot;
-  const status = live?.status ?? null;
-  const aged =
-    status !== null && 'age' in status && status.age !== null
-      ? { ...status, age: status.age + Math.max(0, now - heard) }
-      : status;
   const feed: Feed =
     list === null
       ? // An updated page asks for nothing more, so a list it never got would stay "loading" for good.
@@ -137,9 +130,6 @@ export function pageView(
     header: pageHeader(
       at,
       query,
-      aged,
-      now,
-      undefined,
       at === '/' ? 'ledger' : at === '/events' ? 'events' : at === '/projects' ? 'projects' : null,
       inForce,
       defaultLook,

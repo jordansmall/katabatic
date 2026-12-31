@@ -10,7 +10,6 @@ import {
   ownPath,
   notCurrent,
   pageHeader,
-  statusAge,
   themeControl,
   updated,
 } from './chrome.ts';
@@ -80,22 +79,6 @@ test('a look with one side only shows that side as a note, not a switch', () => 
   });
 });
 
-test('the age line words the age the server worked out, with the exact time behind it', () => {
-  const written = Date.parse('2026-01-02T12:00:00Z') / 1000;
-  const exact = { exact: '2026-01-02 12:00:00 UTC', iso: '2026-01-02T12:00:00Z' };
-  const expected = { text: 'Status written 3 minutes ago', moment: { text: '3 minutes ago', ...exact } };
-  // A browser clock ten minutes off either way changes nothing.
-  assert.deepEqual(statusAge({ written, age: 180 }, written + 180, 'UTC'), expected);
-  assert.deepEqual(statusAge({ written, age: 180 }, written + 180 + 600, 'UTC'), expected);
-  assert.deepEqual(statusAge({ written, age: 180 }, written + 180 - 600, 'UTC'), expected);
-  assert.equal(statusAge({ written, age: null }, written + 60, 'UTC')?.text, 'Status written 1 minute ago');
-  assert.deepEqual(statusAge({ written: null, age: null }, written, 'UTC'), {
-    text: 'Status written at an unknown time',
-    moment: null,
-  });
-  assert.equal(statusAge({ unreadable: 'missing' }, written, 'UTC'), null);
-});
-
 test('an Events database that cannot be read is explained by its case', () => {
   assert.deepEqual(eventsUnavailable('missing'), ['No Events database in this State root; Katabatic may not have run yet.']);
   assert.deepEqual(eventsUnavailable('unopenable'), ['The Events database cannot be opened.']);
@@ -109,35 +92,29 @@ test('an Events database that cannot be read is explained by its case', () => {
   ]);
 });
 
-test('the header is the nav, the age line when there is a status, the Look menu and the theme control', () => {
+test('the header is the nav, the Look menu and the theme control, with no status age', () => {
   const query = parseQuery('?tz=60');
   const inForce = { look: 'gruvbox', theme: 'auto' } as const;
-  const written = Date.parse('2026-01-02T12:00:00Z') / 1000;
-  const header = pageHeader('/events', query, { written, age: 0 }, written + 5, 'UTC', 'events', inForce, 'ledger');
+  const header = pageHeader('/events', query, 'events', inForce, 'ledger');
+  assert.deepEqual(Object.keys(header).sort(), ['look', 'nav', 'theme']);
   assert.deepEqual(header.nav.map((link) => [link.text, link.href, link.current]), [
     ['Katabatic', '/', false],
     ['Projects', '/projects', false],
     ['Events', '/events', true],
   ]);
-  assert.equal(header.age?.text, 'Status written just now');
   assert.equal(header.look.summary, 'Look: Gruvbox');
   assert.equal(header.theme.kind, 'switch');
-  // Without a readable status the header has no age.
-  const without = (status: Parameters<typeof pageHeader>[2]) =>
-    pageHeader('/events', query, status, written, 'UTC', 'events', inForce, 'ledger').age;
-  assert.equal(without({ unreadable: 'missing' }), null);
-  assert.equal(without(null), null);
 });
 
 test('the Events page reads no theme from its query, so its Look menu links do not carry one', () => {
   const inForce = { look: 'nord', theme: 'dark' } as const;
-  const header = pageHeader('/events', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'events', inForce, 'ledger');
+  const header = pageHeader('/events', parseQuery('?theme=dark&live=off'), 'events', inForce, 'ledger');
   assert.equal(header.look.entries[1]?.href, '/events?live=off&look=solarized');
 });
 
 test('the Projects page reads no theme from its query either', () => {
   const inForce = { look: 'nord', theme: 'dark' } as const;
-  const header = pageHeader('/projects', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'projects', inForce, 'ledger');
+  const header = pageHeader('/projects', parseQuery('?theme=dark&live=off'), 'projects', inForce, 'ledger');
   assert.equal(header.look.entries[1]?.href, '/projects?live=off&look=solarized');
 });
 
@@ -147,7 +124,7 @@ test('the Ledger reads no look or theme from its query either, nor does its link
   const inForce = { look: 'gruvbox', theme: 'dark' } as const;
   assert.deepEqual(navLinks(query, 'ledger').map((link) => link.href), ['/?live=off', '/projects?live=off', '/events?live=off']);
   assert.equal(navLinks(query, 'ledger')[0]?.current, true);
-  const header = pageHeader('/', parseQuery('?theme=dark&live=off'), null, 0, undefined, 'ledger', inForce, 'ledger');
+  const header = pageHeader('/', parseQuery('?theme=dark&live=off'), 'ledger', inForce, 'ledger');
   assert.equal(header.look.entries[1]?.href, '/?live=off&look=solarized');
   assert.equal(header.nav[0]?.href, '/?live=off');
 });

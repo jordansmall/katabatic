@@ -2,8 +2,6 @@
 // with its zone, and the ISO instant a `<time datetime>` takes. Zones are IANA names; the
 // browser's own when absent.
 
-import { ago } from '../wording.ts';
-
 export type Moment = {
   /** What the page shows. */
   text: string;
@@ -41,11 +39,6 @@ const isoText = (seconds: number): string => new Date(seconds * 1000).toISOStrin
 export function clockMoment(seconds: number, zone?: string): Moment {
   const p = clockParts(seconds, zone);
   return { text: `${p.hour}:${p.minute}`, exact: exactText(seconds, zone), iso: isoText(seconds) };
-}
-
-/** How long before `now` (epoch seconds) `seconds` was; a time ahead of now is as fresh as one can be. */
-export function agoMoment(seconds: number, now: number, zone?: string): Moment {
-  return { text: ago(Math.max(0, now - seconds)), exact: exactText(seconds, zone), iso: isoText(seconds) };
 }
 
 const DAY = 86400;

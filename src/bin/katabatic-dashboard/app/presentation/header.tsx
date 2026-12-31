@@ -1,7 +1,7 @@
-// What sits above every page: the nav, the status age, the Look menu and the theme control.
+// What sits above every page: the nav, the Look menu and the theme control.
 
 import type { ComponentChild } from 'preact';
-import type { AgeLine, PageHeader, Theme, ThemeControl } from '../meaning/chrome.ts';
+import type { PageHeader, Theme, ThemeControl } from '../meaning/chrome.ts';
 
 /** `items` with a space between each, as the links of a nav read apart. */
 export const spaced = (items: ComponentChild[]): ComponentChild[] =>
@@ -58,22 +58,6 @@ function ThemeSwitch({ control, onTheme }: { control: ThemeControl; onTheme: (ne
   );
 }
 
-function Age({ age }: { age: AgeLine }) {
-  const { moment } = age;
-  // The moment's own words end the line, so the exact time rides on just those.
-  const before = moment === null ? age.text : age.text.slice(0, age.text.length - moment.text.length);
-  return (
-    <p data-part="status-age">
-      {before}
-      {moment !== null && (
-        <time datetime={moment.iso} title={moment.exact}>
-          {moment.text}
-        </time>
-      )}
-    </p>
-  );
-}
-
 /** `notice`: what the page says while what it shows is not current; `null` when it is. `updated`: it is the updated mark. */
 export function Header({
   header,
@@ -88,7 +72,7 @@ export function Header({
   onLook: (value: string) => void;
   onTheme: (next: Theme) => void;
 }) {
-  const { nav, age, look, theme } = header;
+  const { nav, look, theme } = header;
   return (
     <header>
       <nav>
@@ -101,7 +85,6 @@ export function Header({
         )}
       </nav>
       <div>
-        {age !== null && <Age age={age} />}
         {/* Always mounted: a live region that arrives with its text is often not announced. */}
         <p role="status">{notice !== null && <span data-part={updated ? 'updated' : 'not-current'}>{notice}</span>}</p>
         <details aria-label="Look" data-part="look">
