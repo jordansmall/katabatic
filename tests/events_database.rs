@@ -2472,6 +2472,49 @@ fn a_child_ended_with_no_pr_keeps_the_pr_its_pr_merged_named() {
     let _ = fs::remove_dir_all(&root);
 }
 
+#[test]
+fn a_waiting_on_ci_that_names_no_child_changes_no_row() {
+    let root = scratch("waiting-on-ci-unnamed");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as(
+            "e1",
+            at(),
+            &waiting_on_ci(None, "https://example.test/pr/1"),
+        )
+        .unwrap();
+
+    let count: i64 = read_only(&root)
+        .query_row("SELECT COUNT(*) FROM children", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_waiting_on_ci_before_any_row_makes_a_running_child_with_that_pr() {
+    let root = scratch("waiting-on-ci-first");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as(
+            "e1",
+            at(),
+            &waiting_on_ci(Some("child-a"), "https://example.test/pr/1"),
+        )
+        .unwrap();
+
+    assert_eq!(child::<String>(&root, "child-a", "state"), "running");
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "started_at"),
+        None
+    );
+    assert_eq!(
+        child::<Option<String>>(&root, "child-a", "pr_url").as_deref(),
+        Some("https://example.test/pr/1")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn started_recover(child_id: &str) -> Event {
     let mut event = started(Some(child_id));
     if let Event::ChildStarted { kind, .. } = &mut event {
