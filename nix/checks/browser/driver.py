@@ -360,11 +360,11 @@ def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledge
     card = page.locator('section[data-part="running"] li')
     peek = card.locator("pre.peek")
     expect(peek).to_contain_text("second peeked line")
-    link = card.locator('a[aria-label="Open Child"]')
-    expect(link).to_have_attribute("href", "/child/demo-1")
+    link = card.locator('a[aria-label="Open Child log"]')
+    expect(link).to_have_attribute("href", "/?open=demo-1")
 
     line, peeked = card.locator(".run-line").bounding_box(), peek.bounding_box()
-    # Where the card is hit: the line opens the Child, the peek under it is not a link.
+    # Where the card is hit: the line opens the Child's log, the peek under it is not a link.
     on_line = card.locator(".run-line").evaluate(
         "el => document.elementFromPoint(el.getBoundingClientRect().left + 2,"
         " el.getBoundingClientRect().top + 2).closest('a')?.getAttribute('href')"
@@ -373,7 +373,7 @@ def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledge
         "el => document.elementFromPoint(el.getBoundingClientRect().left + 2,"
         " el.getBoundingClientRect().top + 2).closest('a')"
     )
-    assert on_line == "/child/demo-1", on_line
+    assert on_line == "/?open=demo-1", on_line
     assert on_peek is None, "the peek is inside the link"
     assert line["y"] + line["height"] <= peeked["y"] + 1, (line, peeked)
 
@@ -798,10 +798,12 @@ def test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app(harness):
     page.go_forward()
     on_the_ledger("Forward from Events to the Ledger")
 
-    page.locator('section[data-part="running"] a[aria-label="Open Child"]').click()
-    on_the_child("/child/demo-1", "a Running card")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    page.wait_for_url(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="running"] section[data-part="open-child"]')).to_be_visible()
+    stayed("a Running card")
     page.go_back()
-    on_the_ledger("Back from a Running card's Child")
+    on_the_ledger("Back from a Running card's open log")
 
     page.locator('section[data-part="slots"] li a[href="/child/demo-1"]').click()
     on_the_child("/child/demo-1", "a Slot")
@@ -882,6 +884,87 @@ def test_the_open_childs_log_follows_appended_lines(harness):
         appended.write("second line\nthird line\n")
     expect(shown).to_contain_text("third line", timeout=10_000)
     assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
+
+
+def open_log_fixture(harness, name, text="first line\n"):
+    root = harness.state_root(name)
+    log = root.write_log("demo-1.log", text)
+    running_child(root, child_log=str(log))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    return root, log
+
+
+def test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_and_the_address_shows_open(harness):
+    root, _ = open_log_fixture(harness, "ledger-open")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    page.evaluate("window.__marker = 'same document'")
+
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    page.wait_for_url(url + "/?open=demo-1")
+    # The log's Panel is drawn inside the card's own `li`, under its line.
+    shown = page.locator('section[data-part="running"] li section[data-part="open-child"]')
+    expect(shown).to_have_count(1)
+    expect(shown.locator("pre[data-log]")).to_contain_text("first line")
+    expect(shown.locator("a.close")).to_be_visible()
+    assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
+
+
+def test_the_open_log_on_the_ledger_grows_as_its_file_does(harness):
+    root, log = open_log_fixture(harness, "ledger-open-follow")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+    page.evaluate("window.__marker = 'same document'")
+
+    shown = page.locator('section[data-part="running"] section[data-part="open-child"] pre[data-log]')
+    expect(shown).to_contain_text("first line")
+    with log.open("a") as appended:
+        appended.write("second line\nthird line\n")
+    expect(shown).to_contain_text("third line", timeout=10_000)
+    assert shown.inner_text().startswith("first line\nsecond line"), shown.inner_text()
+    assert page.evaluate("window.__marker") == "same document", "the log following reloaded the page"
+
+
+def test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it(harness):
+    root, _ = open_log_fixture(harness, "ledger-open-toggle")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+    page.evaluate("window.__marker = 'same document'")
+    opened = page.locator('section[data-part="open-child"]')
+    expect(opened).to_have_count(1)
+
+    page.locator('section[data-part="running"] a[aria-label="Close Child log"]').click()
+    page.wait_for_url(url + "/")
+    expect(opened).to_have_count(0)
+    expect(page.locator('section[data-part="running"] li')).to_have_count(1)
+
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    page.wait_for_url(url + "/?open=demo-1")
+    expect(opened.locator("pre[data-log]")).to_contain_text("first line")
+    assert page.evaluate("window.__marker") == "same document", "closing or reopening the log loaded the page again"
+
+
+def test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing(harness):
+    root, _ = open_log_fixture(harness, "ledger-open-load")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="running"] li section[data-part="open-child"] pre[data-log]')).to_contain_text(
+        "first line"
+    )
+
+    with page.expect_response("**/api/v0/children/nobody-9") as asked:
+        response = page.goto(url + "/?open=nobody-9")
+    assert response.status == 200, response.status
+    assert asked.value.status == 404, asked.value.status
+    expect(page.locator('section[data-part="running"] li')).to_have_count(1)
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    expect(page.locator("main h1")).not_to_have_text("Not found")
 
 
 def seed_history_and_events(root, project):
@@ -3210,6 +3293,10 @@ TESTS = [
     test_with_actions_off_every_move_to_and_from_the_ledger_is_in_app,
     test_focus_stays_on_a_focused_link_through_a_timed_refresh,
     test_the_open_childs_log_follows_appended_lines,
+    test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_and_the_address_shows_open,
+    test_the_open_log_on_the_ledger_grows_as_its_file_does,
+    test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it,
+    test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
