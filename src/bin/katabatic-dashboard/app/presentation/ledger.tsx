@@ -5,8 +5,10 @@ import type { ComponentChild } from 'preact';
 import { useRef } from 'preact/hooks';
 import { requestMark } from '../meaning/actions.ts';
 import type { Explanation } from '../meaning/chrome.ts';
+import type { ChildLogs } from '../meaning/child.ts';
 import type { ProjectLine, RunningCard, SlotItem, UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
+import { LogsPanel } from './child.tsx';
 import type { RequestsView } from './projects.tsx';
 
 /** A link to a page of another site: in a new tab, which the visually-hidden words say. */
@@ -253,7 +255,7 @@ function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: Co
   };
 }
 
-function Card({ card, requests }: { card: RunningCard; requests: RequestsView | null }) {
+function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null }) {
   const abort = useAbort(card, requests);
   const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
@@ -277,6 +279,7 @@ function Card({ card, requests }: { card: RunningCard; requests: RequestsView | 
       {card.peek !== null && <pre class="peek">{card.peek}</pre>}
       {abort.mark}
       {abort.dialog}
+      {card.log?.shown === true && logs !== null && <LogsPanel logs={logs} />}
     </li>
   );
 }
@@ -294,7 +297,7 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
         <>
           <ul>
             {cards.map((card, at) => (
-              <Card key={card.key ?? `#${at}`} card={card} requests={requests} />
+              <Card key={card.key ?? `#${at}`} card={card} requests={requests} logs={page?.open ?? null} />
             ))}
           </ul>
           {unavailable !== null && <Explained explanation={unavailable} />}

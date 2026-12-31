@@ -301,3 +301,9 @@ export function ledgerView(live: Live, query: PageQuery, now: number, zone?: str
     },
   };
 }
+
+/** The id of the Child the Ledger at `query` has open, when it is one the server takes as plain. */
+export function openedChild(query: PageQuery): string | null {
+  const opened = query.get('open');
+  return opened !== null && isPlain(opened) ? opened : null;
+}
