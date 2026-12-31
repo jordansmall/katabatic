@@ -4,10 +4,10 @@
 
 import { eventsUnavailable, type Explanation } from './chrome.ts';
 import { paletteSlot } from './events-page.ts';
-import { repositoryOf } from './history.ts';
+import { childLogLink, repositoryOf } from './history.ts';
 import type { Live, LiveChild, LiveProject, LiveSlot } from './live.ts';
 import { NO_STATUS, stateWord, type Tone } from './projects.ts';
-import { ledgerWithoutChild, type PageQuery } from './query.ts';
+import type { PageQuery } from './query.ts';
 import { isPlain } from './sentences.ts';
 import { cardMoment, clockMoment, type Moment } from './times.ts';
 import { compactDuration } from '../wording.ts';
@@ -165,11 +165,7 @@ const waitingNote = (reset: number | null, zone: string | undefined): string =>
   reset === null ? 'waiting out a limit' : `waiting out a limit, resets ${clockMoment(reset, zone).text}`;
 
 /** Raw compare: an `open` that is not plain, or names no Child, opens nothing. */
-function logLink(id: string | null, query: PageQuery): RunningCard['log'] {
-  if (id === null || !isPlain(id)) return null;
-  if (query.get('open') === id) return { text: 'Close Child log', href: ledgerWithoutChild(query), shown: true };
-  return { text: 'Open Child log', href: `/${query.without('tab').with('open', id)}`, shown: false };
-}
+const logLink = (id: string | null, query: PageQuery): RunningCard['log'] => childLogLink(id, query, id !== null && query.get('open') === id);
 
 function runningCard(live: Live, slot: LiveSlot, query: PageQuery, now: number, zone: string | undefined): RunningCard {
   const child = childOf(live, slot);

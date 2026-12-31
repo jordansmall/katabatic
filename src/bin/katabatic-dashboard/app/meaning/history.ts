@@ -6,7 +6,7 @@
 import { outcomeText, result, TONES, word, wordText, type Tone } from './child.ts';
 import { array, boolean, decodeWith, nullable, number, object, record, string, tagged, type Decoded } from './decode.ts';
 import { decodeEntry } from './events.ts';
-import type { PageQuery } from './query.ts';
+import { ledgerWithoutChild, type PageQuery } from './query.ts';
 import { paletteSlot } from './events-page.ts';
 import { isPlain, sentence, type Link, type Phrase } from './sentences.ts';
 import { clockMoment, dayHeading, dayNumber, MONTHS, type Moment } from './times.ts';
@@ -63,8 +63,8 @@ export type ChildRow = {
     /** `no claim` for a Child with no issue. */
     issue: { text: string; href: string | null };
     kind: string | null;
-    /** The Child's page, when its id can be linked. */
-    open: string | null;
+    /** The link that opens the Child's logs on the Ledger, or closes them while `shown`; none when its id cannot be linked. */
+    log: { text: string; href: string; shown: boolean } | null;
   };
   outcome: { text: string; settle: Settle | null; title: string | null };
   /** How long it ran, and its share of the longest run shown. */
@@ -159,7 +159,7 @@ function timeOf(child: ChildEntry, zone: string | undefined): ChildRow['time'] {
   return { text: moment?.text ?? 'unknown', moment, started: `started ${when}` };
 }
 
-function childRow(child: ChildEntry, page: History, longest: number, zone: string | undefined): ChildRow {
+function childRow(child: ChildEntry, page: History, longest: number, zone: string | undefined, log: ChildRow['work']['log']): ChildRow {
   const repository = repositoryOf(page.trackers[child.project]);
   const issue = child.issue;
   const linkable = repository !== null && issue !== null && /^[0-9]+$/.test(issue);
@@ -172,7 +172,7 @@ function childRow(child: ChildEntry, page: History, longest: number, zone: strin
     work: {
       issue: issue === null ? { text: 'no claim', href: null } : { text: `#${issue}`, href: linkable ? `${repository}/issues/${issue}` : null },
       kind: child.kind === null ? null : wordText(child.kind),
-      open: child.id !== null && isPlain(child.id) ? `/child/${child.id}` : null,
+      log,
     },
     outcome: outcomeOf(child),
     run: child.duration === null ? null : { text: compactDuration(child.duration), percent: longest > 0 ? Math.floor((child.duration * 100) / longest) : 0 },
@@ -243,11 +243,27 @@ function emptyOf(page: History, query: PageQuery): EmptyHistory {
   return { text: page.filter.project === null && !page.filter.failed ? 'No Child has finished yet.' : 'No finished Child matches.', link: null };
 }
 
-/** Everything the History says, from the answer, the page's own query, and now (epoch seconds). */
-export function historyView(page: History, query: PageQuery, now: number, zone?: string): HistoryView {
+/** The link that opens or closes `id`'s logs on the Ledger, for a History row or a Running card; `shown` is for the one place whose logs are drawn. */
+export function childLogLink(id: string | null, query: PageQuery, shown: boolean): ChildRow['work']['log'] {
+  if (id === null || !isPlain(id)) return null;
+  if (shown) return { text: 'Close Child log', href: ledgerWithoutChild(query), shown: true };
+  return { text: 'Open Child log', href: `/${query.without('tab').with('open', id)}`, shown: false };
+}
+
+/**
+ * Everything the History says, from the answer, the page's own query, and now (epoch seconds).
+ * `onCard` is whether a Running card already draws the open Child's logs, which are then drawn in no row.
+ */
+export function historyView(page: History, query: PageQuery, now: number, zone?: string, onCard = false): HistoryView {
+  const raw = query.get('open');
+  const opened = raw !== null && isPlain(raw) ? raw : null;
+  // The logs are one panel and `tab` is shared, so only the first row for the open Child draws them.
+  let claimed = onCard;
   const longest = Math.max(0, ...page.rows.flatMap((row) => (row.row === 'child' && row.duration !== null ? [row.duration] : [])));
   const placed = page.rows.flatMap((row) => {
-    const shown = row.row === 'child' ? childRow(row, page, longest, zone) : eventRow(row, zone);
+    const claims = row.row === 'child' && !claimed && row.id !== null && row.id === opened;
+    claimed ||= claims;
+    const shown = row.row === 'child' ? childRow(row, page, longest, zone, childLogLink(row.id, query, claims)) : eventRow(row, zone);
     return shown === null ? [] : [{ at: row.row === 'child' ? row.ended : row.at, row: shown }];
   });
   return {
