@@ -671,20 +671,22 @@ test('Projects facts still in flight when the page left for Events and came back
 });
 
 const seededChild = (etag: string): ChildAnswer => ({ kind: 'page', child: decodeChild(fixture('child.running')), etag });
+// The Live view the page was served with, at the versions the stub server first answers: what a real page carries beside its Child.
+const servedLive = (): Live => decodeLive({ ...fixture('live'), versions: { events: '"list-1"', projects: '"projects-1"', history: '"history-1"' } });
 
 test('a Child is asked for when Live says the events moved, naming the version held, and not before', async () => {
-  const context = setup({ live: decodeLive(fixture('live')), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false });
+  const context = setup({ live: servedLive(), child: seededChild('"child-1"'), wantsChild: 'abc', wantsList: false });
   context.poller.start();
   await tick(context);
   await tick(context);
-  // Once for the version of the events the first Live view names, which the 304 finds the Child is current at; then no more.
-  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/children/abc', '/api/v0/live']);
+  // The page carried the Child, so it is held current at the events version the first Live view names: no ask for it.
+  assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
 
   context.server.liveVersion = 2;
   context.server.listVersion = 2;
   context.server.childVersion = 2;
   await tick(context);
-  assert.deepEqual(context.server.requests.slice(3), [
+  assert.deepEqual(context.server.requests.slice(2), [
     { url: '/api/v0/live', ifNoneMatch: '"live-1-1"' },
     { url: '/api/v0/children/abc', ifNoneMatch: '"child-1"' },
   ]);

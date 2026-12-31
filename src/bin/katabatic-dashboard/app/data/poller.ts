@@ -99,8 +99,9 @@ export function createPoller(deps: PollerDeps) {
   let sameForProjects: string | null = null;
   // A Child has no version in the Live view. It is asked for again whenever Live names another version of the events,
   // and, since its logs can change without that, every CHILD_REFRESH_MS. This is the events version it was last asked
-  // at, or `null` when not yet asked since it was set.
-  let childAt: string | null = null;
+  // at, or `null` when not yet asked since it was set. A Child the page carried is current at the events version the
+  // page was served with, so it is not asked for in the first round.
+  let childAt: string | null = deps.child?.kind === 'page' ? (deps.live?.versions.events ?? null) : null;
   let childAskedAt = now();
   // The version the Child on show is of: its own ETag.
   let childVersion: string | null = deps.child?.kind === 'page' ? deps.child.etag : null;
