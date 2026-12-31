@@ -9,66 +9,10 @@ use katabatic::requests;
 
 use crate::api;
 use crate::http::{Actions, Head, Response};
-
-/// The kind of Request a POST to `path` makes, if it makes one.
-pub fn kind_posted_to(path: &str) -> Option<requests::Kind> {
-    match path {
-        "/abort" => Some(requests::Kind::Abort),
-        "/check-now" => Some(requests::Kind::CheckNow),
-        "/try-again" => Some(requests::Kind::TryAgain),
-        _ => None,
-    }
-}
-
-/// Answers a POST that makes a Request of `kind`; `read_body` is called only once the request is
-/// known to come from the Dashboard's own page, so a refused POST costs nothing to read.
-pub fn request(
-    kind: requests::Kind,
-    state_root: &Path,
-    actions: &Actions,
-    head: &Head,
-    now: SystemTime,
-    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
-) -> Response {
-    // An abort names a Child by its durable identity; the rest name a Project.
-    let (field, noun, shown) = match kind {
-        requests::Kind::Abort => ("child", "Child", "abort"),
-        requests::Kind::CheckNow => ("project", "Project", "check-now"),
-        requests::Kind::TryAgain => ("project", "Project", "try-again"),
-    };
-    let form = match guarded(actions, head, read_body) {
-        Ok(form) => form,
-        Err(refusal) => return refusal,
-    };
-    let Some(target) = form.get(field).filter(|target| !target.is_empty()) else {
-        return Response::text(400, format!("The form names no {noun}."));
-    };
-    let request = match make_request(kind, state_root, target, now) {
-        Ok(request) => request,
-        Err(failure) => return Response::text(failure.status, failure.message),
-    };
-    let mut response = Response::text(303, format!("Request {} made.\n", request.id));
-    response.headers = vec![
-        (
-            "Location",
-            format!(
-                "{}?request={}&{shown}={}",
-                back_to(&form),
-                encode(&request.id),
-                encode(target)
-            ),
-        ),
-        ("X-Katabatic-Request", request.id),
-    ];
-    response
-}
-
-/// Why a Request was not made: the status to answer with, the word the API names it by, and the
-/// sentence the form's page shows.
+/// Why a Request was not made: the status to answer with and the word the API names it by.
 struct NotMade {
     status: u16,
     word: &'static str,
-    message: String,
 }
 
 /// Makes a Request of `kind` for `target` and writes it, once Katabatic is running to take it up.
@@ -78,37 +22,28 @@ fn make_request(
     target: &str,
     now: SystemTime,
 ) -> Result<requests::Request, NotMade> {
-    let running = katabatic::lock::running(state_root);
-    match running {
+    match katabatic::lock::running(state_root) {
         katabatic::lock::Running::Process(_) | katabatic::lock::Running::OutsideNamespace => {}
         katabatic::lock::Running::Not => {
             return Err(NotMade {
                 status: 409,
                 word: "not-running",
-                message: running.message(state_root),
             });
         }
         katabatic::lock::Running::CannotTell(_) => {
             return Err(NotMade {
                 status: 500,
                 word: "cannot-tell",
-                message: running.message(state_root),
             });
         }
     }
-    let cannot_write = |message| NotMade {
+    let cannot_write = || NotMade {
         status: 500,
         word: "cannot-write",
-        message,
     };
     let request = requests::from_dashboard(&mut Generator::new(), now, kind, target)
-        .map_err(|e| cannot_write(format!("cannot make the Request: {e}")))?;
-    requests::write(state_root, &request).map_err(|e| {
-        cannot_write(format!(
-            "cannot write the Request under {}: {e}",
-            state_root.display()
-        ))
-    })?;
+        .map_err(|_| cannot_write())?;
+    requests::write(state_root, &request).map_err(|_| cannot_write())?;
     Ok(request)
 }
 
@@ -132,9 +67,9 @@ enum Action {
     Resume,
 }
 
-/// Answers a POST of JSON to an API action. Unlike the form, which reads its body to find the
-/// token, this refuses on the headers alone before reading any body, so nothing is read from a
-/// client that may not act; every answer, refused or not, names the build.
+/// Answers a POST of JSON to an API action. It refuses on the headers alone before reading any
+/// body, so nothing is read from a client that may not act; every answer, refused or not, names
+/// the build.
 pub fn api_action(
     path: &str,
     state_root: &Path,
@@ -199,7 +134,7 @@ pub fn api_action(
     let Some(target) = target else {
         return refused(400, "bad-body");
     };
-    // Only a pause has a length; absent or null is the longest pause, as for the form.
+    // Only a pause has a length; absent or null is the longest pause.
     let length = match (&action, body.as_ref().and_then(|body| body.get("length"))) {
         (Action::Pause, Some(length)) if !length.is_null() => {
             let Some(text) = length.as_str() else {
@@ -227,7 +162,7 @@ pub fn api_action(
                 )),
                 None => refused(500, "cannot-write"),
             },
-            Err(Unchanged::NoDescription(_)) => refused(409, "no-description"),
+            Err(Unchanged::NoDescription) => refused(409, "no-description"),
         };
     };
     match make_request(kind, state_root, &target, now) {
@@ -255,46 +190,10 @@ fn whole_seconds(period: Duration) -> u64 {
     (period.as_secs() + u64::from(period.subsec_nanos() > 0)).max(1)
 }
 
-/// Whether a POST to `path` pauses or resumes a Project, which it does with a file, not a Request.
-pub fn is_pause_or_resume(path: &str) -> bool {
-    matches!(path, "/pause" | "/resume")
-}
-
-/// Answers a POST to `/pause` or `/resume`: the same library calls the commands make, on the
-/// Applied build's description, so the two refuse alike. Nothing here needs Katabatic running.
-pub fn pause_or_resume(
-    path: &str,
-    state_root: &Path,
-    actions: &Actions,
-    head: &Head,
-    now: SystemTime,
-    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
-) -> Response {
-    let form = match guarded(actions, head, read_body) {
-        Ok(form) => form,
-        Err(refusal) => return refusal,
-    };
-    let Some(project) = form.get("project").filter(|project| !project.is_empty()) else {
-        return Response::text(400, "The form names no Project.".into());
-    };
-    match change_pause(path == "/pause", state_root, project, None, now) {
-        Ok(_) => {
-            let mut response = Response::text(303, "Done.\n".into());
-            response.headers = vec![("Location", back_to(&form).to_string())];
-            response
-        }
-        Err(Unchanged::NoDescription(why)) => Response::text(409, why),
-        Err(Unchanged::Refused(
-            refused @ (pauses::Refused::CannotWrite { .. } | pauses::Refused::CannotRemove { .. }),
-        )) => Response::text(500, refused.to_string()),
-        Err(Unchanged::Refused(refused)) => Response::text(400, refused.to_string()),
-    }
-}
-
 /// Why a pause or resume changed nothing.
 enum Unchanged {
-    /// Nothing is Applied; the words say so.
-    NoDescription(String),
+    /// Nothing is Applied.
+    NoDescription,
     Refused(pauses::Refused),
 }
 
@@ -310,7 +209,7 @@ fn refusal_word(refused: &pauses::Refused) -> Option<&'static str> {
 }
 
 /// Pauses a Project for `length` (the longest pause when none), or resumes it: the same library
-/// calls the commands make, on the Applied build's description, so the form, the API and the
+/// calls the commands make, on the Applied build's description, so the API and the
 /// commands refuse alike.
 fn change_pause(
     pause: bool,
@@ -319,8 +218,8 @@ fn change_pause(
     length: Option<std::time::Duration>,
     now: SystemTime,
 ) -> Result<(), Unchanged> {
-    let description =
-        katabatic::state_root::applied_description(state_root).map_err(Unchanged::NoDescription)?;
+    let description = katabatic::state_root::applied_description(state_root)
+        .map_err(|_| Unchanged::NoDescription)?;
     if pause {
         pauses::pause(
             state_root,
@@ -335,95 +234,6 @@ fn change_pause(
         pauses::resume(state_root, &description, project).map(drop)
     }
     .map_err(Unchanged::Refused)
-}
-
-/// Where a POST sends the operator back to: the Projects page when its form says so, else the
-/// Ledger. Only these two are ever named, whatever the form carries, so no POST redirects off-site.
-fn back_to(form: &Form) -> &'static str {
-    match form.get("page") {
-        Some("projects") => "/projects",
-        _ => "/",
-    }
-}
-
-/// The form of a POST that comes from the Dashboard's own page and carries its token. Every POST
-/// goes through this before anything is written, whether or not Katabatic must be running.
-fn guarded(
-    actions: &Actions,
-    head: &Head,
-    read_body: impl FnOnce() -> Result<Vec<u8>, Response>,
-) -> Result<Form, Response> {
-    if let Err(refusal) = same_origin(actions, head) {
-        return Err(Response::text(403, refusal.into()));
-    }
-    let body = read_body()?;
-    let form = Form::parse(&body);
-    let sent = form.get("token").unwrap_or("");
-    let expected = actions.token.as_deref().unwrap_or("");
-    if expected.is_empty() || !same_bytes(sent.as_bytes(), expected.as_bytes()) {
-        return Err(Response::text(
-            403,
-            "The request carries no valid token.".into(),
-        ));
-    }
-    Ok(form)
-}
-
-/// An `application/x-www-form-urlencoded` body.
-struct Form(Vec<(String, String)>);
-
-impl Form {
-    /// A field that is not valid percent-encoding or UTF-8 is left out.
-    fn parse(body: &[u8]) -> Form {
-        let text = String::from_utf8_lossy(body);
-        Form(
-            text.split('&')
-                .filter_map(|field| {
-                    let (name, value) = field.split_once('=')?;
-                    Some((decode(name)?, decode(value)?))
-                })
-                .collect(),
-        )
-    }
-
-    /// The first field of that name.
-    fn get(&self, name: &str) -> Option<&str> {
-        self.0
-            .iter()
-            .find(|(field, _)| field == name)
-            .map(|(_, value)| value.as_str())
-    }
-}
-
-fn decode(text: &str) -> Option<String> {
-    let bytes = text.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b'+' => out.push(b' '),
-            b'%' => {
-                let pair = text.get(i + 1..i + 3)?;
-                out.push(u8::from_str_radix(pair, 16).ok()?);
-                i += 2;
-            }
-            byte => out.push(byte),
-        }
-        i += 1;
-    }
-    String::from_utf8(out).ok()
-}
-
-/// Percent-encodes everything but the unreserved characters, for a query value.
-fn encode(text: &str) -> String {
-    text.bytes()
-        .map(|byte| match byte {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' => {
-                (byte as char).to_string()
-            }
-            _ => format!("%{byte:02X}"),
-        })
-        .collect()
 }
 
 /// Whether the POST names, in `Origin` or else `Referer`, the host and port the browser

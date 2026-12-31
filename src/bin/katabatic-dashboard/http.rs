@@ -236,16 +236,6 @@ fn answer(
         actions::api_action(path, state_root, actions, &head, now, || {
             read_body(stream, &head)
         })
-    } else if let Some(kind) =
-        actions::kind_posted_to(path).filter(|_| method == "POST" && actions.token.is_some())
-    {
-        actions::request(kind, state_root, actions, &head, now, || {
-            read_body(stream, &head)
-        })
-    } else if method == "POST" && actions.token.is_some() && actions::is_pause_or_resume(path) {
-        actions::pause_or_resume(path, state_root, actions, &head, now, || {
-            read_body(stream, &head)
-        })
     } else if api::is_api_path(path) {
         api::method_not_allowed()
     } else {
@@ -255,7 +245,6 @@ fn answer(
         200 => "OK",
         202 => "Accepted",
         206 => "Partial Content",
-        303 => "See Other",
         304 => "Not Modified",
         400 => "Bad Request",
         403 => "Forbidden",
