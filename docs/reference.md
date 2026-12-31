@@ -3945,16 +3945,14 @@ instance to read what happened after a crash.
   drawn from Panels registered by name, from the Live view and History
   (`GET /api/v0/history`, below), served inside the page so the first view
   arrives filled in. With actions on, each Running card offers an abort (see
-  below). Its header says how long ago the status file was
-  written (`just now` for a time in the future). It opens with a headline,
-  `<busy> of <pool size> slots in use.` or `All <pool size> slots are free.`,
-  with zero to twelve written as words and larger numbers as digits, and
-  `slots` in lowercase as in any sentence. Below it is a strip of one card per
-  Slot, either `free` or naming its Project, then `#<issue> · <kind> · <pass> ·
-  waiting on CI`
-  of the Child holding it (`claiming · <kind>` before the Child has claimed an
-  issue, and no kind for a Child an earlier Katabatic left behind). `<pass>`
-  names the Pass in words from the phase of the Child's newest `box-started`:
+  below). It opens with a headline, `<busy> of <pool size> slots in use.` or
+  `All <pool size> slots are free.`, with zero to twelve written as words and
+  larger numbers as digits, and `slots` in lowercase as in any sentence. Below
+  it is a strip of one card per Slot, either `free` or naming its Project, then
+  `#<issue> · <kind> · <pass> · waiting on CI` of the Child holding it
+  (`claiming · <kind>` before the Child has claimed an issue, and no kind for a
+  Child an earlier Katabatic left behind). `<pass>` names the Pass in words
+  from the phase of the Child's newest `box-started`:
   `initial pass` for `initial`, `fix pass N` for `fix-pass-N`, `resolving
   conflicts` for `conflict-resolve`, any other phase as reported. It is left
   out for a recover Child (a leftover's kind being that of its matching
@@ -4099,9 +4097,8 @@ instance to read what happened after a crash.
   the choice the reader's own and drops `look` from the address. The pages do
   not read `theme` from the query, and their nav links carry neither `look`
   nor `theme`, with actions on or off.
-  Every page shows the nav, the status file's age (when it can be shown), the
-  Look menu and the switch or fixed pill. The Look menu's links drop `theme`
-  and the switch's link is `#`.
+  Every page shows the nav, the Look menu and the switch or fixed pill. The
+  Look menu's links drop `theme` and the switch's link is `#`.
   The header wraps onto more lines when
   it does not fit, and below 40rem the Look menu opens from the header's left
   edge and spans the header's width, so every control stays reachable. The
