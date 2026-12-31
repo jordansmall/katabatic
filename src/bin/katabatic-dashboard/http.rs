@@ -239,7 +239,7 @@ fn answer(
     } else if api::is_api_path(path) {
         api::method_not_allowed()
     } else {
-        pages::method_not_allowed(state_root, default_look, path, query, now)
+        Response::text(405, "This address only answers GET and HEAD.".into())
     };
     let reason = match response.status {
         200 => "OK",

@@ -71,19 +71,7 @@ pub fn route(
             .or_else(|| match logs::serve(state_root, path, range, readable) {
                 Ok(served) => served,
                 // Not 200: a client fetching a log must not take the explanation for its bytes.
-                Err(unavailable) => Some(Response::html(
-                    503,
-                    page(
-                        state_root,
-                        path,
-                        &query,
-                        "Log unavailable",
-                        None,
-                        "",
-                        &unavailable.explanation(),
-                        now,
-                    ),
-                )),
+                Err(unavailable) => Some(Response::text(503, unavailable.plain())),
             })
             // The app names the address itself, from its own path.
             .unwrap_or_else(|| {
@@ -307,71 +295,6 @@ fn age_line(status: &Status, now: SystemTime) -> String {
     // A status written in the future (a clock set back) is as fresh as one can be.
     let age = now.duration_since(written).unwrap_or(Duration::ZERO);
     format!("Status written {}", ago(age))
-}
-
-/// `path` and `query` are the request's, so the 405 page carries the same header.
-pub fn method_not_allowed(
-    state_root: &Path,
-    default_look: Look,
-    path: &str,
-    query: &str,
-    now: SystemTime,
-) -> Response {
-    Response::html(
-        405,
-        page(
-            state_root,
-            path,
-            &Query::parse(query).with_default_look(default_look),
-            "Method not allowed",
-            None,
-            "",
-            "<p>This view only answers GET.</p>",
-            now,
-        ),
-    )
-}
-
-/// Writes a value block once, so a variant shares it between its media query and its pin.
-/// A page that is not the Ledger; the status file is read for the header's age.
-#[expect(clippy::too_many_arguments)]
-fn page(
-    state_root: &Path,
-    path: &str,
-    query: &Query,
-    title: &str,
-    current: Option<NavEntry>,
-    script: &str,
-    body: &str,
-    now: SystemTime,
-) -> String {
-    let status = shown(status_reader::read(state_root)).ok();
-    page_with(
-        status.as_deref(),
-        path,
-        query,
-        title,
-        current,
-        script,
-        body,
-        now,
-    )
-}
-
-/// `status` is the decoded status file when there is one to show.
-#[expect(clippy::too_many_arguments)]
-fn page_with(
-    status: Option<&Status>,
-    path: &str,
-    query: &Query,
-    title: &str,
-    current: Option<NavEntry>,
-    script: &str,
-    body: &str,
-    now: SystemTime,
-) -> String {
-    let under_nav = header(path, query, status, now);
-    layout(title, query, current, "", script, &under_nav, body)
 }
 
 /// The pages the header's nav links to.
