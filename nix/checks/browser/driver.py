@@ -1218,6 +1218,48 @@ def test_with_reduced_motion_emulated_opening_and_closing_a_child_on_the_ledger_
     assert page.evaluate("window.shades") == []
 
 
+def test_loading_the_ledger_with_open_draws_the_logs_in_the_first_frame_without_asking_for_the_child(harness):
+    root, _ = open_log_fixture(harness, "ledger-open-first-frame")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    # Whether the open log's Panel is already in the running section the first time that is in the document; the log's
+    # own text comes by its own request, after.
+    page.add_init_script(
+        """
+        new MutationObserver((_, observer) => {
+            const running = document.querySelector('section[data-part="running"]');
+            if (!running) return;
+            observer.disconnect();
+            window.__first_running = running.querySelector(
+                'li section[data-part="open-child"] pre[data-log]'
+            ) !== null;
+        }).observe(document, { childList: true, subtree: true });
+        """
+    )
+    asked = []
+
+    def note(request):
+        for kind, part in (("live", "/api/v0/live"), ("child", "/api/v0/children/")):
+            if part in request.url:
+                asked.append(kind)
+
+    page.on("request", note)
+    page.goto(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="running"] li section[data-part="open-child"] pre[data-log]')).to_contain_text(
+        "first line"
+    )
+    page.wait_for_function("window.__first_running !== undefined")
+    first = page.evaluate("window.__first_running")
+    assert first is True, "the open log was not in the first frame of the running section"
+    # Rounds are sequential, so the first round's Child ask, the one that must not happen, is sent before the second Live
+    # request; the 5 s refresh can only come in a later round, however slow the runner.
+    page.wait_for_function(
+        "() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/v0/live')).length >= 2"
+    )
+    second = [i for i, kind in enumerate(asked) if kind == "live"][1]
+    assert "child" not in asked[:second], asked
+
+
 def seed_history_and_events(root, project):
     """Three ended Children of `project`, each with a PR link and a child-started event."""
     for n in range(1, 4):
@@ -3559,6 +3601,7 @@ TESTS = [
     test_a_refresh_with_the_ledgers_child_still_open_runs_no_transition,
     test_loading_the_ledger_with_a_child_open_runs_no_transition,
     test_with_reduced_motion_emulated_opening_and_closing_a_child_on_the_ledger_runs_no_transition,
+    test_loading_the_ledger_with_open_draws_the_logs_in_the_first_frame_without_asking_for_the_child,
     test_history_and_events_do_not_scroll_sideways_at_320_pixels,
     test_history_and_events_cells_wrap_instead_of_cutting_text_off,
     test_every_header_control_is_reachable_at_320_pixels,
