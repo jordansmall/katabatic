@@ -49,3 +49,12 @@ export function shadeOpen(el: HTMLElement): Promise<void> {
   const height = parseFloat(getComputedStyle(el).height);
   return height > 0 ? draw(el, '0px', `${height}px`, true) : Promise.resolve();
 }
+
+/**
+ * Draws the logs back up to nothing, for the swap that removes them. A shade still drawing is not reversed: its own
+ * listener would unstyle this one midway.
+ */
+export function shadeClose(el: HTMLElement): Promise<void> {
+  const height = parseFloat(getComputedStyle(el).height);
+  return el.hasAttribute('style') || !(height > 0) ? Promise.resolve() : draw(el, `${height}px`, '0px');
+}
