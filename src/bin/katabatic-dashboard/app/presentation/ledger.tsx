@@ -266,13 +266,15 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
       </a>
     );
   }
+  // The open logs show what the peek would; `logs` and the old query last through the fold-up, so the peek returns after it.
+  const opened = card.log?.shown === true && logs !== null;
   return (
     <li data-colour={card.project.colour}>
       {body}
-      {card.peek !== null && <pre class="peek">{card.peek}</pre>}
+      {card.peek !== null && !opened && <pre class="peek">{card.peek}</pre>}
       {abort.mark}
       {abort.dialog}
-      {card.log?.shown === true && logs !== null && <LogsPanel logs={logs} />}
+      {opened && <LogsPanel logs={logs} />}
     </li>
   );
 }
