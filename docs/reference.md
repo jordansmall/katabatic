@@ -4072,7 +4072,14 @@ instance to read what happened after a crash.
   opens that Child. That Child's facts (`GET /api/v0/children/<id>`, below)
   are then served inside the page beside History, as on the Child's page, so
   its logs are drawn in the first view; an `open` that names no Child, or is
-  not plain, carries none. When no Slot is busy it says `Nothing is running.`
+  not plain, carries none. Running cards fade and slide in and out as
+  Children start and finish, about 200 milliseconds in and 350 out, the
+  cards below moving to make or close the room; the last card leaving gives
+  way to the sentence only once it has gone, and the first arriving
+  replaces it. A page load, a move to the Ledger, a card whose logs are open
+  when its Child finishes, and reduced motion add and remove cards in one
+  draw, with nothing to wait for. When no Slot is busy it says
+  `Nothing is running.`
   The page follows the system's light or dark setting unless the reader has
   chosen a theme (below).
   The header's switch cycles Auto, Light, Dark. It is a small pill showing an
