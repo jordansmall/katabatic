@@ -13,10 +13,12 @@ import { cardMoment, clockMoment, type Moment } from './times.ts';
 import { ciHref, repositoryOf } from './tracker.ts';
 import { compactDuration } from '../wording.ts';
 
+/** A busy card's `holder` is the Child's number and id, each null while unread, and whether it is a leftover; `holderChanged` compares them, for a card's fade. */
 export type SlotItem =
   | { key: string; kind: 'free'; text: string }
   | {
       key: string;
+      holder: { child: number | null; id: string | null; leftover: boolean };
       kind: 'busy';
       project: { name: string; colour: number };
       /** The second line of the card: the work, then its build or pass, then waiting on CI. */
@@ -211,6 +213,23 @@ function projectLine(project: LiveProject, settings: string, now: number, zone: 
   };
 }
 
+const knownAndDiffer = <T>(a: T | null, b: T | null): boolean => a !== null && b !== null && a !== b;
+
+/**
+ * Whether a Slot's card now holds something else: a known number or id that differs is a new Child (the number catches a handover
+ * before the new id reads, the id a new Katabatic's Child reusing a number), as is a leftover turning live, which never happens to
+ * one Child (api.rs SlotHolder::of). An unknown on either side is no change, or a card would fade into itself once its id reads.
+ */
+export function holderChanged(before: SlotItem, after: SlotItem): boolean {
+  if (before.kind !== after.kind) return true;
+  if (before.kind === 'free' || after.kind === 'free') return false;
+  return (
+    knownAndDiffer(before.holder.child, after.holder.child) ||
+    knownAndDiffer(before.holder.id, after.holder.id) ||
+    (before.holder.leftover && !after.holder.leftover)
+  );
+}
+
 function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
   const key = String(slot.slot ?? 0);
   if (slot.state !== 'busy') return { key, kind: 'free', text: 'free' };
@@ -220,6 +239,7 @@ function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
   const id = child?.id ?? slot.holder?.id ?? null;
   return {
     key,
+    holder: { child: slot.holder?.child ?? child?.child ?? null, id, leftover: slot.holder?.leftover ?? child?.leftover ?? false },
     kind: 'busy',
     project: { name, colour: paletteSlot(name) },
     work: [issue === null ? 'claiming' : `#${issue}`, ...optional(kind), ...optional(progress(child)), ...(child?.ciWait ? [WAITING_ON_CI] : [])].join(' · '),
