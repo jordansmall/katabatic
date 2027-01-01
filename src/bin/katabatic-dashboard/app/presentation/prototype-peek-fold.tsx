@@ -94,38 +94,74 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
 
   if (v === 'C') {
     const peek = card.querySelector<HTMLElement>(':scope > pre.peek');
+    const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
+    // The peek's text box, measured before anything moves: the logs' text is drawn onto exactly this box.
     let target = 0;
+    let peekPad = { left: 0, right: 0, bottom: 0 };
     if (peek !== null) {
       peek.hidden = false;
+      const s = getComputedStyle(peek);
       target = peek.getBoundingClientRect().height;
+      peekPad = { left: parseFloat(s.paddingLeft), right: parseFloat(s.paddingRight), bottom: parseFloat(s.paddingBottom) };
       peek.hidden = true;
     }
-    // Pinned to the bottom, so the section's shrinking top clips the oldest lines and the newest stay, as the peek's do.
-    const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
-    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
     logs.classList.add('proto-tail');
+    const pin = (): void => {
+      if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+    };
+    pin();
     const tabs = logs.querySelector<HTMLElement>('.tabs');
     const tabsOut = tabs && run(tabs, [{ opacity: 1 }, { opacity: 0 }], 120, 'ease-in');
-    if (scroller !== null) run(scroller, [{}, { borderColor: 'transparent', backgroundColor: 'transparent' }], 260);
+    const easing = 'cubic-bezier(0.3, 0, 0.2, 1)';
+    // The section and the peek are both full-width in the card, so with the section's sides at zero the scroller's
+    // padding alone puts its text where the peek's is; its bottom ends at the section's bottom padding, as the peek's does.
+    const textIn =
+      scroller &&
+      run(
+        scroller,
+        [{}, { paddingTop: '0px', paddingBottom: '0px', paddingLeft: px(peekPad.left), paddingRight: px(peekPad.right), borderWidth: '0px', borderColor: 'transparent', backgroundColor: 'transparent' }],
+        260,
+        easing,
+      );
     const shrink = run(
       logs,
       [
-        { ...from, paddingLeft: '16px', color: 'var(--text)', maskPosition: '0 100%' },
-        { height: px(Math.max(0, target - 12)), paddingBottom: '12px', paddingLeft: '33.6px', color: 'var(--muted)', maskPosition: '0 0' },
+        { ...from, color: 'var(--text)', maskPosition: '0 100%' },
+        { height: px(Math.max(0, target - peekPad.bottom)), paddingBottom: px(peekPad.bottom), paddingLeft: '0px', paddingRight: '0px', color: 'var(--muted)', maskPosition: '0 0' },
       ],
       260,
-      'cubic-bezier(0.3, 0, 0.2, 1)',
+      easing,
     );
-    await Promise.all([shrink.finished, tabsOut?.finished]);
+    const pinning = (): void => {
+      pin();
+      if (shrink.playState === 'running') requestAnimationFrame(pinning);
+    };
+    pinning();
+    await Promise.all([shrink.finished, textIn?.finished, tabsOut?.finished]);
+    pin();
     if (peek !== null) {
-      // The same lines, in the same place and colour, when the open tab is the raw Child log; a short crossfade covers the rest.
       card.style.position = 'relative';
       peek.hidden = false;
-      const top = peek.offsetTop;
+      // Fractional, as offsetTop would round it to a whole pixel.
+      const top = peek.getBoundingClientRect().top - card.getBoundingClientRect().top - card.clientTop;
       logs.style.position = 'absolute';
       logs.style.insetInline = '0';
       logs.style.top = `${top}px`;
-      await Promise.all([run(logs, [{ opacity: 1 }, { opacity: 0 }], 120, 'linear').finished, run(peek, [{ opacity: 0 }, { opacity: 1 }], 120, 'linear').finished]);
+      // What the two show at the handover, for the probe to compare.
+      const lines = (el: Element | null): { text: string; left: number; bottom: number }[] => {
+        if (el === null) return [];
+        const box = peek.getBoundingClientRect();
+        const range = document.createRange();
+        range.selectNodeContents(el);
+        return Array.from(range.getClientRects())
+          .filter((r) => r.width > 0 && r.bottom > box.top + 1 && r.top < box.bottom - 1)
+          .map((r) => ({ text: '', left: Math.round(r.left * 10) / 10, bottom: Math.round(r.bottom * 10) / 10 }));
+      };
+      const tail = (text: string): string => text.trimEnd().split('\n').slice(-3).join('\n');
+      const same = scroller !== null && tail(scroller.textContent ?? '') === tail(peek.textContent ?? '');
+      (window as unknown as { protoTail: unknown }).protoTail = { same, peek: lines(peek), logs: lines(scroller) };
+      if (same) logs.style.display = 'none';
+      else await Promise.all([run(logs, [{ opacity: 1 }, { opacity: 0 }], 120, 'linear').finished, run(peek, [{ opacity: 0 }, { opacity: 1 }], 120, 'linear').finished]);
       card.style.position = '';
     }
     return;
@@ -212,9 +248,13 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
   logs.classList.add('proto-tail');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
   if (tabs) void run(tabs, [{ opacity: 0 }, { opacity: 1 }], 160, 'ease-out', 140).finished.then((a) => a.cancel());
+  // The reverse of the close: the logs' text starts on the peek's text box and grows out to the log view's own.
+  const ps = peek === null ? null : getComputedStyle(peek);
+  if (scroller !== null && ps !== null)
+    void run(scroller, [{ paddingTop: '0px', paddingBottom: '0px', paddingLeft: ps.paddingLeft, paddingRight: ps.paddingRight, borderWidth: '0px', borderColor: 'transparent', backgroundColor: 'transparent' }, {}], 260, 'cubic-bezier(0.3, 0, 0.2, 1)').finished.then((a) => a.cancel());
   const frames = (height: string): Keyframe[] => [
-    { height: from, paddingBottom: '12px', paddingLeft: '33.6px', color: 'var(--muted)', maskPosition: '0 0' },
-    { height, paddingBottom: '12px', paddingLeft: '16px', color: 'var(--text)', maskPosition: '0 100%' },
+    { height: from, paddingBottom: ps?.paddingBottom ?? '12px', paddingLeft: '0px', paddingRight: '0px', color: 'var(--muted)', maskPosition: '0 0' },
+    { height, paddingBottom: '12px', paddingLeft: '16px', paddingRight: '16px', color: 'var(--text)', maskPosition: '0 100%' },
   ];
   const grow = run(logs, frames(wanted(logs)), 260, 'cubic-bezier(0.3, 0, 0.2, 1)');
   follow(logs, grow, frames);
