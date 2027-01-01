@@ -1933,6 +1933,77 @@ fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts(
 }
 
 #[test]
+fn a_child_started_at_the_claim_before_it_takes_the_next_issue() {
+    // The pinned launcher passes over an issue a live run holds, so a tracker listing that still
+    // shows a claimed issue no longer costs the next Child its one job.
+    let src = std::env::var("KATABATIC_SPINDRIFT_SRC").expect(
+        "KATABATIC_SPINDRIFT_SRC must name the pinned spindrift source; \
+         run the tests inside `nix develop .#ci`",
+    );
+    let engine =
+        fs::read_to_string(Path::new(&src).join("cmd/launcher/internal/waves/engine.go")).unwrap();
+    assert!(
+        engine.contains("held by a live run in this checkout; passing over"),
+        "the pinned spindrift predates jordansmall/spindrift#8707"
+    );
+
+    let claim = |issue: &str| {
+        format!(
+            r#"{{"v":1,"event":"box","issue":"{issue}","phase":"initial","pass_log":"pass-{issue}.log"}}"#
+        )
+    };
+    let bound = Duration::from_secs(20);
+    let mut run = Build {
+        pool: 2,
+        work_demand: 2,
+        turn_bound: bound.as_secs(),
+        dispatch_runs: Some(json!([
+            {
+                "STAND_IN_REPORT": format!("{}\n", claim("1")),
+                "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            },
+            {
+                // The listing still shows #1, which the launcher passes over before it claims #2.
+                "STAND_IN_STDOUT": "    ~~ #1 held by a live run in this checkout; passing over\n",
+                "STAND_IN_REPORT": format!("{}\n", claim("2")),
+                "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            },
+        ])),
+        ..Build::default()
+    }
+    .start("start-at-claim");
+
+    let began = Instant::now();
+    let log = run.wait_for("the second Child", |log| count(log, "start dispatch") >= 2);
+    let waited = began.elapsed();
+
+    let first = log
+        .iter()
+        .find(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    let second = log
+        .iter()
+        .rposition(|l| l.starts_with("start dispatch"))
+        .unwrap();
+    assert!(
+        log[..second].contains(&format!("report {}", pid(first))),
+        "the second Child started before the first claimed: {log:?}"
+    );
+    // Far below the turn bound: the second start follows the claim and waits for nothing.
+    assert!(waited < bound / 2, "{waited:?}");
+
+    run.wait_for_event_where("child-claimed", |e| e["issue"] == "1");
+    run.wait_for_event_where("child-claimed", |e| e["issue"] == "2");
+
+    fs::write(run.release_path(), "").unwrap();
+    for (child, issue) in [(0, "1"), (1, "2")] {
+        let ended = &run.wait_for_event_where("child-ended", |e| e["child"] == child)[0];
+        assert_eq!(ended["issue"], issue, "{ended:?}");
+        assert_ne!(ended["reason"], "nothing-claimed", "{ended:?}");
+    }
+}
+
+#[test]
 fn a_probe_slower_than_the_turn_bound_does_not_cost_the_first_child_its_turn() {
     let bound = Duration::from_secs(1);
     let mut run = Build {
