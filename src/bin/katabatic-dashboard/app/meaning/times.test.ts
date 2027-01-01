@@ -55,3 +55,32 @@ test('a card time is the clock within a day either way, and names its day beyond
     assert.deepEqual(cardMoment(at(instant), now, zone), { text, exact, iso: instant }, instant);
   }
 });
+
+// The cache lives for the whole process, so no other test in this file may format in the zones
+// counted here, nor in the browser's own zone.
+test('formatting many instants in one zone builds its formatter once', () => {
+  const RealFormat = globalThis.Intl.DateTimeFormat;
+  let constructed = 0;
+  class CountingFormat extends RealFormat {
+    constructor(...args: ConstructorParameters<typeof RealFormat>) {
+      super(...args);
+      constructed += 1;
+    }
+  }
+  globalThis.Intl.DateTimeFormat = CountingFormat as typeof Intl.DateTimeFormat;
+  try {
+    for (let i = 0; i < 50; i += 1) {
+      clockMoment(at('2026-03-01T00:00:00Z') + i * 60, 'Asia/Tokyo');
+      dayNumber(at('2026-03-01T00:00:00Z') + i * 3600, 'Asia/Tokyo');
+    }
+    assert.equal(constructed, 1);
+    clockMoment(at('2026-03-01T00:00:00Z'), 'Pacific/Auckland');
+    clockMoment(at('2026-03-01T00:01:00Z'), 'Pacific/Auckland');
+    assert.equal(constructed, 2);
+    clockMoment(at('2026-03-01T00:00:00Z'));
+    clockMoment(at('2026-03-01T00:01:00Z'));
+    assert.equal(constructed, 3);
+  } finally {
+    globalThis.Intl.DateTimeFormat = RealFormat;
+  }
+});

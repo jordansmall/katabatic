@@ -10,18 +10,27 @@ export type Moment = {
   iso: string;
 };
 
-const fullFormat = (zone: string | undefined): Intl.DateTimeFormat =>
-  new Intl.DateTimeFormat('en-CA', {
-    timeZone: zone,
-    year: 'numeric',
-    month: '2-digit',
-    day: '2-digit',
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hourCycle: 'h23',
-    timeZoneName: 'short',
-  });
+// Constructing an Intl.DateTimeFormat is costly and the page redraws every second, so each zone's is built once.
+const formats = new Map<string | undefined, Intl.DateTimeFormat>();
+
+const fullFormat = (zone: string | undefined): Intl.DateTimeFormat => {
+  let format = formats.get(zone);
+  if (!format) {
+    format = new Intl.DateTimeFormat('en-CA', {
+      timeZone: zone,
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+      second: '2-digit',
+      hourCycle: 'h23',
+      timeZoneName: 'short',
+    });
+    formats.set(zone, format);
+  }
+  return format;
+};
 
 /** The parts of an instant on the clock in `zone`, by their `Intl` names. */
 export function clockParts(seconds: number, zone?: string): Record<string, string> {
