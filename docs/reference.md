@@ -875,7 +875,9 @@ The Child tests decode spindrift's producer-written fixture
 `dashboard/testdata/report-pipe/records.jsonl` from the pinned spindrift
 source, found through `KATABATIC_SPINDRIFT_SRC`, which the `ci` and default
 dev shells set. The Runtime check test likewise decodes
-`contracts/doctor-runtime-only/records.jsonl`.
+`contracts/doctor-runtime-only/records.jsonl`, and the whole-program test of a
+start that follows a claim reads `cmd/launcher/internal/waves/engine.go` to
+check that the pin passes over an issue a live run holds.
 
 `cargo test` builds it. A narrower run needs it built first:
 `cargo build --examples && cargo test --test launch` (or `--test demand`).
@@ -1054,6 +1056,12 @@ any, holds the starting turn.
   any Project, so two Children never race for one issue. The next start is
   decided the moment the turn ends; no timer spaces starts apart, except the
   gap after a counted failure (see Backing off).
+- A start that follows a claim is not delayed to let the Issue Tracker catch
+  up. Its launcher may list the issue just claimed, because the tracker's
+  label-filtered listing can lag the label swap. The pinned spindrift launcher
+  passes over an issue a live run in its checkout holds, before it counts its
+  one job (jordansmall/spindrift#8707), so the Child takes the next issue. When
+  every listed issue is held it exits 2 and counts as finding nothing.
 - Each start emits a `SetTimer` for `Timer::Turn(child)` one `turn_bound` on.
   If it fires while that Child still holds the turn, the turn passes on,
   `WriteEvent(TurnExpired)` is written once for that Child and the next start
