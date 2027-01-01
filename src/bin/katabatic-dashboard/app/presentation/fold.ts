@@ -24,7 +24,10 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   const scrollerOf = (): HTMLElement | null => logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
   const scroller = scrollerOf();
   const tabs = logs.querySelector<HTMLElement>('.tabs');
-  const parts = [logs, scroller, tabs].filter((el): el is HTMLElement => el !== null);
+  // The Readable tab's entries colour themselves, so they start muted, as the peek is, and are drawn to their own.
+  const entriesOf = (): HTMLElement[] => Array.from(logs.querySelectorAll<HTMLElement>('ol[data-readable] > li[data-kind]'));
+  const entries = entriesOf();
+  const parts = [logs, scroller, tabs, ...entries].filter((el): el is HTMLElement => el !== null);
   const pin = (): void => {
     const current = scrollerOf();
     if (current !== null) current.scrollTop = current.scrollHeight;
@@ -49,6 +52,7 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
     [logs, { 'padding-bottom': px(peekPadding.bottom), color: muted, 'mask-position': '0 0', '-webkit-mask-position': '0 0' }],
   ];
   if (tabs !== null) starts.push([tabs, { opacity: '0' }]);
+  for (const entry of entries) starts.push([entry, { color: muted }]);
   if (scroller !== null) {
     starts.push([
       scroller,
@@ -124,9 +128,20 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
     return Math.max(from, span - live.getBoundingClientRect().height + rest.height);
   };
   // Text arriving under the grow moves the target.
+  const seen = new Set(entries);
   const growth = new MutationObserver(() => {
     // A close that came meanwhile holds the height it froze.
-    if (logs.hasAttribute('data-grow')) logs.style.height = px(target());
+    if (!logs.hasAttribute('data-grow')) return;
+    logs.style.height = px(target());
+    // Entries that arrive under the grow start muted too, laid out so with no transition, then drawn to their own.
+    for (const entry of entriesOf()) {
+      if (seen.has(entry)) continue;
+      seen.add(entry);
+      entry.style.transition = 'none';
+      entry.style.color = muted;
+      void entry.offsetHeight;
+      unstyle(entry);
+    }
   });
   // The log view's scroll height changes as its padding moves, so the newest lines are held in view on every frame.
   let frame = 0;
@@ -208,6 +223,8 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
 
   const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
+  // Only a frozen open leaves a colour inline on them.
+  const entries = Array.from(logs.querySelectorAll<HTMLElement>('ol[data-readable] > li[data-kind]'));
   const scrolledTo = scroller?.scrollTop ?? 0;
   const release = (): void => {
     card.style.position = '';
@@ -220,7 +237,7 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     logs.removeAttribute('data-fold');
     peek.removeAttribute('data-fold');
     unstyle(peek);
-    for (const el of [logs, scroller, tabs]) if (el) unstyle(el);
+    for (const el of [logs, scroller, tabs, ...entries]) if (el) unstyle(el);
     release();
     // As the page now draws it: a newer move may have closed the card, which brings its peek back.
     peek.hidden = card.querySelector(':scope > section[data-part="open-child"]') !== null;
@@ -261,6 +278,8 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   logs.style.height = px(height);
   logs.style.paddingBottom = px(peekPadding.bottom);
   logs.style.color = muted;
+  // Its held colour was the start; with it off, the stylesheet's `[data-fold]` rule draws the entries to muted.
+  for (const entry of entries) entry.style.removeProperty('color');
   logs.style.setProperty('mask-position', '0 0');
   logs.style.setProperty('-webkit-mask-position', '0 0');
   if (tabs !== null) tabs.style.opacity = '0';
