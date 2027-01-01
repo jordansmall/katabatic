@@ -4244,8 +4244,7 @@ instance to read what happened after a crash.
   is one of `size`.
   The same `size` and
   `before` rules hold on `/events`, where `before` is an event's `id` in
-  `events_v1`; `/events` has no `through` and keeps its `Older` link. An
-  Events database that is
+  `events_v1`; `/events` takes `through` too (below). An Events database that is
   missing, cannot be opened or read, or lacks its views is explained in place
   of the rows, and the status file's parts still show; Running (after its
   cards) and Last 24 hours explain it the same way, each in its own place.
@@ -4354,25 +4353,47 @@ instance to read what happened after a crash.
   A Project or kind is checked against the whole table, not only the rows read,
   so one only older rows hold still filters. `size=<n>` asks for more rows,
   held to 1,000; a malformed, zero or absent `size` means 100. The feed pages
-  in write order: when older rows follow, an `Older` link below it goes to
-  `before=<id>`, the `id` of the last row shown, keeping every other query
-  parameter, and the next page holds the rows with a lesser `id`, newest first,
-  read by that key so a page costs the same at any depth and does not shift as
-  events arrive. The last page has no link. A `before` that is not a canonical
+  in write order and draws no `Older` link. An invisible marker after the last
+  row starts a load when it comes within about 400px of the view, as in History,
+  and a reader who Tabs to the last row brings it into view, so loads more the
+  same way. A load asks for the next older page, takes its last row and puts
+  `through=<id>` of that event in the address without adding a Back entry. The
+  feed grows by the new rows in place, with one heading per day however the rows
+  were loaded, and focus and the scroll position stay where they are. One load
+  runs at a time; a load that fails waits one poll period before trying again,
+  and an end that gave nothing is not asked again. The depth loaded is held in
+  the address, so a refresh, a reload, and Back and Forward keep the loaded
+  rows. The feed ends with `No older events.` whenever nothing older remains.
+  After each load the polite live region History uses says `Loaded 1 older
+  event.` or `Loaded <n> older events.` when the load added any, followed by
+  `No older events.` when it reached the end, or by `Events shows at most 1000
+  events at once.` when it reached the cap. A load that fails says nothing.
+  A page asked for with `before=<id>`, the `id` of an event, holds the rows with
+  a lesser `id`, newest first, read by that key so a page costs the same at any
+  depth and does not shift as events arrive. A `before` that is not a canonical
   lower-case UUIDv7 or names no event is ignored and the first page is shown.
   A known `before` with nothing older shows `No older events.` and a `Newest`
-  link to the first page.
-  The link sits inside the part the refresh swaps, so a refresh keeps the page.
+  link to the first page, so a `before` in an old bookmark still works.
+  `through=<id>` runs the feed from the newest row the filters keep (or from
+  just past `before`) down to and including that event, whatever `size` says,
+  with one heading per day. Its depth is held to 1,000 rows: past that the feed
+  shows the first 1,000 and ends with `Events shows at most 1000 events at
+  once.` in place of `No older events.`, and nothing further loads. A `through`
+  that is not a canonical lower-case UUIDv7 is ignored; one naming no event runs
+  to that depth of 1,000; one not older than `before` is ignored, so the page is
+  one of `size`. `/api/v0/events` takes `before`, `through` and `size` with the
+  same rules and answers with `through` (as asked, when it has the shape of an
+  id), `capped` (whether the cap cut the page short) and `cap` (1,000).
   A `Filter events` line above the feed links All and each Project (read from the status file and
   the events; a name that is not plain gets no link), the current kind with a
   link to clear it, and show routine or hide routine. Each row's kind, in its
   disclosure, links to its own `kind=` filter. Every link keeps the page's other
-  parameters (`look`, `size` and the other filters); a filter link drops `before`, so it starts from the
+  parameters (`look`, `size` and the other filters); a filter link and `Newest` drop `before` and `through`, so they start from the
   newest row. When nothing matches, the page says `No events match.` with a link
   that clears the filters, keeping `look`, `theme` and `live`.
 - Within the pages it draws, `/events`, `/projects`, a Child's and `/`, the app
   moves between its own addresses without a page load. A plain click on a
-  filter link, the `Older` and `Newest` links, the link that clears the
+  filter link, the `Newest` link, the link that clears the
   filters, the nav's link to `/events`, `/projects` or `/`, a
   Child's link in the Events feed, on a Running card or Slot card or in a
   History row, or a tab link or the link between the readable and as written
@@ -5288,8 +5309,8 @@ History and Events wrap their cells instead of cutting text off (at 320 and
 header control on the Ledger, Events and Projects pages is reachable at 320
 pixels, with and without a status file.
 
-On the Events page it checks that a filter link and the `Older` link move the
-page without a reload, that Back and Forward show a still-current page at once
+On the Events page it checks that a filter link moves the
+page without a reload, that Events loads older events as the reader scrolls, that Back and Forward show a still-current page at once
 and hold one whose list version has moved until its fresh copy arrives, that a
 quick Back and Forward leaves the page where it is, that the scroll position
 comes back on Back and after a reload, that a link is fetched ahead of its
