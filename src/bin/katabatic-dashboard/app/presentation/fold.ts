@@ -1,4 +1,4 @@
-import { shadeClose, unstyle } from './shade.ts';
+import { shadeClose, shadeOpen, unstyle } from './shade.ts';
 
 const noop = (): void => {};
 
@@ -8,6 +8,134 @@ const lastThree = (text: string): string => text.trimEnd().split('\n').slice(-3)
 
 /** Whether the last three lines of `logs` read the same as `peek`'s, so the pixels of one already are the other's. */
 export const sameLastLines = (logs: string, peek: string): boolean => lastThree(logs) === lastThree(peek);
+
+/**
+ * Opens the logs of a Running card out of its peek, the reverse of `foldClose`: the Panel starts at the peek's height
+ * with the log view's text on the peek's text box, and grows to where the log view rests. The starts are set here with
+ * transitions off and then removed, so the stylesheet's `[data-grow]` transitions draw the way to the resting styles.
+ * A card with no peek, and reduced motion, open as `shadeOpen` does.
+ */
+export async function foldOpen(logs: HTMLElement): Promise<void> {
+  const card = logs.parentElement;
+  const peek = card?.closest('section[data-part="running"]') ? card.querySelector<HTMLElement>(':scope > pre.peek') : null;
+  if (peek === null) return shadeOpen(logs);
+
+  const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
+  const tabs = logs.querySelector<HTMLElement>('.tabs');
+  const parts = [logs, scroller, tabs].filter((el): el is HTMLElement => el !== null);
+  const pin = (): void => {
+    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
+  };
+  const vertical = (el: HTMLElement): number => {
+    const style = getComputedStyle(el);
+    return parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+  };
+
+  const { height: peekHeight, padding: peekPadding, muted } = measurePeek(peek);
+  const panel = getComputedStyle(logs);
+  const panelSides = { left: parseFloat(panel.paddingLeft), right: parseFloat(panel.paddingRight) };
+  const restVertical = scroller === null ? 0 : vertical(scroller);
+  const from = Math.max(0, peekHeight - peekPadding.bottom);
+
+  const starts: Array<[HTMLElement, Record<string, string>]> = [
+    [logs, { 'padding-bottom': px(peekPadding.bottom), color: muted, 'mask-position': '0 0', '-webkit-mask-position': '0 0' }],
+  ];
+  if (tabs !== null) starts.push([tabs, { opacity: '0' }]);
+  if (scroller !== null) {
+    starts.push([
+      scroller,
+      {
+        'padding-left': px(Math.max(0, peekPadding.left - panelSides.left)),
+        'padding-right': px(Math.max(0, peekPadding.right - panelSides.right)),
+        'padding-top': '0px',
+        'padding-bottom': '0px',
+        'border-width': '0px',
+        'border-color': 'transparent',
+        'background-color': 'transparent',
+      },
+    ]);
+  }
+  const tidy = (): void => {
+    logs.removeAttribute('data-grow');
+    for (const el of parts) unstyle(el);
+  };
+
+  // The start is laid out with transitions off, so it is drawn from, not to.
+  for (const el of parts) el.style.transition = 'none';
+  logs.setAttribute('data-grow', '');
+  logs.style.height = px(from);
+  for (const [el, props] of starts) for (const [name, value] of Object.entries(props)) el.style.setProperty(name, value);
+  pin();
+  void logs.offsetHeight;
+  for (const el of parts) el.style.transition = '';
+  const seconds = parseFloat(getComputedStyle(logs).transitionDuration);
+  if (!(seconds > 0)) {
+    tidy();
+    return shadeOpen(logs);
+  }
+
+  // Where the log view will rest, not where it is: its own padding and border grow during the open with no change to
+  // its text, so they count at their final size. Never under the start, as the logs can mount with only a loading line.
+  const target = (): number => {
+    const rects = Array.from(logs.children, (child) => child.getBoundingClientRect());
+    const span = rects.length === 0 ? 0 : Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
+    return Math.max(from, span + (scroller === null ? 0 : restVertical - vertical(scroller)));
+  };
+  // Text arriving under the grow moves the target.
+  const growth = new MutationObserver(() => {
+    logs.style.height = px(target());
+  });
+  // The log view's scroll height changes as its padding moves, so the newest lines are held in view on every frame.
+  let frame = 0;
+  const follow = (): void => {
+    pin();
+    frame = requestAnimationFrame(follow);
+  };
+
+  for (const [el, props] of starts) for (const name of Object.keys(props)) el.style.removeProperty(name);
+  logs.style.height = px(target());
+  growth.observe(logs, { childList: true, characterData: true, subtree: true });
+  follow();
+  await transitionsEnd(logs, seconds);
+  growth.disconnect();
+  cancelAnimationFrame(frame);
+  // A close that came meanwhile took the Panel over, and tidies it itself.
+  if (!logs.isConnected || !logs.hasAttribute('data-grow')) return;
+  tidy();
+  pin();
+}
+
+/** The stylesheet's `seconds` is the ceiling's base, so a transition that never ends cannot hold the Panel's tidying. */
+async function transitionsEnd(root: HTMLElement, seconds: number): Promise<void> {
+  let ceiling: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<void>((resolve) => {
+    ceiling = setTimeout(resolve, 2 * seconds * 1000 + 500);
+  });
+  const ended = (async () => {
+    // A retargeted height cancels the transition it replaces and starts another, so the list is read again until empty.
+    for (;;) {
+      const running = root.getAnimations({ subtree: true }).filter((a) => a instanceof CSSTransition);
+      if (running.length === 0) return;
+      await Promise.allSettled(running.map((a) => a.finished));
+    }
+  })();
+  await Promise.race([ended, late]);
+  clearTimeout(ceiling);
+}
+
+/** The peek's text box, measured unhidden (a peek is hidden while its logs are open, and a hidden one has no box). */
+function measurePeek(peek: HTMLElement): { height: number; padding: { left: number; right: number; bottom: number }; muted: string } {
+  const was = peek.hidden;
+  peek.hidden = false;
+  const style = getComputedStyle(peek);
+  const box = {
+    height: peek.getBoundingClientRect().height,
+    padding: { left: parseFloat(style.paddingLeft), right: parseFloat(style.paddingRight), bottom: parseFloat(style.paddingBottom) },
+    muted: style.color,
+  };
+  peek.hidden = was;
+  return box;
+}
 
 /**
  * Closes the open logs of a Running card by drawing them down into the card's peek, so the card goes from its open
@@ -50,13 +178,8 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     if (scroller !== null) scroller.scrollTop = scrolledTo;
   };
 
-  // The peek's text box, measured before anything moves: the log view's text is drawn onto exactly this box.
-  peek.hidden = false;
-  const peeked = getComputedStyle(peek);
-  const target = peek.getBoundingClientRect().height;
-  const peekPadding = { left: parseFloat(peeked.paddingLeft), right: parseFloat(peeked.paddingRight), bottom: parseFloat(peeked.paddingBottom) };
-  const muted = peeked.color;
-  peek.hidden = true;
+  // Measured before anything moves: the log view's text is drawn onto exactly the peek's text box.
+  const { height: target, padding: peekPadding, muted } = measurePeek(peek);
 
   const panel = getComputedStyle(logs);
   const panelSides = { left: parseFloat(panel.paddingLeft), right: parseFloat(panel.paddingRight) };
