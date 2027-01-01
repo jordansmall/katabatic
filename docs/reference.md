@@ -4041,9 +4041,11 @@ instance to read what happened after a crash.
   Project's name, read from at most the last 4 KiB of the file and escaped;
   a Child with no Child log yet, or one that cannot be read or is blank, has
   none. The peek shows only while the card's Child is not open: an open
-  card shows its run line and then its logs, and closing it brings the peek
-  back once the logs have drawn up. Until an opened card's logs have loaded
-  it keeps its peek, so it never shows both or neither. The peek is
+  card shows its run line and then its logs, with the peek still on the page
+  but hidden, and closing it brings the peek back as the logs draw down into
+  it. Until an opened card's logs have loaded it keeps its peek, so it
+  never shows neither, and it shows both only in a brief crossfade as the
+  logs hand over to a peek whose lines differ from theirs. The peek is
   taken from the Live view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
   when its Project's `tracker.name` in the status file is `github`, the
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
@@ -4062,8 +4064,16 @@ instance to read what happened after a crash.
   The open card's link is named `Close Child log` and does the same as
   `Close`. Opening or closing the Child's logs draws like a window shade: the
   logs draw down from the top of the card to their full size, or back up
-  before they go, over about 200 milliseconds. A live refresh, a page loaded
-  with a Child open, or a move off the Ledger with one open draws nothing,
+  before they go, over about 200 milliseconds. Closing a Running card whose
+  Child has a peek draws its logs down into the peek instead: the logs shrink
+  from the top, keeping the newest lines, and their text moves onto the
+  peek's indent and fades to its look, over about 260 milliseconds, while
+  the card goes straight to its closed size. Where the logs' last three
+  lines read the same as the peek's, the peek takes over at once at the
+  end; otherwise the two crossfade over about 120 milliseconds. Other
+  closes, a History row's or a card with no peek, still draw back up. A
+  live refresh, a page loaded with a Child open, or a move off the Ledger
+  with one open draws nothing,
   while a move to the Ledger with one open, such as Back, draws its logs
   down as a reader's open does. With reduced motion preferred they appear and
   go at once. The issue link and the abort on the run line work as before. An
@@ -5292,13 +5302,16 @@ a Slot card crossfades in place as a Child takes or leaves its Slot while a
 change of work alone does not fade it, that nothing fades on the first draw or
 on a return to the Ledger, that with reduced motion a Slot card swaps at once,
 that a Running card whose log changes does not fade, that a Running card's link
-covers its line and not its peek, that an open Running card shows no peek
-until its logs have drawn up again, that History loads older Children as the
+covers its line and not its peek, that an open Running card's peek is
+hidden until its logs are gone, that History loads older Children as the
 reader scrolls, that a
 Running card opens its Child's logs beneath it without a reload and `Close` or
 the card's link shuts them, that opening and closing them draw like a shade
 while a refresh, a move off the Ledger, a page loaded with a Child open or
-reduced motion draws none, that a Slot card's click glides the page to the open
+reduced motion draws none, that closing a Running card with a peek draws its
+logs down into it without the card dipping or jumping, its log view's edge
+and `Close` link holding still, its lines landing on the peek's and
+crossfading with them when they differ, that a Slot card's click glides the page to the open
 Child's Running card, its top at the window's top, and focuses the open logs,
 that with reduced motion it jumps, that a reader's
 scroll before the logs arrive cancels it, that opening from a Running card
