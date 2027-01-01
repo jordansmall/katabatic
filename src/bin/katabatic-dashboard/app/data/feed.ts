@@ -23,7 +23,7 @@ export type FeedReply = FeedAnswer | { kind: 'same' };
 export type Heard<T> = T & { build: string | null };
 
 // The page's own parameters; the settings (look, theme, live) and `tz` are not the feed's.
-const OWN = ['project', 'kind', 'routine', 'before', 'size'];
+const OWN = ['project', 'kind', 'routine', 'before', 'through', 'size'];
 
 /** The feed's address with the page's own segments as received, never decoded or re-encoded. */
 export function feedUrl(query: PageQuery): string {

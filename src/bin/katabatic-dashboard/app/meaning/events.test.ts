@@ -111,3 +111,11 @@ test('the 503 answer is not taken for a page', () => {
   assert.throws(() => decodeEventsPage({ error: 'not-found' }), (e) => e instanceof DecodeError);
   assert.throws(() => decodeEventsPage(null), (e) => e instanceof DecodeError);
 });
+
+test('the answer says which event the page runs through, and whether the cap stopped it', () => {
+  const page = decodeEventsPage(golden());
+  assert.deepEqual([page.through, page.capped, page.cap], [null, false, 1000]);
+  const through = decodeEventsPage({ ...golden(), through: 'x', capped: true });
+  assert.deepEqual([through.through, through.capped], ['x', true]);
+  rejectedAt(edited((json) => rename(json, 'cap', 'limit')), '$.cap');
+});

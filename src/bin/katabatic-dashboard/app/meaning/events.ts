@@ -226,7 +226,10 @@ const page = object({
   filter,
   size: number,
   before: nullable(string),
+  through: nullable(string),
   older: nullable(string),
+  capped: boolean,
+  cap: number,
   projects: array(string),
   readAny: boolean,
 });
