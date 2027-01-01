@@ -679,6 +679,72 @@ def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledge
     assert line["y"] + line["height"] <= peeked["y"] + 1, (line, peeked)
 
 
+def test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up(harness):
+    root = harness.state_root("ledger-peek-while-open")
+    busy, running = {}, []
+    for slot in (0, 1):
+        number = slot + 1
+        log = root.write_log(f"demo-{number}.log", "".join(f"line {n}\n" for n in range(40)) + f"peeked {number}\n")
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=slot, state="running",
+            started_at=f"2026-01-02T03:0{slot}:00Z", child_log=str(log),
+        )
+        busy[slot] = ("demo", number)
+        running.append({"slot": slot, "project": "demo", "child": number, "started": f"2026-01-02T03:0{slot}:00Z"})
+    root.write_status(size=2, busy=busy, children=running)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    # The open logs hold list items of their own, so the cards are the items that carry a colour.
+    cards = page.locator('section[data-part="running"] li[data-colour]')
+    expect(cards).to_have_count(2)
+    first, second = cards.nth(0), cards.nth(1)
+    expect(first.locator("pre.peek")).to_contain_text("peeked 1")
+    expect(second.locator("pre.peek")).to_contain_text("peeked 2")
+
+    first.locator('a[aria-label="Open Child log"]').click()
+    expect(first.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("peeked 1")
+    settled(page, STYLE_GONE)
+    expect(first.locator("pre.peek")).to_have_count(0)
+    expect(second.locator("pre.peek")).to_contain_text("peeked 2")
+
+    # Switching: the second card loses its peek as the first card gets its back.
+    second.locator('a[aria-label="Open Child log"]').click()
+    expect(second.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("peeked 2")
+    expect(first.locator('section[data-part="open-child"]')).to_have_count(0)
+    settled(page, STYLE_GONE)
+    expect(second.locator("pre.peek")).to_have_count(0)
+    expect(first.locator("pre.peek")).to_contain_text("peeked 1")
+
+    # Closing: the peek waits for the logs to fold up, so at no frame are both drawn.
+    page.evaluate(
+        """() => {
+      window.samples = [];
+      window.sampling = true;
+      const card = document.querySelectorAll('section[data-part="running"] li[data-colour]')[1];
+      const sample = () => {
+        const logs = card.querySelector('section[data-part="open-child"]');
+        window.samples.push({
+          logs: logs !== null,
+          folding: logs !== null && logs.hasAttribute('style'),
+          peek: card.querySelector('pre.peek') !== null,
+        });
+        if (window.sampling) requestAnimationFrame(sample);
+      };
+      sample();
+    }"""
+    )
+    second.locator('section[data-part="open-child"] a.close').click()
+    expect(second.locator('section[data-part="open-child"]')).to_have_count(0)
+    expect(second.locator("pre.peek")).to_contain_text("peeked 2")
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.samples")
+    # A mid-fold frame with no peek ties the peek's return to the shade, not just to the click.
+    assert any(f["folding"] and not f["peek"] for f in frames), frames
+    assert any(not f["logs"] and f["peek"] for f in frames), frames
+    assert all(f["logs"] != f["peek"] for f in frames), frames
+
+
 def test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token(harness):
     root = harness.state_root("ledger-no-controls")
     log = root.write_log("demo-1.log", "a line\n")
@@ -4189,6 +4255,7 @@ TESTS = [
     test_the_announcing_region_survives_a_live_update_and_a_move_between_pages,
     test_a_history_that_reaches_its_cap_says_so_and_asks_no_more,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
+    test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
     test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed,
     test_escape_and_cancel_shut_the_abort_dialog_and_return_focus_to_abort,
