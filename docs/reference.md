@@ -4212,10 +4212,16 @@ instance to read what happened after a crash.
   one poll period before trying again, and an end that gave nothing is not
   asked again. The depth loaded is held in the address, so live updates, a
   reload, and Back and Forward keep the loaded rows. History ends with
-  `No older Child.` whenever nothing older remains. A page asked for with
-  `before=<id>`, the identity of a Child, starts at the Children after that
-  one in History's own order (newest finished first, ties in start
-  order), leftover-closed Children included, and is read by that
+  `No older Child.` whenever nothing older remains. After each load a polite
+  live region, which the page keeps outside what it redraws so live updates
+  and moves between pages leave it in place, says `Loaded 1 older Child.` or
+  `Loaded <n> older Children.` when the load added any, followed by
+  `No older Child.` when it reached the end, or by
+  `History shows at most 1000 Children at once.` when it reached the cap. A
+  load that fails says nothing, so a failure is never told as the end. A page
+  asked for with `before=<id>`, the identity of a Child, starts at the
+  Children after that one in History's own order (newest finished first,
+  ties in start order), leftover-closed Children included, and is read by that
   Child's finish and identity: a page costs the same at any depth, and does
   not shift as new Children finishing land on top. A `before`
   that is not a canonical lower-case UUIDv7, or names no Child History would
