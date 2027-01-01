@@ -377,7 +377,7 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
   const logs = page?.open ?? null;
   const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const held =
-    status === null || status.running.empty !== null
+    status === null
       ? []
       : hold(
           shown.current,
@@ -397,7 +397,8 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
   return (
     <section aria-labelledby="running-heading" data-part="running">
       <h2 id="running-heading">Running</h2>
-      {empty !== null ? (
+      {/* The last card's leaving keeps the list, and the sentence waits for it to be gone. */}
+      {empty !== null && held.length === 0 ? (
         <p>{empty}</p>
       ) : (
         <>
