@@ -1456,6 +1456,40 @@ def test_the_open_cards_run_line_closes_it_and_clicking_again_reopens_it(harness
     assert page.evaluate("window.__marker") == "same document", "closing or reopening the log loaded the page again"
 
 
+def test_a_second_click_on_a_cards_toggle_while_its_open_is_fetching_drops_the_open(harness):
+    root, _ = open_log_fixture(harness, "undo-open-fetch")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url + "/")
+    page.evaluate("window.__marker = 'same document'")
+    entries = page.evaluate("history.length")
+    held = []
+    asked = re.compile(r"/api/v0/history(\?.*)?$")
+    page.route(asked, lambda route: held.append(route))
+    toggle = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+
+    toggle.click()
+    wait_for_held(page, held, 1)
+    # Long enough for the wait bar to come up, so the undo has a bar to take down.
+    page.wait_for_timeout(450)
+    assert progress_bar_is_shown(page), "the wait bar never came up for the held open"
+    toggle.click()
+    assert not progress_bar_is_shown(page), "the undo left the wait bar on"
+
+    for route in held:
+        route.continue_()
+    page.unroute(asked)
+    page.wait_for_timeout(500)
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    assert page.url == url + "/", page.url
+    assert page.evaluate("history.length") == entries, "the undone open pushed a history entry"
+    assert page.evaluate("window.__marker") == "same document"
+    assert not progress_bar_is_shown(page)
+    assert errors == [], errors
+
+
 def test_loading_the_ledger_with_open_opens_that_child_and_an_unknown_id_opens_nothing(harness):
     root, _ = open_log_fixture(harness, "ledger-open-load")
     url = harness.serve(root)
@@ -2339,7 +2373,8 @@ def close_during_a_fold(harness, name, second, other_tab=False, before_second=No
 
 
 def test_a_second_close_inside_the_fold_leaves_the_card_closed_with_its_peek_shown(harness):
-    closers = (f"{SHADE_SECTION} a.close", 'section[data-part="running"] a[aria-label="Close Child log"]')
+    # The card's own toggle is not a second close: a repeat of it takes the close back, as its own test says.
+    closers = (f"{SHADE_SECTION} a.close",)
     for number, second in enumerate(closers):
         page, section = close_during_a_fold(harness, f"fold-twice-{number}", second)
         expect(section).to_have_count(0)
@@ -2368,8 +2403,23 @@ PEEK_OPACITY_SAMPLER = """() => {
 }"""
 
 
+def test_a_second_click_on_a_cards_toggle_inside_the_close_takes_the_close_back(harness):
+    errors = []
+    toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
+    page, section = close_during_a_fold(harness, "fold-undo", toggle, before_second=lambda page: page.on("pageerror", lambda e: errors.append(str(e))))
+    url = page.url
+    entries = page.evaluate("history.length")
+    page.wait_for_timeout(800)
+    expect(section).to_have_count(1)
+    assert section.evaluate("el => !el.hasAttribute('style') && !el.hasAttribute('data-fold')")
+    assert page.url == url and page.url.endswith("/?open=demo-1"), page.url
+    assert page.evaluate("history.length") == entries, "the undone close pushed a history entry"
+    assert not progress_bar_is_shown(page)
+    assert errors == [], errors
+
+
 def test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek(harness):
-    closers = (f"{SHADE_SECTION} a.close", 'section[data-part="running"] a[aria-label="Close Child log"]')
+    closers = (f"{SHADE_SECTION} a.close",)
     for number, second in enumerate(closers):
         page, section = close_during_a_fold(
             harness, f"fold-twice-tab-{number}", second, other_tab=True,
@@ -6490,6 +6540,8 @@ TESTS = [
     test_loading_older_history_adds_its_rows_in_one_draw_without_a_fade_or_slide,
     test_with_reduced_motion_history_rows_come_and_go_in_one_draw,
     test_the_last_history_row_leaves_before_the_none_yet_sentence_takes_its_place,
+    test_a_second_click_on_a_cards_toggle_while_its_open_is_fetching_drops_the_open,
+    test_a_second_click_on_a_cards_toggle_inside_the_close_takes_the_close_back,
 ]
 
 
