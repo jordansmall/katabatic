@@ -327,10 +327,30 @@ function waitOver(): void {
   draw();
 }
 
+// The Ledger address the latest click is bound for, until it is shown.
+let pending: string | null = null;
+
+/** Takes back the move still on its way: it gets a new move number, so the old one never commits, and nothing is pushed. */
+function undoMove(): void {
+  moves++;
+  pending = null;
+  waitOver();
+  // Drops the open's fetch; a close still drawing up is undone by its own move, which finds itself overtaken.
+  router.cancel();
+}
+
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
-// the history to; `null` is Back or Forward, which have already moved it.
-async function moveTo(path: PagePath, search: string, href: string | null, revealing = false): Promise<void> {
+// the history to; `null` is Back or Forward, which have already moved it. `undoes` is true only for a Running card's
+// toggle; a repeat of any other link to the address on its way (a History row's, a tab's, Close) leaves that move to run.
+async function moveTo(path: PagePath, search: string, href: string | null, revealing = false, undoes = false): Promise<void> {
+  // The card's links are drawn from what is shown, so while a move that opens or closes a Child is still on its way, a
+  // second click on the toggle names that same address again. It is the reader turning the Child back.
+  if (href !== null && path === '/' && shownPath === '/' && pending === search && differsOnlyInOpenChild(parseQuery(shownSearch), parseQuery(search))) {
+    if (undoes) undoMove();
+    return;
+  }
   const mine = ++moves;
+  pending = href !== null && path === '/' ? search : null;
   revealPending = false;
   waitStarted();
   // From one tab of a Child's logs to another is the same page: what is known of it is held before it is asked for.
@@ -340,6 +360,8 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   // A navigation put aside by a newer one leaves the wait to it.
   if (mine === moves) waitOver();
   if (arrival === null) return;
+  // Undone while it was answered: the router's own check cannot see an undo that asked it for nothing.
+  if (mine !== moves) return;
   // A list that could not be read is the browser's to try as an ordinary load; a Child that is not there is the app's to say.
   if (arrival.list.kind === 'refused' && !(childId(arrival.path) !== null && arrival.list.why === 'not-found')) {
     if (href === null) location.reload();
@@ -394,6 +416,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
     shownKey = keyOf(history.state);
   }
   shownSearch = search;
+  pending = null;
   if (arrival.path !== shownPath) {
     requests?.leave();
     pauses?.leave();
@@ -456,7 +479,7 @@ root?.addEventListener('click', (event) => {
   const link = movingLink(event.target);
   if (link === null) return;
   event.preventDefault();
-  void moveTo(link.path, link.search, `${link.path}${link.search}`, link.anchor.closest('[data-part="slots"]') !== null);
+  void moveTo(link.path, link.search, `${link.path}${link.search}`, link.anchor.closest('[data-part="slots"]') !== null, link.anchor.matches('a[data-toggle]'));
 });
 
 addEventListener('popstate', () => {
@@ -469,8 +492,11 @@ addEventListener('popstate', () => {
     return;
   }
   // Back or Forward to the page already on show (a quick Back then Forward, or a fragment move): nothing to fetch.
-  if (path === shownPath && location.search === shownSearch) router.cancel();
-  else void moveTo(path, location.search, null);
+  if (path === shownPath && location.search === shownSearch) {
+    router.cancel();
+    // A leftover pending address would make the next toggle click read as an undo.
+    pending = null;
+  } else void moveTo(path, location.search, null);
 });
 
 const REST_MS = 80;
