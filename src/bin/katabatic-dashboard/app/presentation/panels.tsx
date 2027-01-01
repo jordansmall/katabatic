@@ -28,7 +28,7 @@ export type PageValues = {
   projects: ProjectsPage | null;
   child: ChildPage | null;
   ledger: LedgerPage | null;
-  /** Asks for the next older page of History; stable, as the marker that holds it is set up once per load. */
+  /** Asks for the next older page of History or Events, whichever is on show; stable, as the marker that holds it is set up once per load. */
   onOlder: () => void;
   /** Only when the Dashboard offers actions and the page carries its token; `null` offers none. */
   requests: RequestsView | null;
@@ -44,7 +44,7 @@ export const panels = {
     place: 'chrome',
     draw: (v) => <Header header={v.header} notice={v.notice} updated={v.updated} onLook={v.onLook} onTheme={v.onTheme} />,
   },
-  events: { place: 'main', draw: (v) => <EventsPanel feed={v.feed} /> },
+  events: { place: 'main', draw: (v) => <EventsPanel feed={v.feed} onOlder={v.onOlder} /> },
   pool: { place: 'main', draw: (v) => <PoolPanel page={v.projects} /> },
   projects: { place: 'main', draw: (v) => <ProjectsPanel page={v.projects} requests={v.requests} /> },
   child: { place: 'main', draw: (v) => <ChildFactsPanel page={v.child} /> },
