@@ -890,6 +890,7 @@ fn events(state_root: &Path, query: &Query) -> Response {
     let page = match model.feed(
         FeedFilter::from_query(query),
         query.before(),
+        None,
         size,
         &projects,
     ) {
