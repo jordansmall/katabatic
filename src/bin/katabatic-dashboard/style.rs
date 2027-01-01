@@ -702,6 +702,34 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
 "
+,
+"/* PROTOTYPE peek fold: throwaway, never merge. */
+section[data-part=\"running\"] pre.peek[hidden] { display: none; }
+section[data-part=\"running\"] section[data-part=\"open-child\"].proto-tail { display: flex; flex-direction: column;
+  justify-content: flex-end; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#0000 0%, #000 27.5%, #000 100%); mask-image: linear-gradient(#0000 0%, #000 27.5%, #000 100%);
+  -webkit-mask-size: 100% 200%; mask-size: 100% 200%; -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  mask-position: 0 100%; }
+section[data-part=\"running\"] section[data-part=\"open-child\"].proto-tail > * { flex-shrink: 0; }
+.proto-switcher { position: fixed; bottom: 1rem; left: 50%; z-index: 10; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.5rem; border: 2px solid #ffd400;
+  border-radius: 999px; background: #111; color: #fff; font: 600 0.8125rem system-ui, sans-serif;
+  box-shadow: 0 4px 18px #0006; }
+.proto-switcher button { all: unset; width: 1.75rem; height: 1.75rem; border-radius: 50%; cursor: pointer;
+  font-size: 1.1rem; line-height: 1.75rem; text-align: center; }
+.proto-switcher button.proto-slow-toggle { width: auto; padding: 0 0.5rem; font-size: 0.75rem; border: 1px solid #555; border-radius: 999px; }
+.proto-switcher button[aria-pressed=\"true\"] { background: #ffd400; color: #111; }
+.proto-switcher button:hover, .proto-switcher button:focus-visible { background: #333; }
+.proto-switcher small { font-weight: 400; opacity: 0.8; }
+::view-transition-image-pair(proto-card) { overflow: hidden; }
+@media (prefers-reduced-motion: no-preference) {
+  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation-duration: 0.22s; }
+  :root.proto-slow::view-transition-group(*), :root.proto-slow::view-transition-old(*),
+  :root.proto-slow::view-transition-new(*) { animation-duration: 1.1s; }
+  :root.proto-slow section[data-part=\"open-child\"] { transition-duration: 1s; }
+}
+"
+
 );
 
 #[cfg(test)]

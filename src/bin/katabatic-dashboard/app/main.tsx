@@ -24,6 +24,7 @@ import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { shadeClose, shadeOpen } from './presentation/shade.ts';
+import { protoAfterDraw, protoClose, protoOpen } from './presentation/prototype-peek-fold.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -172,7 +173,7 @@ function draw(): void {
     const logs = root.querySelector<HTMLElement>(OPENED_LOGS);
     if (logs !== null) {
       opening = null;
-      void shadeOpen(logs);
+      protoOpen(logs, shadeOpen);
     }
   }
 }
@@ -355,7 +356,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
       ? root?.querySelector<HTMLElement>(OPENED_LOGS)
       : null;
   if (closing) {
-    await shadeClose(closing);
+    await protoClose(closing, shadeClose);
     if (mine !== moves) return;
   }
   // As it is now, not as it was fetched: it may have been brought up to date since.
@@ -405,6 +406,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   else if (arrivedChild !== null) poller.navigateChild(arrivedChild, arrival.list);
   // A move between tabs of one Child brings the very same answer, which tells no one; the query is what changed.
   draw();
+  protoAfterDraw();
   if (revealing) {
     // The Child's facts are asked for as the page moves, so the logs are usually drawn by a later answer, not this draw.
     revealPending = true;

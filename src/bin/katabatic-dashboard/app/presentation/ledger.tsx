@@ -271,7 +271,8 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
   return (
     <li data-colour={card.project.colour}>
       {body}
-      {card.peek !== null && !opened && <pre class="peek">{card.peek}</pre>}
+      {/* PROTOTYPE: kept mounted, hidden while open, so the fold variants can show it. */}
+      {card.peek !== null && <pre class="peek" hidden={opened}>{card.peek}</pre>}
       {abort.mark}
       {abort.dialog}
       {opened && <LogsPanel logs={logs} />}
