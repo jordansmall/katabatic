@@ -1596,15 +1596,19 @@ def test_opening_a_child_on_the_ledger_draws_its_logs_down_to_their_full_size(ha
     assert height == unshaded, f"shaded {height}, as loaded {unshaded}"
 
 
-def closing_shade(harness, name, closer):
-    """Opens the shade fixture's Child, lets that settle, clicks `closer`, and returns the shades recorded."""
-    root, _ = shade_fixture(harness, name)
+def closing_shade(harness, name, closer, peeked=True):
+    """Opens the shade fixture's Child, lets that settle, clicks `closer`, and returns the shades recorded.
+    With `peeked` the log has a peek for the close to end at; a blank log has none, and the close ends at nothing."""
+    text = "".join(f"line {n}\n" for n in range(40)) if peeked else "\n" * 40
+    root, _ = open_log_fixture(harness, name, text)
     url = harness.serve(root)
     page = harness.page(width=800, reduced_motion=False)
     page.goto(url + "/")
     page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
     section = page.locator(SHADE_SECTION)
-    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    expect(section.locator("pre[data-log]")).to_be_visible()
+    if peeked:
+        expect(section.locator("pre[data-log]")).to_contain_text("line 39")
     settled(page, STYLE_GONE)
     opened = section.evaluate("el => el.getBoundingClientRect().height")
 
@@ -1613,7 +1617,14 @@ def closing_shade(harness, name, closer):
     settled(page, "window.shadeEnded")
     expect(section).to_have_count(0)
     ended = page.evaluate("window.shadeHeight")
-    assert ended < opened / 2, f"the shade ended at {ended}, not well below the {opened} it was drawn up from"
+    if peeked:
+        peek = page.locator('section[data-part="running"] pre.peek')
+        expect(peek).to_be_visible()
+        height = peek.evaluate("el => el.getBoundingClientRect().height")
+        assert abs(ended - height) < 1, f"the shade ended at {ended}, not at the peek's {height}"
+    else:
+        assert page.locator('section[data-part="running"] pre.peek').count() == 0
+        assert ended < opened / 2, f"the shade ended at {ended}, not well below the {opened} it was drawn up from"
     return page.evaluate("window.shades")
 
 
@@ -1623,10 +1634,72 @@ def test_closing_a_child_on_the_ledger_draws_its_logs_up_before_they_are_removed
     assert {"type": "transitionend", "property": "height", "connected": True} in events, events
 
 
+def test_closing_a_running_card_with_no_peek_draws_its_logs_up_to_nothing(harness):
+    events = closing_shade(harness, "shade-no-peek", f"{SHADE_SECTION} a.close", peeked=False)
+    assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
+    assert {"type": "transitionend", "property": "height", "connected": True} in events, events
+
+
 def test_the_run_line_toggle_draws_the_open_logs_up_before_they_are_removed(harness):
     events = closing_shade(harness, "shade-toggle", 'section[data-part="running"] a[aria-label="Close Child log"]')
     assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
     assert {"type": "transitionend", "property": "height", "connected": True} in events, events
+
+
+FRAME_HEIGHTS = """() => {
+  window.frames = [];
+  window.sampling = true;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const sample = () => {
+    window.frames.push({
+      height: card.getBoundingClientRect().height,
+      logs: card.querySelector('section[data-part="open-child"]') !== null,
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def card_height_while_closing(harness, name, closer):
+    """Opens the shade fixture's Child, closes it with `closer`, and returns the card's height at every frame of the
+    close with the closed card's own height, measured after."""
+    root, _ = shade_fixture(harness, name)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+
+    page.evaluate(FRAME_HEIGHTS)
+    page.locator(closer).click()
+    expect(section).to_have_count(0)
+    expect(page.locator("section[data-part=\"running\"] pre.peek")).to_be_visible()
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.frames")
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    return frames, card.evaluate("el => el.getBoundingClientRect().height")
+
+
+def assert_never_under_the_closed_card_nor_rising(frames, closed):
+    heights = [f["height"] for f in frames]
+    assert any(f["logs"] for f in frames[1:]) and len(heights) > 5, frames
+    assert all(h >= closed - 0.5 for h in heights), (closed, heights)
+    assert all(b <= a + 0.05 for a, b in zip(heights, heights[1:])), heights
+
+
+def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
+    frames, closed = card_height_while_closing(harness, "fold-close", f"{SHADE_SECTION} a.close")
+    assert_never_under_the_closed_card_nor_rising(frames, closed)
+
+
+def test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card(harness):
+    frames, closed = card_height_while_closing(
+        harness, "fold-toggle", 'section[data-part="running"] a[aria-label="Close Child log"]'
+    )
+    assert_never_under_the_closed_card_nor_rising(frames, closed)
 
 
 def test_leaving_the_ledger_with_a_child_open_runs_no_transition(harness):
@@ -4471,6 +4544,9 @@ TESTS = [
     test_opening_a_child_on_the_ledger_draws_its_logs_down_to_their_full_size,
     test_closing_a_child_on_the_ledger_draws_its_logs_up_before_they_are_removed,
     test_the_run_line_toggle_draws_the_open_logs_up_before_they_are_removed,
+    test_closing_a_running_card_with_no_peek_draws_its_logs_up_to_nothing,
+    test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
+    test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
     test_leaving_the_ledger_with_a_child_open_runs_no_transition,
     test_a_refresh_with_the_ledgers_child_still_open_runs_no_transition,
     test_loading_the_ledger_with_a_child_open_runs_no_transition,
