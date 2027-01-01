@@ -4193,39 +4193,53 @@ instance to read what happened after a crash.
   and does the same as `Close`. Only the first row for the open Child draws
   them, so a Child recorded twice opens once, and no row does when the Child's
   Running card shows them. A finished Child's log that is pruned or missing
-  reads `pruned` or `missing`, as on its page. The filters and `Older` keep
+  reads `pruned` or `missing`, as on its page. The filters keep
   `open`, so the Child stays open across them and live updates. A Child
   whose `child-started` carries no `childId`, or whose identity is not plain,
   is not linked. A cell wraps its text rather than
   cutting it off, at every width, and on a page narrower than 40rem each row
   stacks its cells one to a line.
   History shows 100 Children by default; `size=<n>` asks for more, held to
-  1,000, and a `size` that is malformed, zero or absent means 100. When older
-  Children follow the page, an `Older` link below the rows goes to
-  `before=<id>`, the identity of the last Child shown, keeping every other
-  query parameter; the last page has none. A page starts at the Children after
-  that one in History's own order (newest finished first, ties in start
+  1,000, and a `size` that is malformed, zero or absent means 100. History
+  draws no `Older` link. An invisible marker after the last row starts a load
+  when it comes within about 400px of the view, and a reader who Tabs to the
+  last row brings it into view, so loads more the same way. A load asks for
+  the next older page, takes its last Child and puts `through=<id>` of that
+  Child in the address without adding a Back entry, so Back still leaves the
+  Ledger. History grows by the new rows in place, with one heading per day
+  however the rows were loaded, and focus, the scroll position and the open
+  Child stay where they are. One load runs at a time; a load that fails waits
+  one poll period before trying again, and an end that gave nothing is not
+  asked again. The depth loaded is held in the address, so live updates, a
+  reload, and Back and Forward keep the loaded rows. History ends with
+  `No older Child.` whenever nothing older remains. A page asked for with
+  `before=<id>`, the identity of a Child, starts at the Children after that
+  one in History's own order (newest finished first, ties in start
   order), leftover-closed Children included, and is read by that
   Child's finish and identity: a page costs the same at any depth, and does
   not shift as new Children finishing land on top. A `before`
   that is not a canonical lower-case UUIDv7, or names no Child History would
   list (an event, a running Child, a Child it does not list), is ignored and
   the first page is shown. A known `before` with nothing older shows
-  `No older Child.` and a `Newest` link to the first page. The Ledger also
+  `No older Child.` and a `Newest` link to the first page, so a `before` in an
+  old bookmark still works. The Ledger also
   takes `through=<id>`: History then renders from the newest finished Child (or
   from just past `before`) down to and including that Child in finish order,
-  whatever `size` says, with one heading per day. Its depth is held to 1,000 Children: past that History
-  renders the first 1,000 and says `History shows at most 1000 Children at
-  once.`, the `Older` link still below. A `through` that is not a canonical
+  whatever `size` says, with one heading per day. Its depth is held to 1,000
+  Children: past that History renders the first 1,000 and ends with `History
+  shows at most 1000 Children at once.` in place of `No older Child.`, and
+  nothing further loads. The cap is a hard end on the Ledger; Children past it
+  stay reachable through History's filters and the Events page. A `through`
+  that is not a canonical
   lower-case UUIDv7 is ignored. One naming no Child History shows (an id
   with no row, or a running Child) runs to that depth of 1,000 with no Child
   to stop at, as every Child past a pruned one is gone too. One that
   finished later than every Child the page would show is dropped: the page
   is one of `size`.
-  With `through` and nothing older, History ends with `No older Child.`. The
-  `Older` link drops `through`. The same `size` and
+  The same `size` and
   `before` rules hold on `/events`, where `before` is an event's `id` in
-  `events_v1`; `/events` has no `through`. An Events database that is
+  `events_v1`; `/events` has no `through` and keeps its `Older` link. An
+  Events database that is
   missing, cannot be opened or read, or lacks its views is explained in place
   of the rows, and the status file's parts still show; Running (after its
   cards) and Last 24 hours explain it the same way, each in its own place.
@@ -4235,9 +4249,9 @@ instance to read what happened after a crash.
   on each Running card when actions are on (see below). It asks for the Live
   view about once a second while the tab is
   visible, and for History, with the `ETag` it holds, only when Live's
-  `versions.history` moves or its query changes. History's filters and
-  `Older` move the page in place (below), and each shows a new page rather
-  than adding rows to the one on show. Times are in the browser's own time
+  `versions.history` moves or its query changes. History's filters
+  move the page in place (below) and show a new page, while scrolling adds
+  older rows to the one on show (above). Times are in the browser's own time
   zone. `/projects`, whether actions are on or off, is the app's page, like
   `/events`: drawn from Panels registered by name, from the
   Live view and the Projects facts, both served inside the page so the first
@@ -5239,7 +5253,8 @@ timed refresh, that a refresh leaves unchanged cards and rows alone while their
 siblings change, that a Child starting or finishing inserts or removes only its
 own Running card, that a Slot taken and freed replaces only its own card, that
 a Running card whose log changes does not fade, that a Running card's link
-covers its line and not its peek, that `Older` pages History in place, that a
+covers its line and not its peek, that History loads older Children as the
+reader scrolls, that a
 Running card opens its Child's logs beneath it without a reload and `Close` or
 the card's link shuts them, that opening and closing them draw like a shade
 while a refresh, a move off the Ledger, a page loaded with a Child open or
