@@ -125,11 +125,13 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   };
   // Text arriving under the grow moves the target.
   const growth = new MutationObserver(() => {
-    logs.style.height = px(target());
+    // A close that came meanwhile holds the height it froze.
+    if (logs.hasAttribute('data-grow')) logs.style.height = px(target());
   });
   // The log view's scroll height changes as its padding moves, so the newest lines are held in view on every frame.
   let frame = 0;
   const follow = (): void => {
+    if (!logs.hasAttribute('data-grow')) return;
     pin();
     frame = requestAnimationFrame(follow);
   };
@@ -147,7 +149,10 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   pin();
 }
 
-/** The stylesheet's `seconds` is the ceiling's base, so a transition that never ends cannot hold the Panel's tidying. */
+/**
+ * Resolves once every CSS transition under `root` has finished, a close's after a freeze too, or at a ceiling from
+ * `seconds`, so a transition that never ends cannot hold the tidying.
+ */
 async function transitionsEnd(root: HTMLElement, seconds: number): Promise<void> {
   let ceiling: ReturnType<typeof setTimeout> | undefined;
   const late = new Promise<void>((resolve) => {
@@ -195,9 +200,11 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     await shadeClose(logs);
     return noop;
   }
-  // A close already under way is not folded a second time; an inline style also marks a Panel still drawing open,
-  // which is swapped undrawn, as shadeClose does.
-  if (logs.hasAttribute('data-fold') || logs.hasAttribute('style')) return noop;
+  const growing = logs.hasAttribute('data-grow');
+  // A close already under way is not folded a second time; an inline style also marks a Panel still drawing open
+  // by `shadeOpen`, which is swapped undrawn, as shadeClose does. One drawing open by `foldOpen` is frozen where it is.
+  if (logs.hasAttribute('data-fold') || (!growing && logs.hasAttribute('style'))) return noop;
+  if (growing) freeze(logs);
 
   const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
@@ -338,4 +345,27 @@ async function crossfade(logs: HTMLElement, peek: HTMLElement): Promise<void> {
   peek.style.opacity = '1';
   logs.style.opacity = '0';
   await faded;
+}
+
+/**
+ * Takes a Panel over from the open still drawing it: every moving value is held inline where it is this frame, the
+ * transitions are stopped, and `data-grow` goes, which is what keeps the open from tidying the Panel mid-close.
+ */
+function freeze(logs: HTMLElement): void {
+  // Read first: `commitStyles` leaves a transition's end value inline, so the values are set by hand once it is cancelled.
+  const held: Array<[HTMLElement, string, string]> = [];
+  for (const a of logs.getAnimations({ subtree: true })) {
+    const target = a instanceof CSSTransition && a.effect instanceof KeyframeEffect ? a.effect.target : null;
+    if (a instanceof CSSTransition && target instanceof HTMLElement) {
+      held.push([target, a.transitionProperty, getComputedStyle(target).getPropertyValue(a.transitionProperty)]);
+    }
+    a.cancel();
+  }
+  // Laid out with transitions off, or setting a value starts a transition from the end the cancel left behind.
+  const els = new Set(held.map(([el]) => el));
+  for (const el of els) el.style.transition = 'none';
+  logs.removeAttribute('data-grow');
+  for (const [el, name, value] of held) el.style.setProperty(name, value);
+  void logs.offsetHeight;
+  for (const el of els) el.style.transition = '';
 }
