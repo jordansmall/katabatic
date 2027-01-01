@@ -1,6 +1,6 @@
 // A shade's inline style lasts only for its duration: a leftover height would hold the section at that size as
 // its log grows. Chromium keeps `style=""` after a bare removeAttribute unless the attribute is read first.
-function unstyle(el: HTMLElement): void {
+export function unstyle(el: HTMLElement): void {
   el.getAttribute('style');
   el.removeAttribute('style');
 }

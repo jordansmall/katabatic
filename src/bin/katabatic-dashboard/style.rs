@@ -700,6 +700,32 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
 /* The peek's own display beats the browser's hidden style, so hidden needs its say here. */
 section[data-part=\"running\"] pre.peek[hidden] { display: none; }
+/* An open Running card's Panel closing onto its peek (fold.ts): a bottom-anchored column, so the shrinking top
+   clips the oldest lines first. The mask is twice the Panel's height, so its position carries the peek's top fade:
+   at `0 100%` the visible half is opaque, at `0 0` it covers the box as the peek's own gradient does. */
+section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] {
+  display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden;
+  -webkit-mask-image: linear-gradient(#0000, #000 27.5%); mask-image: linear-gradient(#0000, #000 27.5%);
+  -webkit-mask-size: 100% 200%; mask-size: 100% 200%;
+  -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
+  -webkit-mask-position: 0 100%; mask-position: 0 100%; }
+section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] > * { flex-shrink: 0; }
+/* The Readable tab's entries colour themselves by kind; while folding they all take the peek's muted look. */
+section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] > li[data-kind] {
+  color: var(--muted); }
+@media (prefers-reduced-motion: no-preference) {
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] {
+    transition: height 0.26s cubic-bezier(0.3, 0, 0.2, 1), padding-bottom 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      color 0.26s cubic-bezier(0.3, 0, 0.2, 1), mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      -webkit-mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] pre[data-log],
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] {
+    transition: padding 0.26s cubic-bezier(0.3, 0, 0.2, 1), border-width 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      border-color 0.26s cubic-bezier(0.3, 0, 0.2, 1), background-color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] > li[data-kind] {
+    transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] .tabs { transition: opacity 0.12s ease-in; }
+}
 .progress { position: fixed; top: 0; left: 0; right: 0; z-index: 3; height: 3px;
   background: var(--text); pointer-events: none; }
 /* Only here, so reduced motion leaves no animation to wait for. */
@@ -1240,6 +1266,53 @@ mod tests {
         assert!(selected.contains("position: relative"), "{selected}");
         let strip = rule_at("section[data-part=\"open-child\"] ul[aria-label=\"Logs\"] {");
         assert!(strip.contains("margin-bottom: -1px"), "{strip}");
+    }
+
+    #[test]
+    fn the_fold_onto_the_peek_lays_out_always_and_takes_its_durations_only_under_the_motion_check()
+    {
+        let fold = "section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold]";
+        let layout = rule_at(&format!("{fold} {{"));
+        for wanted in [
+            "justify-content: flex-end",
+            "overflow: hidden",
+            "mask-image: linear-gradient(#0000, #000 27.5%)",
+            "mask-size: 100% 200%",
+            "mask-position: 0 100%",
+        ] {
+            assert!(layout.contains(wanted), "{wanted}: {layout}");
+        }
+        assert!(!layout.contains("transition"), "{layout}");
+
+        // The Readable tab's entries set their own colours, so they take the peek's muted look by a rule of their own.
+        let entry = format!("{fold} ol[data-readable] > li[data-kind]");
+        let muted = rule_at(&format!("{entry} {{"));
+        assert!(muted.contains("color: var(--muted)"), "{muted}");
+        assert!(!muted.contains("transition"), "{muted}");
+
+        let motion = "@media (prefers-reduced-motion: no-preference) {";
+        let mut timed = 0;
+        for (at, _) in STYLE.match_indices("0.26s cubic-bezier(0.3, 0, 0.2, 1)") {
+            let opened = STYLE[..at].rfind(motion).expect("a motion check before");
+            assert!(
+                !STYLE[opened..at].contains("\n}\n"),
+                "the fold's duration outside the motion check: {}",
+                &STYLE[at..at + 60]
+            );
+            // Only the fold's own rules are counted, so an unrelated rule may share the timing.
+            let block = STYLE[..at].rfind('{').expect("a rule around it");
+            let start = STYLE[..block].rfind(['{', '}']).map_or(0, |i| i + 1);
+            if STYLE[start..block].contains("[data-fold]") {
+                timed += 1;
+            }
+        }
+        // Shrink, padding, colour and mask on the Panel; padding, border width and colour, and background on the log
+        // view; then the colour of the Readable entries.
+        assert_eq!(timed, 10);
+        assert!(STYLE.contains(&format!(
+            "{entry} {{\n    transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }}"
+        )));
+        assert!(STYLE.contains("[data-fold] .tabs { transition: opacity 0.12s ease-in; }"));
     }
 
     #[test]

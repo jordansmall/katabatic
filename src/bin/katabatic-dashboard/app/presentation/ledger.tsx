@@ -335,15 +335,16 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
       </a>
     );
   }
-  // The open logs show what the peek would, so it stays mounted but hidden: the close measures it, and it is not read twice. `logs` and the old query last through the fold-up, so it shows again after it.
+  // The open logs show what the peek would, so it stays mounted but hidden: the close measures it, and it is not
+  // read twice. `logs` and the old query last through the fold-up, so it shows again after it.
   const opened = card.log?.shown === true && logs !== null;
   return (
     <li data-colour={card.project.colour}>
       {body}
       {card.peek !== null && <pre class="peek" hidden={opened}>{card.peek}</pre>}
+      {opened && <LogsPanel logs={logs} />}
       {abort.mark}
       {abort.dialog}
-      {opened && <LogsPanel logs={logs} />}
     </li>
   );
 }

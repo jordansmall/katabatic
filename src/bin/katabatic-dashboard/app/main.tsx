@@ -23,7 +23,8 @@ import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
-import { shadeClose, shadeOpen } from './presentation/shade.ts';
+import { foldClose } from './presentation/fold.ts';
+import { shadeOpen } from './presentation/shade.ts';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -355,8 +356,11 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
       ? root?.querySelector<HTMLElement>(OPENED_LOGS)
       : null;
   if (closing) {
-    await shadeClose(closing);
-    if (mine !== moves) return;
+    const undo = await foldClose(closing);
+    if (mine !== moves) {
+      undo();
+      return;
+    }
   }
   // As it is now, not as it was fetched: it may have been brought up to date since.
   if (shownPath !== null) {
