@@ -421,15 +421,21 @@ mod tests {
 
     #[test]
     fn the_probe_does_not_inherit_descriptors_that_cross_an_exec() {
-        use std::os::fd::AsRawFd;
-        let held = std::fs::File::open("/dev/null").unwrap();
-        let fd = held.as_raw_fd();
-        // SAFETY: `fd` is open for as long as `held` is.
-        unsafe { libc::fcntl(fd, libc::F_SETFD, 0) };
+        use std::os::fd::{AsRawFd, FromRawFd};
+        let opened = std::fs::File::open("/dev/null").unwrap();
+        // Above 255: dash keeps its script on fd 10 and bash on 255, so a held fd there would
+        // collide with the shell's own script fd.
+        // SAFETY: `opened` is open; F_DUPFD returns a new inheritable descriptor or -1.
+        let fd = unsafe { libc::fcntl(opened.as_raw_fd(), libc::F_DUPFD, 300) };
+        assert_ne!(fd, -1, "F_DUPFD to 300+: {}", io::Error::last_os_error());
+        // SAFETY: `fd` is a fresh descriptor nothing else owns.
+        let _held = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+        drop(opened);
         // Exits 0 only when the descriptor is not there.
         let build = build_with("probe-inherits", &format!("! [ -e /dev/fd/{fd} ]"));
         assert_eq!(takes_up_children(&build), Some(true));
         // Still open here, as the exec that forwards it needs.
+        // SAFETY: `_held` keeps `fd` open; F_GETFD only reads its flags.
         let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
         assert_eq!(flags & libc::FD_CLOEXEC, 0);
         std::fs::remove_dir_all(&build).unwrap();
