@@ -101,6 +101,8 @@ export type HistoryView = {
   capped: string | null;
   /** Said at the end of History, when no Child is older than the last one shown. */
   noOlder: string | null;
+  /** The last Child shown while an older page may still be loaded beneath it, else `null`; it changes with each load. */
+  loadBelow: string | null;
 };
 
 const VERDICTS: Record<string, Settle> = { recommend: 'success', unclear: 'warning', reject: 'muted' };
@@ -264,6 +266,7 @@ export function historyView(page: History, query: PageQuery, now: number, zone?:
     days: daysOf(placed, now, zone),
     capped: page.capped ? `History shows at most ${page.cap} Children at once.` : null,
     noOlder: page.older === null && page.rows.some((row) => row.row === 'child') ? 'No older Child.' : null,
+    loadBelow: mayLoadOlder(page) ? nextThrough(page) : null,
   };
 }
 

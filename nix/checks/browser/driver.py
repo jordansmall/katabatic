@@ -322,34 +322,66 @@ def test_the_apps_ledger_has_one_top_level_heading_and_named_sections_at_320_pix
 HISTORY_TIMES = """() => [...document.querySelectorAll('section[data-part="history"] li time')]
     .map((el) => el.getAttribute('datetime'))"""
 
+# Every address the app writes into the history, and how, so a load is seen to add no entry. A write with no
+# address only keeps the scroll position in the state, as scrolling rests, and is left out.
+RECORD_ADDRESS_WRITES = """() => {
+    window.__writes = [];
+    for (const method of ['pushState', 'replaceState']) {
+        const original = history[method].bind(history);
+        history[method] = (state, title, href) => {
+            if (href != null) window.__writes.push([method, String(href)]);
+            return original(state, title, href);
+        };
+    }
+}"""
 
-def test_the_apps_ledger_pages_older_history_in_place(harness):
+
+def test_the_apps_ledger_loads_older_history_as_the_end_nears_the_view(harness):
     root = harness.state_root("ledger-older")
     seeded_history(root, 8)
     url = harness.serve(root)
     page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
     page.goto(url + "/?size=3")
-    older = page.locator('section[data-part="history"] a[data-older]')
-    expect(older).to_have_count(1)
-    first = ["2026-01-01T08:30:00Z", "2026-01-01T07:30:00Z", "2026-01-01T06:30:00Z"]
-    assert page.evaluate(HISTORY_TIMES) == first
-    page.evaluate("window.__marker = 'same document'")
-
-    older.click()
-    expect(page).to_have_url(url + f"/?size=3&before={child_id(6)}")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(3)
     assert page.evaluate(HISTORY_TIMES) == [
-        "2026-01-01T05:30:00Z", "2026-01-01T04:30:00Z", "2026-01-01T03:30:00Z",
+        "2026-01-01T08:30:00Z", "2026-01-01T07:30:00Z", "2026-01-01T06:30:00Z",
     ]
-    older.click()
-    expect(older).to_have_count(0)
-    assert page.evaluate(HISTORY_TIMES) == ["2026-01-01T02:30:00Z", "2026-01-01T01:30:00Z"]
+    expect(history_section.locator("a[data-older]")).to_have_count(0)
+    expect(history_section).not_to_contain_text("No older Child.")
+    page.evaluate("window.__marker = 'same document'")
+    page.evaluate(RECORD_ADDRESS_WRITES)
+    entries = page.evaluate("history.length")
+
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("li")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
+    assert len(page.evaluate(HISTORY_TIMES)) == 8
+    assert page.evaluate(HISTORY_TIMES)[-1] == "2026-01-01T01:30:00Z"
+    expect(page).to_have_url(url + f"/?size=3&through={child_id(1)}")
+    assert page.evaluate("window.__writes") == [
+        ["replaceState", f"{url}/?size=3&through={child_id(3)}"],
+        ["replaceState", f"{url}/?size=3&through={child_id(1)}"],
+    ], page.evaluate("window.__writes")
+    assert page.evaluate("history.length") == entries, "a load added a history entry"
     assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
 
+    page.reload()
+    expect(history_section.locator("li")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
+
+    page.evaluate("window.__marker = 'same document'")
+    history_section.get_by_role("link", name="All events").click()
+    expect(page).to_have_url(url + "/events")
     page.go_back()
+    expect(page).to_have_url(url + f"/?size=3&through={child_id(1)}")
+    expect(history_section.locator("li")).to_have_count(8)
+    page.go_forward()
+    expect(page).to_have_url(url + "/events")
     page.go_back()
-    expect(page).to_have_url(url + "/?size=3")
-    expect(older).to_have_count(1)
-    assert page.evaluate(HISTORY_TIMES) == first
+    expect(history_section.locator("li")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
     assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
 
 
@@ -3683,7 +3715,7 @@ TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
     test_the_apps_ledger_has_one_top_level_heading_and_named_sections_at_320_pixels,
-    test_the_apps_ledger_pages_older_history_in_place,
+    test_the_apps_ledger_loads_older_history_as_the_end_nears_the_view,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
     test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed,

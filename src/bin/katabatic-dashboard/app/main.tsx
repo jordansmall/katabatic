@@ -16,7 +16,7 @@ import type { PauseAction, RequestKind } from './meaning/actions.ts';
 import { appearance, rootAttributes, type Theme } from './meaning/appearance.ts';
 import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { openedChild } from './meaning/ledger.ts';
-import { differsOnlyInOpenChild, parseQuery, rawQuery } from './meaning/query.ts';
+import { differsOnlyInOpenChild, parseQuery, rawQuery, type PageQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
@@ -61,6 +61,18 @@ const visible = (): boolean => document.visibilityState === 'visible';
 const reloadKey = 'katabatic-reloaded-from';
 const ownBuild = document.documentElement.dataset.build ?? null;
 
+// A deeper History is written into the address in place, never pushed, so Back still leaves the Ledger. `shownSearch`
+// follows it, or the popstate to this entry would look like a move to another page.
+function deepened(next: PageQuery): void {
+  const url = new URL(location.href);
+  url.search = `${rawQuery(location.search).with('through', next.get('through'))}`;
+  history.replaceState(history.state, '', url.href);
+  query = parseQuery(location.search);
+  shownSearch = location.search;
+}
+
+const loadOlder = (): void => poller.loadOlder();
+
 const poller = createPoller({
   query,
   timer: { set: (fn, ms) => setTimeout(fn, ms), clear: (handle) => clearTimeout(handle as number) },
@@ -77,6 +89,7 @@ const poller = createPoller({
   // On the Ledger the open Child is asked for by the first round only when the page carried none.
   wantsChild: bootChild ?? openedOnLedger ?? undefined,
   wantsHistory: shownPath === '/',
+  deepened,
 });
 
 // A page served without the token has no actions to offer: the server would refuse each of them.
@@ -133,6 +146,7 @@ function draw(): void {
           updated: view.updated,
           onLook: chooseLook,
           onTheme: chooseTheme,
+          onOlder: loadOlder,
           feed: view.feed,
           projects: view.projects,
           child: view.child,

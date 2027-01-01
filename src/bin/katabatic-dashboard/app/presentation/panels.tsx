@@ -28,6 +28,8 @@ export type PageValues = {
   projects: ProjectsPage | null;
   child: ChildPage | null;
   ledger: LedgerPage | null;
+  /** Asks for the next older page of History; stable, as the marker that holds it is set up once per load. */
+  onOlder: () => void;
   /** Only when the Dashboard offers actions and the page carries its token; `null` offers none. */
   requests: RequestsView | null;
   /** Whether the bar for a wait on a page is drawn. */
@@ -53,7 +55,7 @@ export const panels = {
   projectLines: { place: 'main', draw: (v) => <ProjectLinesPanel page={v.ledger} /> },
   last24: { place: 'main', draw: (v) => <UsagePanel page={v.ledger} /> },
   running: { place: 'main', draw: (v) => <RunningPanel page={v.ledger} requests={v.requests} /> },
-  history: { place: 'main', draw: (v) => <HistoryPanel page={v.ledger} /> },
+  history: { place: 'main', draw: (v) => <HistoryPanel page={v.ledger} onOlder={v.onOlder} /> },
   progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
 } satisfies Record<string, Panel>;
 
