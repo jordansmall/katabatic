@@ -2672,6 +2672,16 @@ def test_an_open_event_row_and_a_focused_link_survive_a_live_update(harness):
     assert focused == ["a", href, True], focused
 
 
+def keep_the_events_feed_clear_of_the_marker(page, height=1500):
+    """Makes each Events row `height` px tall, so a first page of a few rows still ends well below the window: the
+    feed loads older events when its end comes within 400 px of the view, which a short page of rows always does."""
+    page.add_init_script(
+        "const sheet = new CSSStyleSheet();"
+        f"sheet.replaceSync('section[data-part=\"events\"] li.event {{ min-height: {height}px }}');"
+        "document.adoptedStyleSheets = [sheet];"
+    )
+
+
 def hold_list_requests(page):
     """Holds each request for the Events list until released; returns the held routes, oldest first."""
     held = []
@@ -2694,7 +2704,7 @@ def event_stamps(page):
     )
 
 
-def test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_reload(harness):
+def test_following_a_filter_moves_the_events_page_without_a_reload(harness):
     root = harness.state_root("events-moves")
     box_built(root, child_id(1), "2026-01-02T10:00:00Z")
     box_built(root, child_id(2), "2026-01-02T11:00:00Z")
@@ -2702,6 +2712,7 @@ def test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_re
     box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -2726,12 +2737,180 @@ def test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_re
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
     expect(filters.get_by_role("link", name="demo", exact=True)).to_have_attribute("aria-current", "true")
 
-    page.get_by_role("link", name="Older", exact=True).click()
-    expect(rows.first.locator("time")).to_have_attribute("datetime", "2026-01-02T10:00:00Z")
-    assert event_stamps(page) == ["2026-01-02T10:00:00Z"]
-    assert page.url.startswith(url + "/events?size=2&project=demo&before="), page.url
-    assert page.evaluate("window.__marker") == "same document", "the page reloaded"
+
+def seeded_events(root, count):
+    """`count` box-built events numbered 1 to N, each a minute after the one before; the newest is listed first."""
+    start = datetime(2026, 1, 2, 10, 0, tzinfo=timezone.utc)
+    for number in range(1, count + 1):
+        box_built(root, child_id(number), (start + timedelta(minutes=number)).strftime("%Y-%m-%dT%H:%M:%SZ"))
+
+
+def events_asks(page):
+    """The addresses the page asks of the Events list, in order."""
+    asks = []
+    page.on("request", lambda request: "/api/v0/events" in request.url and asks.append(request.url))
+    return asks
+
+
+def older_event_asks(asks):
+    return [url for url in asks if re.search(r"[?&](before|through)=", url)]
+
+
+def events_page_at(harness, name, count, query="size=20"):
+    """The Events page over `count` events, in a short window, with its first page drawn and nothing older asked."""
+    root = harness.state_root(name)
+    seeded_events(root, count)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    asks = events_asks(page)
+    page.goto(url + f"/events?{query}")
+    feed_has_come(page)
+    rows = page.locator('section[data-part="events"] li.event')
+    expect(rows).to_have_count(int(re.search(r"size=(\d+)", query).group(1)))
+    page.wait_for_timeout(500)
+    assert older_event_asks(asks) == [], "the first page was short of the window, so an older one was asked at once"
+    return root, url, page, rows, asks
+
+
+def scroll_to_the_end(page):
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+
+
+def test_scrolling_to_the_end_of_the_events_feed_loads_older_events_in_place(harness):
+    root, url, page, rows, asks = events_page_at(harness, "events-older", 60)
+    assert event_stamps(page)[0] == "2026-01-02T11:00:00Z"
     expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
+    page.evaluate("window.__marker = 'same document'")
+    entries = page.evaluate("history.length")
+
+    scroll_to_the_end(page)
+    expect(rows).to_have_count(40)
+    stamps = event_stamps(page)
+    assert stamps == sorted(stamps, reverse=True) and len(set(stamps)) == 40, stamps
+    assert stamps[0] == "2026-01-02T11:00:00Z" and stamps[-1] == "2026-01-02T10:21:00Z", stamps
+    expect(page).to_have_url(url + f"/events?size=20&through={child_id(21)}")
+    assert page.evaluate("history.length") == entries, "a load added a history entry"
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+    expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
+    # The poller asks for the cursor, then runs `through` the last event of what it got.
+    asked = older_event_asks(asks)
+    assert [re.search(r"[?&](before|through)=", ask).group(1) for ask in asked] == ["before", "through"], asked
+
+
+def test_loaded_events_survive_a_live_update_a_reload_and_back_then_forward(harness):
+    root, url, page, rows, asks = events_page_at(harness, "events-older-survive", 60)
+    scroll_to_the_end(page)
+    expect(rows).to_have_count(40)
+    through = url + f"/events?size=20&through={child_id(21)}"
+    expect(page).to_have_url(through)
+    page.evaluate("window.__marker = 'same document'")
+
+    box_built(root, child_id(61), "2026-01-02T12:00:00Z")
+    expect(rows).to_have_count(41, timeout=10_000)
+    stamps = event_stamps(page)
+    assert stamps[0] == "2026-01-02T12:00:00Z" and stamps[-1] == "2026-01-02T10:21:00Z", stamps
+    assert page.url == through, page.url
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+
+    page.reload()
+    feed_has_come(page)
+    expect(rows).to_have_count(41)
+    assert page.url == through, page.url
+    assert event_stamps(page)[-1] == "2026-01-02T10:21:00Z"
+
+    page.locator("header nav").get_by_role("link", name="Projects", exact=True).click()
+    page.wait_for_url(url + "/projects")
+    page.go_back()
+    expect(rows).to_have_count(41)
+    assert page.url == through, page.url
+    assert event_stamps(page)[-1] == "2026-01-02T10:21:00Z"
+    page.go_forward()
+    page.wait_for_url(url + "/projects")
+    page.go_back()
+    expect(rows).to_have_count(41)
+    assert page.url == through, page.url
+
+
+def test_a_filter_link_on_a_deeper_events_feed_starts_from_the_newest(harness):
+    root, url, page, rows, asks = events_page_at(harness, "events-older-filter", 60)
+    scroll_to_the_end(page)
+    expect(rows).to_have_count(40)
+    expect(page).to_have_url(url + f"/events?size=20&through={child_id(21)}")
+    page.evaluate("window.__marker = 'same document'")
+
+    filters = page.locator('main nav[aria-label="Filter events"]')
+    filters.get_by_role("link", name="demo", exact=True).click()
+    expect(filters.get_by_role("link", name="demo", exact=True)).to_have_attribute("aria-current", "true")
+    expect(rows).to_have_count(20)
+    assert page.url == url + "/events?size=20&project=demo", page.url
+    assert event_stamps(page)[0] == "2026-01-02T11:00:00Z"
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+    assert not any("through=" in ask for ask in asks[-1:]), asks[-1:]
+
+
+def test_the_end_of_the_events_feed_says_no_older_events_and_asks_no_more(harness):
+    root, url, page, rows, asks = events_page_at(harness, "events-older-end", 45)
+    events_section = page.locator('section[data-part="events"]')
+    expect(events_section.locator("[data-load-older]")).to_have_count(1)
+    scroll_to_the_end(page)
+    expect(rows).to_have_count(40)
+    scroll_to_the_end(page)
+    expect(rows).to_have_count(45)
+    expect(events_section).to_contain_text("No older events.")
+    expect(events_section.locator("[data-load-older]")).to_have_count(0)
+
+    settled = len(older_event_asks(asks))
+    page.evaluate("scrollTo(0, 0)")
+    scroll_to_the_end(page)
+    page.wait_for_timeout(2500)
+    assert len(older_event_asks(asks)) == settled, older_event_asks(asks)[settled:]
+    expect(rows).to_have_count(45)
+
+
+def test_an_events_feed_that_reaches_its_cap_says_so_and_asks_no_more(harness):
+    root, url, page, rows, asks = events_page_at(harness, "events-older-cap", 1001, "size=1000")
+    events_section = page.locator('section[data-part="events"]')
+    expect(events_section.locator("p[data-capped]")).to_have_count(0)
+    # One event is behind the first page, so its load is the one that reaches the cap. That load answers and redraws
+    # all 1000 rows, which outlasts the default wait on a loaded runner.
+    scroll_to_the_end(page)
+    expect(events_section.locator("p[data-capped]")).to_have_text(
+        "Events shows at most 1000 events at once.", timeout=20_000
+    )
+    expect(events_section).not_to_contain_text("No older events.")
+    expect(events_section.locator("[data-load-older]")).to_have_count(0)
+    expect(page.locator('[aria-live="polite"]')).to_have_text("Events shows at most 1000 events at once.")
+
+    settled = len(older_event_asks(asks))
+    page.evaluate("scrollTo(0, 0)")
+    scroll_to_the_end(page)
+    page.wait_for_timeout(2500)
+    assert len(older_event_asks(asks)) == settled, older_event_asks(asks)[settled:]
+    expect(rows).to_have_count(1000)
+
+
+def test_an_older_events_load_is_announced_politely_outside_the_app(harness):
+    # (events seeded, events said to be loaded). The last load is far enough from the end that the next does not
+    # follow at once, so only the count is said.
+    for name, count, said in (
+        ("events-announce-one", 21, "Loaded 1 older event. No older events."),
+        ("events-announce-many", 23, "Loaded 3 older events. No older events."),
+        ("events-announce-more", 60, "Loaded 20 older events."),
+    ):
+        root, url, page, rows, asks = events_page_at(harness, name, count)
+        region = page.locator('[aria-live="polite"]')
+        expect(region).to_have_count(1)
+        expect(region).to_have_text("")
+        assert region.evaluate("el => el.parentElement === document.body && !el.closest('#app')")
+
+        scroll_to_the_end(page)
+        expect(rows).to_have_count(min(count, 40))
+        expect(region).to_have_text(said)
+        expect(region).to_have_class("visually-hidden")
+        page.wait_for_timeout(500)
+        expect(rows).to_have_count(min(count, 40))
+        expect(region).to_have_text(said)
 
 
 def list_requests(page):
@@ -2752,6 +2931,7 @@ def test_back_and_forward_show_a_still_current_events_page_at_once(harness):
     box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -2786,6 +2966,7 @@ def test_back_to_an_events_page_whose_version_has_moved_waits_for_its_fresh_copy
     box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -2817,20 +2998,28 @@ def test_back_to_an_events_page_whose_version_has_moved_waits_for_its_fresh_copy
 def test_back_restores_the_scroll_position_the_events_page_was_left_at(harness):
     root = harness.state_root("events-back-scroll")
     for n in range(1, 15):
-        box_built(root, child_id(n), f"2026-01-02T{10 + n // 60:02d}:{n % 60:02d}:00Z")
+        box_built(
+            root, child_id(n), f"2026-01-02T{10 + n // 60:02d}:{n % 60:02d}:00Z",
+            project="another-project" if n <= 4 else "demo",
+        )
     url = harness.serve(root)
     page = harness.page(width=800)
     page.set_viewport_size({"width": 800, "height": 300})
+    keep_the_events_feed_clear_of_the_marker(page, height=600)
     page.goto(url + "/events?size=10")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
     expect(rows).to_have_count(10)
     page.evaluate("window.__marker = 'same document'")
-    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    # Far enough down to be past the few rows the filtered page has, yet well short of the end of this one.
+    page.evaluate("scrollTo(0, 3000)")
     left_at = page.evaluate("scrollY")
-    assert left_at > 0, left_at
+    assert left_at == 3000, left_at
 
-    page.get_by_role("link", name="Older", exact=True).click()
+    # Clicked by script, as the link is at the top and a click by hand would scroll there first.
+    page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="another-project", exact=True).evaluate(
+        "link => link.click()"
+    )
     expect(rows.first.locator("time")).to_have_attribute("datetime", "2026-01-02T10:04:00Z")
     assert page.evaluate("scrollY") == 0
 
@@ -2858,6 +3047,7 @@ def test_going_back_and_at_once_forward_leaves_the_events_page_on_show_where_it_
     box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -2893,6 +3083,7 @@ def test_following_the_events_link_from_the_events_page_adds_no_history_entry(ha
     url = harness.serve(root)
     page = harness.page(width=800)
     page.set_viewport_size({"width": 800, "height": 300})
+    keep_the_events_feed_clear_of_the_marker(page, height=600)
     page.goto(url + "/events?size=10")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -2936,12 +3127,13 @@ def test_a_reloaded_events_page_returns_to_where_it_was_scrolled(harness):
     url = harness.serve(root)
     page = harness.page(width=800)
     page.set_viewport_size({"width": 800, "height": 300})
+    keep_the_events_feed_clear_of_the_marker(page, height=600)
     page.goto(url + "/events?size=10")
     feed_has_come(page)
     expect(page.locator('section[data-part="events"] li.event')).to_have_count(10)
-    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    page.evaluate("scrollTo(0, 3000)")
     left_at = page.evaluate("scrollY")
-    assert left_at > 0, left_at
+    assert left_at == 3000, left_at
 
     page.wait_for_timeout(400)
     page.reload()
@@ -3058,6 +3250,7 @@ def test_focus_lands_on_the_events_heading_after_a_page_change_and_after_back(ha
     box_built(root, child_id(3), "2026-01-02T12:00:00Z")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -3089,6 +3282,7 @@ def test_a_progress_bar_shows_only_once_an_events_page_has_been_waited_for_past_
     box_built(root, child_id(4), "2026-01-02T13:00:00Z", project="another-project")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     rows = page.locator('section[data-part="events"] li.event')
@@ -3131,10 +3325,11 @@ def test_the_progress_bar_animates_only_where_motion_is_not_reduced(harness):
 
     def running_while_waiting(reduced_motion):
         page = harness.page(width=800, reduced_motion=reduced_motion)
+        keep_the_events_feed_clear_of_the_marker(page)
         page.goto(url + "/events?size=1")
         feed_has_come(page)
         held = hold_list_requests(page)
-        page.get_by_role("link", name="Older", exact=True).click()
+        page.locator('main nav[aria-label="Filter events"]').get_by_role("link", name="demo", exact=True).click()
         wait_for_held(page, held, 1)
         page.wait_for_timeout(450)
         assert progress_bar_is_shown(page), "no bar after a wait past 300 ms"
@@ -3163,6 +3358,7 @@ def test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its
     box_built(root, child_id(3), "2026-01-02T12:00:00Z")
     url = harness.serve(root)
     page = harness.page(width=800)
+    keep_the_events_feed_clear_of_the_marker(page)
     page.goto(url + "/events?size=2")
     feed_has_come(page)
     expect(page.locator('section[data-part="events"] li.event')).to_have_count(2)
@@ -3183,11 +3379,11 @@ def test_the_events_page_is_used_by_keyboard_alone_and_focus_carries_on_from_its
     page.keyboard.press("Tab")
     assert page.evaluate("document.activeElement.closest('nav')?.getAttribute('aria-label')") == "Filter events"
 
-    tab_until(page, named("Older"))
+    tab_until(page, named("All"))
     page.keyboard.press("Enter")
-    expect(page.get_by_role("link", name="Older", exact=True)).to_have_count(0)
+    expect(page.locator('main nav[aria-label="Filter events"] a[aria-current="true"]')).to_have_text("All")
     assert page.evaluate("document.activeElement.localName") == "h1"
-    assert page.url.startswith(url + "/events?size=2&project=demo&before="), page.url
+    assert page.url == url + "/events?size=2", page.url
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
 
 
@@ -4069,7 +4265,13 @@ TESTS = [
     test_a_disabled_project_offers_neither_pause_nor_resume,
     test_an_event_recorded_while_the_events_page_is_open_shows_without_a_reload,
     test_an_open_event_row_and_a_focused_link_survive_a_live_update,
-    test_following_a_filter_and_an_older_link_moves_the_events_page_without_a_reload,
+    test_following_a_filter_moves_the_events_page_without_a_reload,
+    test_scrolling_to_the_end_of_the_events_feed_loads_older_events_in_place,
+    test_loaded_events_survive_a_live_update_a_reload_and_back_then_forward,
+    test_a_filter_link_on_a_deeper_events_feed_starts_from_the_newest,
+    test_the_end_of_the_events_feed_says_no_older_events_and_asks_no_more,
+    test_an_events_feed_that_reaches_its_cap_says_so_and_asks_no_more,
+    test_an_older_events_load_is_announced_politely_outside_the_app,
     test_back_and_forward_show_a_still_current_events_page_at_once,
     test_back_to_an_events_page_whose_version_has_moved_waits_for_its_fresh_copy,
     test_back_restores_the_scroll_position_the_events_page_was_left_at,
