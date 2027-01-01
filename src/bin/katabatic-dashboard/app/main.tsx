@@ -18,6 +18,7 @@ import { noSuchPage, ownPath } from './meaning/chrome.ts';
 import { openedChild } from './meaning/ledger.ts';
 import { differsOnlyInOpenChild, parseQuery, rawQuery, type PageQuery } from './meaning/query.ts';
 import { reloadedBefore, reloadNow, type Moment } from './meaning/reload.ts';
+import { announce } from './presentation/announcer.ts';
 import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
@@ -90,6 +91,7 @@ const poller = createPoller({
   wantsChild: bootChild ?? openedOnLedger ?? undefined,
   wantsHistory: shownPath === '/',
   deepened,
+  loadedOlder: announce,
 });
 
 // A page served without the token has no actions to offer: the server would refuse each of them.

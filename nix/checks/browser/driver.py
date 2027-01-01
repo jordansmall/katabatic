@@ -546,6 +546,29 @@ def test_the_end_of_history_says_no_older_child_and_asks_no_more(harness):
     expect(history_section.locator("li")).to_have_count(8)
 
 
+def test_an_older_history_load_is_announced_politely_outside_the_app(harness):
+    for name, count, said in (
+        ("ledger-older-announce-one", 4, "Loaded 1 older Child. No older Child."),
+        ("ledger-older-announce-many", 6, "Loaded 3 older Children. No older Child."),
+    ):
+        root = seeded_history_root(harness, name, count)
+        url = harness.serve(root)
+        page = harness.page(width=800)
+        page.set_viewport_size({"width": 800, "height": 200})
+        page.goto(url + "/?size=3")
+        history_section = page.locator('section[data-part="history"]')
+        expect(history_section.locator("li")).to_have_count(3)
+        region = page.locator('[aria-live="polite"]')
+        expect(region).to_have_count(1)
+        expect(region).to_have_text("")
+        assert region.evaluate("el => el.parentElement === document.body && !el.closest('#app')")
+
+        page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+        expect(history_section.locator("li")).to_have_count(count)
+        expect(region).to_have_text(said)
+        expect(region).to_have_class("visually-hidden")
+
+
 def test_a_history_that_reaches_its_cap_says_so_and_asks_no_more(harness):
     root = seeded_history_root(harness, "ledger-older-cap", 1001)
     url = harness.serve(root)
@@ -3908,6 +3931,7 @@ TESTS = [
     test_an_open_child_among_the_history_rows_stays_open_as_more_load,
     test_a_history_load_that_fails_is_tried_again_after_a_poll_period_not_at_once,
     test_the_end_of_history_says_no_older_child_and_asks_no_more,
+    test_an_older_history_load_is_announced_politely_outside_the_app,
     test_a_history_that_reaches_its_cap_says_so_and_asks_no_more,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
