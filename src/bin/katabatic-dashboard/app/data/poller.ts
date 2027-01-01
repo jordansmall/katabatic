@@ -1,13 +1,14 @@
 // The Live view and the page's list as the page last knew them, kept up to date by asking the API.
 // Nothing here knows Preact; a subscriber is told of each change and reads the snapshot.
 
+import { mayLoadOlder, nextThrough } from '../meaning/history.ts';
 import { openedChild } from '../meaning/ledger.ts';
 import type { Live } from '../meaning/live.ts';
-import type { PageQuery } from '../meaning/query.ts';
+import { rawQuery, type PageQuery } from '../meaning/query.ts';
 import { loadChild, type ChildAnswer } from './child.ts';
 import { loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
-import { loadHistory, type HistoryAnswer } from './history.ts';
+import { historyUrl, loadHistory, type HistoryAnswer } from './history.ts';
 import { loadLive } from './live.ts';
 import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
@@ -53,6 +54,8 @@ export type PollerDeps = {
   wantsHistory?: boolean;
   /** History's first answer, if the page was served with it. */
   history?: HistoryAnswer | null;
+  /** Told of the address History is of once older Children are loaded into it, for the page to put in its own. */
+  deepened?: (next: PageQuery) => void;
   get?: Fetch;
   /** The clock, in milliseconds; the Child is asked for again on its interval by it. */
   now?: () => number;
@@ -108,6 +111,12 @@ export function createPoller(deps: PollerDeps) {
   // History's own ETag is the version Live's `versions.history` names, whatever the query; `sameForHistory` is `sameFor` for it.
   let historyVersion: string | null = deps.history?.kind === 'page' ? deps.history.etag : null;
   let sameForHistory: string | null = null;
+  // Whether a load of older Children is queued or out: one at a time.
+  let olderOut = false;
+  // When a load failed, left for the first poll tick a period or more after to ask for again; `null` when none waits.
+  let olderFailedAt: number | null = null;
+  // The cursor whose page named no Child to load through: asking at it again would only give the same.
+  let olderEmpty: string | null = null;
   let chain: Promise<void> = Promise.resolve();
   let wait: unknown = null;
   let started = false;
@@ -182,6 +191,15 @@ export function createPoller(deps: PollerDeps) {
       await syncProjects(snapshot.live.versions.projects);
       await syncChild(snapshot.live.versions.events);
       await syncHistory(snapshot.live.versions.history);
+      if (olderFailedAt !== null && now() - olderFailedAt >= PERIOD_MS && !olderOut) {
+        olderFailedAt = null;
+        olderOut = true;
+        try {
+          await deepen();
+        } finally {
+          olderOut = false;
+        }
+      }
     }
     // A whole round that left the page not updated and named no other build (a header-less answer too) counts as its own build answering.
     if (liveHeard && !updated) deps.answered?.();
@@ -277,6 +295,7 @@ export function createPoller(deps: PollerDeps) {
   /** `alongside` is what moves with the answer, so one change tells it all once. */
   function showHistory(answer: HistoryAnswer & { build?: string | null }, alongside: Partial<Snapshot> = {}): void {
     historyAsk++;
+    olderFailedAt = null;
     if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
       announce();
       return;
@@ -289,10 +308,61 @@ export function createPoller(deps: PollerDeps) {
     announce();
   }
 
+  /**
+   * Loads the next older page of History: asks for it at `before=older` only to learn its last Child, then for every row down
+   * to that Child at `through=`, which replaces what is on show. Neither ask carries an ETag, or the server would answer
+   * "same" and the page would keep the shorter one.
+   */
+  async function deepen(): Promise<void> {
+    const shown = snapshot.history;
+    if (updated || !wantsHistory || shown?.kind !== 'page' || !mayLoadOlder(shown.page) || shown.page.older === olderEmpty) return;
+    const asked = historyAsk;
+    const asking = historyUrl(query);
+    let moved = false;
+    const hear = async (ask: PageQuery): Promise<(HistoryAnswer & { kind: 'page' }) | null> => {
+      const answer = await loadHistory(ask, undefined, get);
+      if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return null;
+      // The page moved to another address, or another page, meanwhile: this answer is of the one it left.
+      if (!wantsHistory || asked !== historyAsk) {
+        moved = true;
+        return null;
+      }
+      if (answer.kind === 'page') return answer;
+      // Asked for again at the first poll tick a period on, not at once: the server is likely still down.
+      olderFailedAt = now();
+      if (answer.kind === 'refused') {
+        listHeard = false;
+        update({});
+      }
+      return null;
+    };
+    // A move that left History's address as it was (another Child opened) drops the answer but not the need: the marker
+    // reports only a change of intersection, so nothing else would ask again.
+    const again = async (): Promise<void> => {
+      if (moved && wantsHistory && historyUrl(query) === asking) await deepen();
+    };
+    const older = await hear(rawQuery(query.without('through').with('before', shown.page.older)));
+    if (older === null) return again();
+    const last = nextThrough(older.page);
+    if (last === null) {
+      olderEmpty = shown.page.older;
+      return;
+    }
+    // A `before=` from an old bookmark stays: the server reads it with `through`, running down to it from that cursor.
+    const next = rawQuery(query.without('through').with('through', last));
+    const answer = await hear(next);
+    if (answer === null) return again();
+    // `through` leaves the open Child as it was, so what is adopted is only the address and the deeper page.
+    query = next;
+    showHistory(answer);
+    deps.deepened?.(next);
+  }
+
   /** A page that is not the Ledger: what is still out for History is of a page left. */
   function leaveHistory(): void {
     wantsHistory = false;
     historyAsk++;
+    olderFailedAt = null;
   }
 
   function showChild(id: string, answer: ChildAnswer & { build?: string | null }): void {
@@ -447,6 +517,19 @@ export function createPoller(deps: PollerDeps) {
     },
     /** The version of the events the Child on show was last known current at, which a page left is held for. */
     childSeenAt: (): string | null => childAt,
+    /** Loads the next older page of History into the one on show, if there is one to load. */
+    loadOlder(): void {
+      if (olderOut || olderFailedAt !== null) return;
+      olderOut = true;
+      void enqueue(async () => {
+        try {
+          await deepen();
+        } finally {
+          olderOut = false;
+        }
+        announce();
+      });
+    },
     /** Settles once every request asked for so far has been answered. */
     idle: (): Promise<void> => chain,
   };
