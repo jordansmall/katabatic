@@ -4414,6 +4414,17 @@ def test_a_running_cards_changing_log_does_not_fade_it(harness):
     assert seen == [], seen
 
 
+def slow_leaves(page):
+    """Slows a Running card's leave to 4 s. A constructed sheet: the page's CSP refuses an inline style element."""
+    page.evaluate(
+        """() => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync('li[data-fade="out"] { animation-duration: 4s !important; }');
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        }"""
+    )
+
+
 def sample_cards(page):
     """Records, on every frame from before the page's own scripts run, each running card's key, box and
     opacity in `window.__frames`. A slide lasts 200 ms, so only a per-frame record can tell a smooth one
@@ -4427,7 +4438,7 @@ def sample_cards(page):
                 const box = li.getBoundingClientRect();
                 const style = getComputedStyle(li);
                 return {
-                    key: li.dataset.key, top: box.top, height: box.height,
+                    key: li.dataset.key, top: box.top, height: box.height, text: li.textContent,
                     opacity: parseFloat(style.opacity), margin: parseFloat(style.marginBottom),
                     gap: parseFloat(getComputedStyle(list).rowGap),
                 };
@@ -4587,6 +4598,206 @@ def test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_sli
     assert all(c["opacity"] == 1 and c["margin"] == 0 for f in running_frames(page) for c in f)
 
 
+def finish_middle_child(harness, name):
+    """Three running Children, the page drawn, then the middle one's card's Child finishes in a live refresh."""
+    root = harness.state_root(name)
+    entries = running_children(root, (1, 2, 3))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(3)
+    root.end_child("demo-2", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.write_status(
+        size=4, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[0], entries[2]]
+    )
+    return page, cards, url
+
+
+def test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and_is_removed(harness):
+    page, cards, _ = finish_middle_child(harness, "running-leaves")
+    expect(cards).to_have_count(2, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = running_frames(page)
+    at = lambda frame, key: next((c for c in frame if c["key"] == key), None)
+    mine = [(f, at(f, "demo-2")) for f in frames if at(f, "demo-2") is not None]
+    assert len(mine) >= 10, f"{len(mine)} frames with the leaving card"
+    opacities = [c["opacity"] for _, c in mine]
+    heights = [c["height"] for _, c in mine]
+    assert opacities[0] == 1 and opacities[-1] == 0, opacities
+    assert opacities == sorted(opacities, reverse=True) and any(0 < o < 1 for o in opacities), opacities
+    assert heights == sorted(heights, reverse=True) and heights[-1] < 0.1 * heights[0], heights
+    # It fades in its place at the height it had; only once it is gone does its space begin to close.
+    whole = heights[0]
+    assert all(c["height"] == whole for _, c in mine if c["opacity"] > 0.05), heights
+    assert any(0 < h < whole for h in heights), heights
+    # What it last showed stays on it until it is removed.
+    assert len({c["text"] for _, c in mine}) == 1, {c["text"] for _, c in mine}
+
+    # The card below is carried up by the leaving card's whole outer size, and the frame that removes the card moves nothing.
+    base = at(mine[0][0], "demo-3")["top"] - at(mine[0][0], "demo-1")["top"]
+    steps = []
+    for frame, card in mine:
+        moved = at(frame, "demo-3")["top"] - at(frame, "demo-1")["top"] - base
+        outer = card["height"] + card["margin"] + card["gap"]
+        assert abs(moved + (whole + card["gap"] - outer)) <= 1, (moved, outer)
+        steps.append(moved)
+    total = -steps[-1]
+    assert total > 20, total
+    assert max(a - b for a, b in zip(steps, steps[1:])) < 0.5 * total, steps
+    after = next(f for f in reversed(frames) if at(f, "demo-2") is None)
+    # The last sampled frame can precede the end of the close by a frame; what the removal adds is at most about the last step the ease-out took.
+    last = abs(steps[-1] - steps[-2])
+    assert abs(at(after, "demo-3")["top"] - at(after, "demo-1")["top"] - base + total) <= max(1, last) + 0.5
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "running")
+    assert seen == [("demo-2", "card-close"), ("demo-2", "fade-out")], seen
+
+
+def test_a_leaving_running_card_takes_no_clicks_and_is_hidden_from_assistive_technology(harness):
+    root, log, url, lock = abortable_running_child(harness, "leave-inert")
+    started = "2026-01-02T02:00:00Z"
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="issue", slot=1, state="running", started_at=started
+    )
+    first = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    second = {"slot": 1, "project": "demo", "child": 2, "started": started}
+    root.write_status(size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[first, second])
+    page = harness.page(width=800, reduced_motion=False)
+    posts = abort_posts(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+    # A leave takes 350 ms; slowed, there is time to try the card.
+    slow_leaves(page)
+    before = page.url
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.write_status(size=2, busy={1: ("demo", 2)}, children=[second])
+    leaving = page.locator('section[data-part="running"] li[data-fade="out"]')
+    expect(leaving).to_have_count(1, timeout=10_000)
+
+    expect(leaving).to_have_attribute("inert", "")
+    expect(leaving).to_have_attribute("aria-hidden", "true")
+    assert leaving.get_by_role("link").count() == 0
+    assert leaving.get_by_role("button", name="Abort", exact=True).count() == 0
+    for target in (leaving.locator("button").first, leaving.locator("a.card-open"), leaving):
+        box = target.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.wait_for_timeout(300)
+    assert page.url == before, page.url
+    assert page.locator("dialog[open]").count() == 0
+    assert page.locator('section[data-part="open-child"]').count() == 0
+    assert posts == [], posts
+
+    expect(cards).to_have_count(1, timeout=15_000)
+    lock.close()
+
+
+def test_a_running_card_whose_child_finishes_while_its_logs_are_open_goes_at_once_and_its_logs_move_to_history(harness):
+    root = harness.state_root("leave-open")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="issue", slot=1, state="running",
+        started_at="2026-01-02T02:00:00Z",
+    )
+    first = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}
+    second = {"slot": 1, "project": "demo", "child": 2, "started": "2026-01-02T02:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1), 1: ("demo", 2)}, children=[first, second])
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/?open=demo-1")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+    expect(cards.first.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
+
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.write_status(size=2, busy={1: ("demo", 2)}, children=[second])
+    expect(cards).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    assert [f for f in fades(page) if f["part"] == "running"] == []
+    assert not any(c["key"] == "demo-1" and c["opacity"] < 1 for f in running_frames(page) for c in f)
+    # The frame that drops the card draws no half-closed one: the list goes from two cards to one.
+    counts = [len(f) for f in running_frames(page) if f]
+    assert set(counts) == {1, 2} and counts == sorted(counts, reverse=True), counts
+    moved = page.locator('section[data-part="history"] li section[data-part="open-child"]')
+    expect(moved).to_have_count(1)
+    expect(moved.locator("pre[data-log]")).to_contain_text("first line")
+
+
+def test_a_child_that_comes_back_while_its_card_leaves_arrives_as_a_new_card(harness):
+    root = harness.state_root("leave-returns")
+    entries = running_children(root, (1, 2))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+    slow_leaves(page)
+    root.write_status(size=4, busy={1: ("demo", 2)}, children=[entries[1]])
+    leaving = page.locator('section[data-part="running"] li[data-fade="out"]')
+    expect(leaving).to_have_count(1, timeout=10_000)
+
+    root.write_status(size=4, busy={0: ("demo", 1), 1: ("demo", 2)}, children=entries)
+    expect(cards).to_have_count(3, timeout=10_000)
+    assert sorted(c.get_attribute("data-key") for c in cards.all()) == ["demo-1", "demo-1", "demo-2"]
+    # Still the one leaving card, inert, and the returned Child's card is live and stays so.
+    expect(leaving).to_have_count(1)
+    expect(leaving).to_have_attribute("inert", "")
+    back = page.locator('section[data-part="running"] li[data-key="demo-1"]:not([inert])')
+    expect(back).to_have_count(1)
+    page.wait_for_timeout(1500)
+    expect(back).to_have_count(1)
+    expect(back).not_to_have_attribute("data-fade", "out")
+    expect(leaving).to_have_count(1)
+
+
+def test_running_cards_drawn_after_the_status_was_missing_neither_leave_nor_arrive(harness):
+    root = harness.state_root("running-gap")
+    entries = running_children(root, (1, 2))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+
+    (root.path / "status.json").unlink()
+    expect(page.locator('section[data-part="running"]')).to_have_count(0, timeout=10_000)
+    # While the section is gone, demo-2 finishes and demo-3 starts.
+    root.end_child("demo-2", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.insert_child(
+        id="demo-3", number=3, project="demo", kind="issue", slot=2, state="running",
+        started_at="2026-01-02T03:00:00Z",
+    )
+    third = {"slot": 2, "project": "demo", "child": 3, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(
+        size=4, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[0], third]
+    )
+    expect(cards).to_have_count(2, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    # The section comes back as a first draw: no stale card leaves, and none of the cards arrives.
+    assert [f for f in fades(page) if f["part"] == "running"] == []
+    after = [f for f in running_frames(page) if any(c["key"] == "demo-3" for c in f)]
+    assert len(after) >= 5, len(after)
+    assert all(
+        [c["key"] for c in f] == ["demo-1", "demo-3"] and all(c["opacity"] == 1 and c["margin"] == 0 for c in f)
+        for f in after
+    ), after[:3]
+    assert not any(c["key"] == "demo-2" for f in after for c in f)
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -4730,6 +4941,11 @@ TESTS = [
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
     test_a_running_cards_changing_log_does_not_fade_it,
     test_a_running_card_arriving_in_a_live_refresh_fades_in_and_slides_its_space_open,
+    test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and_is_removed,
+    test_a_leaving_running_card_takes_no_clicks_and_is_hidden_from_assistive_technology,
+    test_a_running_card_whose_child_finishes_while_its_logs_are_open_goes_at_once_and_its_logs_move_to_history,
+    test_a_child_that_comes_back_while_its_card_leaves_arrives_as_a_new_card,
+    test_running_cards_drawn_after_the_status_was_missing_neither_leave_nor_arrive,
     test_running_cards_drawn_on_load_and_on_coming_back_from_events_do_not_fade_or_slide,
     test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_slide,
 ]
