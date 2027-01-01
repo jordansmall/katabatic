@@ -101,6 +101,7 @@ function setup(
     through?: (get: Fetch) => Fetch;
     answered?: () => void;
     deepened?: (next: PageQuery) => void;
+    loadedOlder?: (said: string) => void;
     query?: string;
   } = {},
 ) {
@@ -126,6 +127,7 @@ function setup(
     answered: options.answered,
     wantsList: options.wantsList,
     deepened: options.deepened,
+    loadedOlder: options.loadedOlder,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
@@ -1096,4 +1098,84 @@ test('a load still out when only the open Child changed is asked for again, as i
   release();
   await context.poller.idle();
   assert.deepEqual(deepened, [`open=abc&through=${OLDER}`]);
+});
+
+const childRow = (id: string | null) => ({ ...fixture('history').rows[0], id });
+
+test('a load that added Children says how many, once, after showing them', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  const rows = fixture('history').rows;
+  context.server.bodies[`/api/v0/history?through=${OLDER}`] = { ...fixture('history'), rows: [...rows, childRow('older-1')] };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['Loaded 1 older Child.']);
+});
+
+test('a load counts only the Children not already on show, and says why no more will load when the page is capped or at its end', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  const rows = fixture('history').rows;
+  context.server.bodies[`/api/v0/history?through=${OLDER}`] = { ...fixture('history'), rows: [...rows, childRow('older-1'), childRow('older-2')], capped: true };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['Loaded 2 older Children. History shows at most 1000 Children at once.']);
+
+  const ended: string[] = [];
+  const last = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => ended.push(text) });
+  last.server.bodies[`/api/v0/history?through=${OLDER}`] = { ...fixture('history'), rows: [...rows, childRow('older-1')], older: null };
+  last.poller.loadOlder();
+  await last.poller.idle();
+  assert.deepEqual(ended, ['Loaded 1 older Child. No older Child.']);
+});
+
+test('a load that brought nothing new says only why no more will load, and says nothing when there is nothing to say', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, []);
+});
+
+test('an older page with no Child to go through says there is no older Child, once', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  context.server.bodies[`/api/v0/history?before=${OLDER}`] = { ...fixture('history'), rows: [], older: OLDER };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['No older Child.']);
+});
+
+test('a load that failed to be answered says nothing, as History did not end', async () => {
+  for (const failing of [`/api/v0/history?before=${OLDER}`, `/api/v0/history?through=${OLDER}`]) {
+    const said: string[] = [];
+    const failOne = (get: Fetch): Fetch => ((url, init) => (url === failing ? Promise.reject(new TypeError('Failed to fetch')) : get(url, init))) as Fetch;
+    const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, through: failOne, loadedOlder: (text) => said.push(text) });
+    context.poller.loadOlder();
+    await context.poller.idle();
+    assert.deepEqual(said, [], failing);
+  }
+});
+
+test('a Child that finished meanwhile and came with the deeper page is not counted as an older Child', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  const rows = fixture('history').rows;
+  context.server.bodies[`/api/v0/history?through=${OLDER}`] = { ...fixture('history'), rows: [childRow('newer-1'), ...rows, childRow('older-1')] };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['Loaded 1 older Child.']);
+});
+
+test('a Child with no id already on show is not counted as added when the deeper page shows it again', async () => {
+  const said: string[] = [];
+  const rows = [...fixture('history').rows, childRow(null)];
+  const shown: HistoryAnswer = { kind: 'page', page: decodeHistory({ ...fixture('history'), rows }), etag: '"history-1"' };
+  const context = setup({ live: decodeLive(fixture('live')), history: shown, wantsHistory: true, wantsList: false, loadedOlder: (text) => said.push(text) });
+  context.server.bodies[`/api/v0/history?through=${OLDER}`] = { ...fixture('history'), rows: [...rows, childRow('older-1')] };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['Loaded 1 older Child.']);
 });
