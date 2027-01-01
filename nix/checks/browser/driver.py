@@ -4432,8 +4432,10 @@ def sample_cards(page):
     page.add_init_script(
         """
         window.__frames = [];
+        window.__sentences = [];
         const sample = () => {
             const list = document.querySelector('section[data-part="running"] > ul');
+            window.__sentences.push(document.querySelector('section[data-part="running"] > p') !== null);
             window.__frames.push(list === null ? [] : [...list.children].map((li) => {
                 const box = li.getBoundingClientRect();
                 const style = getComputedStyle(li);
@@ -4452,6 +4454,11 @@ def sample_cards(page):
 
 def running_frames(page):
     return page.evaluate("window.__frames")
+
+
+def running_sentences(page):
+    """Whether the Running section held its "nothing running" sentence, frame by frame alongside `running_frames`."""
+    return page.evaluate("window.__sentences")
 
 
 def test_a_running_card_arriving_in_a_live_refresh_fades_in_and_slides_its_space_open(harness):
@@ -4655,6 +4662,96 @@ def test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and
 
     seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "running")
     assert seen == [("demo-2", "card-close"), ("demo-2", "fade-out")], seen
+
+
+def test_the_last_running_card_fades_and_closes_before_the_nothing_running_sentence_takes_its_place(harness):
+    root = harness.state_root("running-last")
+    running_children(root, (1,))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(1)
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.write_status(size=4)
+    sentence = page.locator('section[data-part="running"] > p')
+    expect(sentence).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(300)
+
+    frames, sentences = running_frames(page), running_sentences(page)
+    with_card = [f[0] for f in frames if f]
+    assert len(with_card) >= 10, f"{len(with_card)} frames with the leaving card"
+    opacities = [c["opacity"] for c in with_card]
+    assert opacities[0] == 1 and opacities[-1] == 0, opacities
+    assert any(0 < o < 1 for o in opacities), opacities
+    assert with_card[-1]["height"] < 0.1 * with_card[0]["height"], with_card[-1]["height"]
+    # The sentence is never drawn beside the card, and it is the first thing drawn once the card is gone.
+    assert not any(s and f for f, s in zip(frames, sentences)), "the sentence stood beside the card"
+    last_card = max(at for at, f in enumerate(frames) if f)
+    assert sentences[last_card + 1], "a frame passed with neither the card nor the sentence"
+
+
+def test_the_first_running_card_replaces_the_nothing_running_sentence_in_the_draw_it_arrives_in_and_fades_in(harness):
+    root = harness.state_root("running-first")
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    sentence = page.locator('section[data-part="running"] > p')
+    expect(sentence).to_have_count(1)
+    running_children(root, (1,))
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames, sentences = running_frames(page), running_sentences(page)
+    with_card = [f[0] for f in frames if f]
+    assert len(with_card) >= 5, f"{len(with_card)} frames with the arriving card"
+    opacities = [c["opacity"] for c in with_card]
+    heights = [c["height"] for c in with_card]
+    assert opacities[0] < 0.5 and opacities[-1] == 1, opacities
+    assert opacities == sorted(opacities) and any(0 < o < 1 for o in opacities), opacities
+    assert heights[0] < 0.4 * heights[-1] and heights == sorted(heights), heights
+    # The sentence is gone in the first frame that has the card, and no frame has neither.
+    first_card = min(at for at, f in enumerate(frames) if f)
+    assert not any(sentences[first_card:]), "the sentence stood beside or after the card"
+    assert sentences[first_card - 1], "a frame passed with neither the sentence nor the card"
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "running")
+    assert seen == [("demo-1", "card-open"), ("demo-1", "fade-in")], seen
+
+
+def test_with_reduced_motion_running_cards_come_and_go_in_one_draw_and_so_does_the_sentence(harness):
+    root = harness.state_root("running-reduced")
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=True)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    sentence = page.locator('section[data-part="running"] > p')
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(sentence).to_have_count(1)
+
+    entries = running_children(root, (1, 2))
+    expect(cards).to_have_count(2, timeout=10_000)
+    root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+    root.write_status(size=4, busy={1: ("demo", 2)}, children=[entries[1]])
+    expect(cards).to_have_count(1, timeout=10_000)
+    root.end_child("demo-2", state="ended", ended_at="2026-01-02T03:31:00Z", outcome="complete")
+    root.write_status(size=4)
+    expect(sentence).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    drawn = [(f, s) for f, s in zip(running_frames(page), running_sentences(page)) if f or s]
+    frames = [f for f, _ in drawn]
+    # From the first draw, every frame holds the sentence or whole cards, and no card is ever drawn part way, nor a leaving one beside another.
+    assert all(s != bool(f) for f, s in drawn), "a frame had both or neither"
+    assert all(c["opacity"] == 1 and c["margin"] == 0 for f in frames for c in f)
+    assert {len(f) for f in frames} == {0, 1, 2}, {len(f) for f in frames}
+    assert len({c["height"] for f in frames for c in f}) == 1, {c["height"] for f in frames for c in f}
+    assert page.locator("section[data-part=running] [data-fade]").count() == 0
+    assert [f for f in fades(page) if f["part"] == "running"] == []
 
 
 def test_a_leaving_running_card_takes_no_clicks_and_is_hidden_from_assistive_technology(harness):
@@ -4942,6 +5039,9 @@ TESTS = [
     test_a_running_cards_changing_log_does_not_fade_it,
     test_a_running_card_arriving_in_a_live_refresh_fades_in_and_slides_its_space_open,
     test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and_is_removed,
+    test_the_last_running_card_fades_and_closes_before_the_nothing_running_sentence_takes_its_place,
+    test_the_first_running_card_replaces_the_nothing_running_sentence_in_the_draw_it_arrives_in_and_fades_in,
+    test_with_reduced_motion_running_cards_come_and_go_in_one_draw_and_so_does_the_sentence,
     test_a_leaving_running_card_takes_no_clicks_and_is_hidden_from_assistive_technology,
     test_a_running_card_whose_child_finishes_while_its_logs_are_open_goes_at_once_and_its_logs_move_to_history,
     test_a_child_that_comes_back_while_its_card_leaves_arrives_as_a_new_card,
