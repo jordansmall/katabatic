@@ -110,6 +110,12 @@
             "schema": { "type": "string" }
           },
           {
+            "name": "through",
+            "in": "query",
+            "description": "The id of the oldest event to load: the page runs down to and including it whatever size is, held to cap events. A value that is not a canonical lower-case UUIDv7 is ignored; one that names no event runs the page to cap. Asks with no If-None-Match, as the ETag does not vary with it.",
+            "schema": { "type": "string" }
+          },
+          {
             "name": "If-None-Match",
             "in": "header",
             "description": "An ETag this resource gave before. If it is still the current one, the answer is 304 with no body. `*`, or a comma-separated list that has it in it, matches; a W/ prefix is ignored (weak comparison).",
@@ -1418,7 +1424,7 @@
         "description": "A page of the Events feed, with the selection the Events page would have applied to the query.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["events", "filter", "size", "before", "older", "projects", "readAny"],
+        "required": ["events", "filter", "size", "before", "through", "older", "projects", "readAny", "capped", "cap"],
         "properties": {
           "events": { "type": "array", "items": { "$ref": "#/components/schemas/FeedEntry" } },
           "filter": {
@@ -1433,12 +1439,16 @@
             }
           },
           "size": { "type": "integer", "minimum": 0 },
+          "through": {
+            "description": "The through the query named, when it has the shape of an id; whether it names an event is for older and capped to say.",
+            "type": ["string", "null"]
+          },
           "before": {
             "description": "The id the page was asked to be older than.",
             "type": ["string", "null"]
           },
           "older": {
-            "description": "The id to ask `before` with for the next older page; null when the Events page would not offer Older.",
+            "description": "The id to ask `before` with for the next older page; null when no older rows remain past the page. It is also set when the page is capped.",
             "type": ["string", "null"]
           },
           "projects": {
@@ -1450,6 +1460,15 @@
           "readAny": {
             "description": "Whether any row was read, kept or not; false only for a feed with nothing in it.",
             "type": "boolean"
+          },
+          "capped": {
+            "description": "Whether reading stopped at cap rows with more still to read at or above through.",
+            "type": "boolean"
+          },
+          "cap": {
+            "description": "The most rows one answer holds, whatever size and through ask.",
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
