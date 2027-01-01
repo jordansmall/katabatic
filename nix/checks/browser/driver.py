@@ -1727,6 +1727,99 @@ def assert_never_under_the_closed_card_nor_rising(frames, closed):
     assert all(b <= a + 0.05 for a, b in zip(heights, heights[1:])), heights
 
 
+def card_height_while_opening(harness, name, hold=False):
+    """Opens the shade fixture's Child with motion allowed and returns the card's height at every frame from the click
+    to the end of the open, with the closed card's own height. With `hold` the log's text is held back for a while, so
+    the logs mount showing only a loading line."""
+    root, _ = shade_fixture(harness, name)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    closed = page.locator('section[data-part="running"] li[data-colour]').evaluate("el => el.getBoundingClientRect().height")
+    held = []
+    if hold:
+        page.route(re.compile(r"/log/"), lambda route: held.append(route))
+    page.evaluate(FRAME_HEIGHTS)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section).to_have_count(1)
+    if hold:
+        wait_for_held(page, held, 1)
+        page.wait_for_timeout(150)
+        for route in held:
+            route.continue_()
+        page.unroute(re.compile(r"/log/"))
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    return page.evaluate("window.sampling = false, window.frames"), closed
+
+
+def test_opening_a_running_card_never_dips_its_height_under_the_closed_card(harness):
+    frames, closed = card_height_while_opening(harness, "fold-open")
+    heights = [f["height"] for f in frames]
+    assert len(heights) > 5 and any(h > closed + 20 for h in heights), heights
+    assert all(h >= closed - 0.5 for h in heights), (closed, heights)
+
+
+def test_opening_a_running_card_whose_logs_show_only_a_loading_line_never_dips_under_the_closed_card(harness):
+    frames, closed = card_height_while_opening(harness, "fold-open-loading", hold=True)
+    heights = [f["height"] for f in frames]
+    assert len(heights) > 5 and any(h > closed + 20 for h in heights), heights
+    assert all(h >= closed - 0.5 for h in heights), (closed, heights)
+
+
+OPEN_FRAMES = """() => {
+  window.opened = [];
+  window.sampling = true;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const sample = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const tabs = panel?.querySelector('.tabs');
+    const box = (el) => el.getBoundingClientRect();
+    window.opened.push({
+      height: box(card).height,
+      grow: panel?.hasAttribute('data-grow') ?? false,
+      tabsTop: tabs ? box(tabs).top - box(panel).top : null,
+      tabsOpacity: tabs ? Number(getComputedStyle(tabs).opacity) : null,
+      bottom: panel ? box(panel).bottom : null,
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def test_an_opening_running_card_ends_at_its_resting_height_with_its_tabs_in_view_and_opaque(harness):
+    root, _ = shade_fixture(harness, "fold-open-rest")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    page.evaluate(OPEN_FRAMES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.opened")
+
+    growing = [f for f in frames if f["grow"]]
+    assert len(growing) > 5, frames
+    last = growing[-1]
+    rested = frames[-1]
+    assert not rested["grow"], rested
+    # The last frame of the grow and the first of the rest: no step, so no snap at the end.
+    step = abs(rested["height"] - last["height"])
+    assert step <= 1, (step, [f["height"] for f in frames])
+    # The tabs fade outlasts the height, so only the rest must find them opaque.
+    assert last["tabsTop"] >= -0.5, last
+    assert rested["tabsTop"] >= -0.5 and rested["tabsOpacity"] == 1, rested
+
+
 def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
     frames, closed = card_height_while_closing(harness, "fold-close", f"{SHADE_SECTION} a.close")
     assert_never_under_the_closed_card_nor_rising(frames, closed)
@@ -4860,6 +4953,9 @@ TESTS = [
     test_closing_a_child_on_the_ledger_draws_its_logs_up_before_they_are_removed,
     test_the_run_line_toggle_draws_the_open_logs_up_before_they_are_removed,
     test_closing_a_running_card_with_no_peek_draws_its_logs_up_to_nothing,
+    test_opening_a_running_card_never_dips_its_height_under_the_closed_card,
+    test_opening_a_running_card_whose_logs_show_only_a_loading_line_never_dips_under_the_closed_card,
+    test_an_opening_running_card_ends_at_its_resting_height_with_its_tabs_in_view_and_opaque,
     test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
     test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
     test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips,
