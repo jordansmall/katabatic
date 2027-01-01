@@ -374,7 +374,8 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
   const [, redraw] = useState(0);
   const status = statusOf(page);
   const keys = status?.running.cards.map((card, at) => card.key ?? `#${at}`) ?? [];
-  const fresh = arrivals(drawn.current, keys);
+  // A keyless card's key is its place, which shifts when an earlier card goes: it is no identity to arrive or leave by.
+  const fresh = arrivals(drawn.current, keys.filter((_, at) => status?.running.cards[at].key !== null));
   const logs = page?.open ?? null;
   const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
   const held =
@@ -382,7 +383,8 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
       ? []
       : hold(
           shown.current,
-          status.running.cards.map((card, at) => ({ key: keys[at], card, opened: card.log?.shown === true && logs !== null })),
+          // `opened` is what removes a card without a fade, so a keyless card goes at once too.
+          status.running.cards.map((card, at) => ({ key: keys[at], card, opened: card.key === null || (card.log?.shown === true && logs !== null) })),
           motion,
         );
   useLayoutEffect(() => {
