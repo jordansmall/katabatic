@@ -1,0 +1,74 @@
+{
+  "before": null,
+  "cap": 1000,
+  "capped": false,
+  "events": [
+    {
+      "id": "01945f2c-0000-7000-8000-0000000000ff",
+      "kind": "not-json",
+      "line": "{\"schema\":1,\"at\":"
+    },
+    {
+      "at": 1767405602,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "id": "01945f2c-0000-7000-8000-00000000003d",
+      "issue": 212,
+      "kind": "waiting-on-ci",
+      "pr": 41,
+      "project": "demo",
+      "run": 907,
+      "slot": 1
+    },
+    {
+      "at": 1767405601,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "id": "01945f2c-0000-7000-8000-00000000003c",
+      "issue": 212,
+      "kind": "box-started",
+      "phase": "fix-pass-1",
+      "project": "demo",
+      "slot": 1
+    },
+    {
+      "at": 1767405600,
+      "child": 11,
+      "childId": "01945f2c-0000-7000-8000-00000000000b",
+      "childKind": "work",
+      "childLog": "/l/child-11.log",
+      "id": "01945f2c-0000-7000-8000-00000000003b",
+      "kind": "child-started",
+      "pin": "",
+      "project": "demo",
+      "slot": 1,
+      "spindriftVersion": ""
+    },
+    {
+      "at": 1767402111,
+      "count": 3,
+      "from": 1767399000,
+      "id": "01945f2c-0000-7000-8000-00000000003a",
+      "kind": "events-lost",
+      "to": 1767399600
+    }
+  ],
+  "filter": {
+    "kind": null,
+    "project": null,
+    "routine": true
+  },
+  "older": "01945f2c-0000-7000-8000-00000000003a",
+  "projects": [
+    "busy",
+    "demo",
+    "held",
+    "napping",
+    "odd",
+    "partial",
+    "quiet"
+  ],
+  "readAny": true,
+  "size": 2,
+  "through": "01945f2c-0000-7000-8000-00000000003a"
+}

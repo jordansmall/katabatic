@@ -20,7 +20,7 @@ use crate::http::{Actions, Response};
 use crate::logs::{self, LogState};
 use crate::markup::is_plain;
 use crate::pages::status_projects;
-use crate::query::{MAX_HISTORY_DEPTH, Query};
+use crate::query::{MAX_FEED_DEPTH, MAX_HISTORY_DEPTH, Query};
 use crate::read_model::{
     self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
     unix_seconds,
@@ -765,8 +765,11 @@ struct Page<'a> {
     filter: Applied<'a>,
     size: usize,
     before: Option<&'a str>,
-    /// The id to ask `before` with for the next older page; present exactly when the Events page
-    /// offers Older.
+    /// The `through` event the query named, as the id's shape allows it; whether it names a row
+    /// is for `older` and `capped` to say.
+    through: Option<&'a str>,
+    /// The id to ask `before` with for the next older page; present when older rows remain past the
+    /// page, capped or not.
     older: Option<String>,
     /// The Projects the page knew and those of every row read, kept or not, so the app can offer
     /// a filter for each.
@@ -774,6 +777,10 @@ struct Page<'a> {
     /// Whether any row was read, kept or not; false only for a feed with nothing in it.
     #[serde(rename = "readAny")]
     read_any: bool,
+    /// Whether reading stopped at `cap` rows with more still to read at or above `through`.
+    capped: bool,
+    /// The most rows one answer holds, whatever `size` and `through` ask.
+    cap: usize,
 }
 
 /// The filter as applied: a project or kind nothing names is left out, as the page leaves it out.
@@ -890,7 +897,7 @@ fn events(state_root: &Path, query: &Query) -> Response {
     let page = match model.feed(
         FeedFilter::from_query(query),
         query.before(),
-        None,
+        query.through(),
         size,
         &projects,
     ) {
@@ -913,9 +920,12 @@ fn events(state_root: &Path, query: &Query) -> Response {
             },
             size,
             before: page.before,
+            through: query.through(),
             older: page.older,
             projects: page.projects,
             read_any: page.read_any,
+            capped: page.capped,
+            cap: MAX_FEED_DEPTH,
         },
     )
 }

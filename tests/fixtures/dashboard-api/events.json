@@ -1,5 +1,7 @@
 {
   "before": null,
+  "cap": 1000,
+  "capped": false,
   "events": [
     {
       "id": "01945f2c-0000-7000-8000-0000000000ff",
@@ -619,5 +621,6 @@
     "quiet"
   ],
   "readAny": true,
-  "size": 100
+  "size": 100,
+  "through": null
 }

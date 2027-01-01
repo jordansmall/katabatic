@@ -1493,6 +1493,78 @@ fn the_events_resource_answers_each_event_with_its_id_at_and_kind() {
     assert_eq!(events["events"].as_array().unwrap().len(), 2);
 }
 
+#[test]
+fn the_events_resource_runs_a_page_down_to_its_through_whatever_its_size() {
+    let root = scratch("api-events-through");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+    let oldest = "01945f2c-0000-7000-8000-000000000001";
+
+    let events = api_json(
+        &dashboard,
+        &format!("/api/v0/events?size=1&through={oldest}"),
+    );
+
+    assert_eq!(events["events"].as_array().unwrap().len(), 2, "{events}");
+    assert_eq!(events["through"], oldest);
+    assert_eq!(events["capped"], false);
+    assert_eq!(events["cap"], 1000);
+    assert_eq!(events["older"], serde_json::Value::Null);
+}
+
+#[test]
+fn a_through_that_is_not_a_canonical_lower_case_uuid_v7_is_ignored_by_the_events_resource() {
+    let root = scratch("api-events-through-malformed");
+    seed_event_lines(
+        &root,
+        &[("2026-01-03.jsonl".into(), api_lines().join("\n"))],
+    );
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    for through in [
+        "01945F2C-0000-7000-8000-000000000001",
+        "01945f2c-0000-4000-8000-000000000001",
+        "oldest",
+        "",
+    ] {
+        let events = api_json(
+            &dashboard,
+            &format!("/api/v0/events?size=1&through={through}"),
+        );
+        assert_eq!(events["events"].as_array().unwrap().len(), 1, "{events}");
+        assert_eq!(events["through"], serde_json::Value::Null, "{events}");
+        assert_eq!(events["capped"], false, "{events}");
+    }
+}
+
+#[test]
+fn a_through_past_the_feed_depth_cap_answers_to_the_cap_and_says_so() {
+    let logs = scratch("events-through-capped");
+    // Ten more rows than the cap holds.
+    let root = root_with_events(&children_four_to_a_day(505, &logs));
+    let dashboard = plain_dashboard(&root);
+    let page = |query: &str| api_json(&dashboard, &format!("/api/v0/events?routine=1&{query}"));
+    let newest = page("size=1000");
+    let rest = page(&format!(
+        "size=1000&before={}",
+        newest["older"].as_str().unwrap()
+    ));
+    let rows = rest["events"].as_array().unwrap();
+    assert_eq!(rows.len(), 10, "{rest}");
+    let oldest = rows.last().unwrap()["id"].as_str().unwrap();
+
+    let capped = page(&format!("size=20&through={oldest}"));
+
+    assert_eq!(capped["events"].as_array().unwrap().len(), 1000);
+    assert_eq!(capped["events"], newest["events"]);
+    assert_eq!(capped["capped"], true);
+    assert_eq!(capped["cap"], 1000);
+    assert_eq!(capped["older"], newest["older"]);
+}
+
 /// What the API answers for `lines` seeded as the whole Events history, newest first.
 fn api_events_of(lines: &[&str]) -> Vec<serde_json::Value> {
     let root = scratch("api-lines");
@@ -2173,6 +2245,10 @@ fn api_golden_child_root() -> PathBuf {
 /// The private API's resources, each as its fixture file and its path.
 const API_RESOURCES: &[(&str, &str)] = &[
     ("events.json", "/api/v0/events?routine=1"),
+    (
+        "events.through.json",
+        "/api/v0/events?routine=1&size=2&through=01945f2c-0000-7000-8000-00000000003a",
+    ),
     ("live.json", "/api/v0/live"),
     ("projects.json", "/api/v0/projects"),
     (
@@ -2596,7 +2672,21 @@ fn the_openapi_document_describes_the_events_query_and_the_errors() {
         })
         .collect();
     names.sort_unstable();
-    assert_eq!(names, ["before", "kind", "project", "routine", "size"]);
+    assert_eq!(
+        names,
+        ["before", "kind", "project", "routine", "size", "through"]
+    );
+    let schema = &document["components"]["schemas"]["Events"];
+    for field in ["through", "capped", "cap"] {
+        assert!(
+            schema["required"]
+                .as_array()
+                .unwrap()
+                .contains(&field.into()),
+            "{field}"
+        );
+        assert!(schema["properties"].get(field).is_some(), "{field}");
+    }
     let live = &document["paths"]["/api/v0/live"]["get"];
     // The only parameter of the Live view is the conditional-request header.
     assert_eq!(live["parameters"].as_array().unwrap().len(), 1, "{live}");
@@ -6165,7 +6255,7 @@ fn the_events_resource_echoes_the_filter_size_and_cursor_it_applied() {
     let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
     let applied = |path: &str| {
         let mut page = api_json(&dashboard, path);
-        for other in ["events", "projects", "readAny"] {
+        for other in ["events", "projects", "readAny", "through", "capped", "cap"] {
             page.as_object_mut().unwrap().remove(other);
         }
         page
