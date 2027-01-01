@@ -4042,8 +4042,11 @@ instance to read what happened after a crash.
   a Child with no Child log yet, or one that cannot be read or is blank, has
   none. The peek shows only while the card's Child is not open: an open
   card shows its run line and then its logs, with the peek still on the page
-  but hidden, and closing it brings the peek back as the logs draw down into
-  it. Until an opened card's logs have loaded it keeps its peek, so it
+  but hidden. Opening it grows the peek into the logs, and closing it brings
+  the peek back as the logs draw down into it, the reverse of the open; a
+  close while the open is still growing starts from where the open got to. A
+  card with no peek, and History's rows, open their logs down from nothing.
+  Until an opened card's logs have loaded it keeps its peek, so it
   never shows neither, and it shows both only in a brief crossfade as the
   logs hand over to a peek whose lines differ from theirs. The peek is
   taken from the Live view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
@@ -5311,7 +5314,11 @@ while a refresh, a move off the Ledger, a page loaded with a Child open or
 reduced motion draws none, that closing a Running card with a peek draws its
 logs down into it without the card dipping or jumping, its log view's edge
 and `Close` link holding still, its lines landing on the peek's and
-crossfading with them when they differ, that a Slot card's click glides the page to the open
+crossfading with them when they differ, that opening one grows the peek into
+its logs without the card dipping, its log view's edges and tabs landing where
+they rest, a close partway through starting from where the open got to, and a
+History row or a card with no peek opening as a shade does, that a Slot
+card's click glides the page to the open
 Child's Running card, its top at the window's top, and focuses the open logs,
 that with reduced motion it jumps, that a reader's
 scroll before the logs arrive cancels it, that opening from a Running card
