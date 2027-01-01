@@ -2494,6 +2494,179 @@ def test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_a
     assert errors == [], errors
 
 
+SLOW_CROSSFADE = """() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync('pre.peek[data-fold] { transition-duration: 1.3s !important; }');
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}"""
+
+CARD_PARTS = "li[data-colour], li[data-colour] > pre.peek, li[data-colour] section[data-part='open-child'], li[data-colour] .tabs, li[data-colour] pre[data-log]"
+
+
+def assert_card_rests_open(page, errors, opened):
+    """The card is as an open one rests: its height, nothing inline or running, no peek on show."""
+    frames = page.evaluate("window.sampling = false, window.frames")
+    assert abs(frames[-1]["height"] - opened) <= 0.5, (opened, frames[-1])
+    assert not frames[-1]["peekShown"], frames[-1]
+    left = page.evaluate("[...document.querySelectorAll('[data-fold], [data-grow]')].map(el => el.outerHTML.slice(0, 160))")
+    assert left == [], left
+    assert page.evaluate("parts => [...document.querySelectorAll(parts)].every(el => !el.hasAttribute('style'))", CARD_PARTS)
+    assert page.evaluate("document.getAnimations().filter(a => a instanceof CSSTransition).length") == 0
+    assert page.locator('section[data-part="running"] li[data-colour] pre.peek').evaluate("el => el.hidden")
+    assert errors == [], errors
+
+
+def test_taking_a_close_back_in_its_crossfade_opens_the_logs_again_from_the_peek_with_no_jump(harness):
+    errors = []
+    page, section = open_fixture(harness, "fold-handover-undo", other_tab=True)
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    opened = card.evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(SLOW_CROSSFADE)
+    page.evaluate(REVERSE_SAMPLER)
+    toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
+    page.locator(toggle).click()
+    settled(
+        page,
+        """(() => { const peek = document.querySelector('li[data-colour] > pre.peek');
+        const o = Number(getComputedStyle(peek).opacity); return peek.hasAttribute('data-fold') && o > 0.2 && o < 0.8; })()""",
+    )
+    at = page.evaluate("window.frames.length")
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(1500)
+    frames = page.evaluate("window.frames")
+    closed = min(f["height"] for f in frames)
+    assert closed < opened - 40, (closed, opened)
+    heights = [f["height"] for f in frames]
+    assert max(abs(b - a) for a, b in zip(heights, heights[1:])) < (opened - closed) / 3, heights
+    # The logs grow out of the peek: the card is at the closed height when the click lands, then rises to open.
+    assert heights[at - 1] <= closed + 1, (closed, heights[at - 1])
+    assert all(b >= a - 0.05 for a, b in zip(heights[at:], heights[at + 1 :])), heights[at:]
+    assert any(closed + 10 < h < opened - 10 for h in heights[at:]), heights[at:]
+    for f in frames:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+    expect(section).to_have_count(1)
+    assert_card_rests_open(page, errors, opened)
+
+
+def assert_card_rests_closed(page, errors, closed):
+    """The card is as a closed one rests: its height, the peek on show, nothing inline or running."""
+    frames = page.evaluate("window.sampling = false, window.frames")
+    assert abs(frames[-1]["height"] - closed) <= 0.5, (closed, frames[-1])
+    assert frames[-1]["peekShown"], frames[-1]
+    assert page.locator(SHADE_SECTION).count() == 0
+    left = page.evaluate("[...document.querySelectorAll('[data-fold], [data-grow]')].map(el => el.outerHTML.slice(0, 160))")
+    assert left == [], left
+    assert page.evaluate("parts => [...document.querySelectorAll(parts)].every(el => !el.hasAttribute('style'))", CARD_PARTS)
+    assert page.evaluate("document.getAnimations().filter(a => a instanceof CSSTransition).length") == 0
+    assert page.locator('section[data-part="running"] li[data-colour] pre.peek').evaluate("el => !el.hidden")
+    assert errors == [], errors
+
+
+def test_closing_again_after_taking_a_close_back_restarts_it_from_where_the_reversal_has_got_to(harness):
+    errors = []
+    page, section = open_fixture(harness, "fold-restart")
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    opened = card.evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(SLOW_FOLD)
+    page.evaluate(REVERSE_SAMPLER)
+    toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
+    page.locator(toggle).click()
+    page.wait_for_timeout(600)
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(250)
+    at = page.evaluate("window.frames.length")
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(3000)
+    frames = page.evaluate("window.frames")
+    heights = [f["height"] for f in frames]
+    closed = heights[-1]
+    turned = max(heights[at - 1 : at + 10])
+    assert closed + 40 < heights[at - 1] < opened - 20, (closed, opened, heights[at - 1])
+    assert max(abs(b - a) for a, b in zip(heights, heights[1:])) < (opened - closed) / 3, heights
+    # From where the reversal had got to, not from the open card: the height falls on from there.
+    assert turned <= heights[at - 1] + 10, (heights[at - 1], turned)
+    assert all(b <= a + 0.05 for a, b in zip(heights[at:], heights[at + 1 :])), heights[at:]
+    for f in frames:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+    assert_card_rests_closed(page, errors, closed)
+
+
+def test_the_same_close_asked_for_again_waits_on_the_one_under_way_and_does_not_restart_it(harness):
+    errors = []
+    page, section = open_fixture(harness, "fold-repeat")
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    opened = card.evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(SLOW_FOLD)
+    page.evaluate(REVERSE_SAMPLER)
+    page.locator('section[data-part="running"] a[aria-label="Close Child log"]').click()
+    page.wait_for_timeout(500)
+    at = page.evaluate("window.frames.length")
+    # Back is a second move that closes the same logs.
+    page.go_back()
+    page.wait_for_timeout(2500)
+    frames = page.evaluate("window.frames")
+    heights = [f["height"] for f in frames]
+    closed = heights[-1]
+    assert closed + 40 < heights[at - 1] < opened - 20, (closed, opened, heights[at - 1])
+    assert max(abs(b - a) for a, b in zip(heights, heights[1:])) < (opened - closed) / 3, heights
+    # One motion: the height falls all the way from the open card to the closed one.
+    assert all(b <= a + 0.05 for a, b in zip(heights, heights[1:])), heights
+    for f in frames:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+    assert_card_rests_closed(page, errors, closed)
+
+
+SLOW_GROW = """() => {
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    section[data-grow], section[data-grow] pre[data-log], section[data-grow] ol[data-readable], section[data-grow] li[data-kind]
+    { transition-duration: 1.3s !important; }
+    section[data-grow] .tabs { transition-duration: 0.2s !important; }`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}"""
+
+
+def test_taking_back_a_close_that_took_over_a_growing_open_ends_growing_on_with_no_jump(harness):
+    errors = []
+    page, section = open_fixture(harness, "fold-undo-grow")
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    opened = card.evaluate("el => el.getBoundingClientRect().height")
+    toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
+    page.locator(toggle).click()
+    expect(section).to_have_count(0)
+    expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
+    page.wait_for_timeout(200)
+    closed = card.evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(SLOW_GROW)
+    page.evaluate(SLOW_FOLD)
+    page.evaluate(REVERSE_SAMPLER)
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    settled(page, f"document.querySelector('section[data-part=\"running\"] li[data-colour]').getBoundingClientRect().height > {closed + 60}")
+    at = page.evaluate("window.frames.length")
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(300)
+    assert page.evaluate("document.querySelector('section[data-part=\"open-child\"]').hasAttribute('data-fold')")
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(3500)
+    frames = page.evaluate("window.frames")
+    heights = [f["height"] for f in frames]
+    assert max(abs(b - a) for a, b in zip(heights, heights[1:])) < (opened - closed) / 3, heights
+    assert max(heights) >= opened - 0.5, heights
+    # The frame the Panel mounts in is the open's own, before it lays itself out.
+    for f in frames[at:]:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+    expect(section).to_have_count(1)
+    assert_card_rests_open(page, errors, opened)
+
+
 def test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek(harness):
     closers = (f"{SHADE_SECTION} a.close",)
     for number, second in enumerate(closers):
@@ -6619,6 +6792,10 @@ TESTS = [
     test_a_second_click_on_a_cards_toggle_while_its_open_is_fetching_drops_the_open,
     test_a_second_click_on_a_cards_toggle_inside_the_close_takes_the_close_back,
     test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_and_leaves_the_card_as_it_was,
+    test_taking_a_close_back_in_its_crossfade_opens_the_logs_again_from_the_peek_with_no_jump,
+    test_closing_again_after_taking_a_close_back_restarts_it_from_where_the_reversal_has_got_to,
+    test_the_same_close_asked_for_again_waits_on_the_one_under_way_and_does_not_restart_it,
+    test_taking_back_a_close_that_took_over_a_growing_open_ends_growing_on_with_no_jump,
 ]
 
 
