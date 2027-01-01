@@ -4034,7 +4034,10 @@ instance to read what happened after a crash.
   is a faded peek at the last three lines of its Child log, indented to the
   Project's name, read from at most the last 4 KiB of the file and escaped;
   a Child with no Child log yet, or one that cannot be read or is blank, has
-  none. The peek is
+  none. The peek shows only while the card's Child is not open: an open
+  card shows its run line and then its logs, and closing it brings the peek
+  back once the logs have drawn up. Until an opened card's logs have loaded
+  it keeps its peek, so it never shows both or neither. The peek is
   taken from the Live view, which carries it for each running Child. The issue is a link to `https://github.com/<scope>/issues/<number>`
   when its Project's `tracker.name` in the status file is `github`, the
   `tracker.scope` is a plain `owner/repo` and the issue is only digits; on any
@@ -5280,7 +5283,8 @@ timed refresh, that a refresh leaves unchanged cards and rows alone while their
 siblings change, that a Child starting or finishing inserts or removes only its
 own Running card, that a Slot taken and freed replaces only its own card, that
 a Running card whose log changes does not fade, that a Running card's link
-covers its line and not its peek, that History loads older Children as the
+covers its line and not its peek, that an open Running card shows no peek
+until its logs have drawn up again, that History loads older Children as the
 reader scrolls, that a
 Running card opens its Child's logs beneath it without a reload and `Close` or
 the card's link shuts them, that opening and closing them draw like a shade
