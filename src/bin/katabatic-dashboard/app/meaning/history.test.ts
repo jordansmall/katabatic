@@ -377,3 +377,11 @@ test('another older page may load only while something is older, below the cap, 
   assert.equal(mayLoadOlder(page({ older }, [])), false);
   assert.equal(mayLoadOlder(page({ older }, [childRow({ id: null })])), false);
 });
+
+test('a History view names the Child to load beneath only while an older page may be loaded', () => {
+  const older = '01945f2c-0000-7000-8000-000000000005';
+  assert.equal(view([childRow()], NOW, 'UTC', { older }).loadBelow, ID);
+  assert.equal(view([childRow()], NOW).loadBelow, null);
+  assert.equal(view([childRow()], NOW, 'UTC', { older, capped: true, cap: 1000 }).loadBelow, null);
+  assert.equal(view([], NOW, 'UTC', { older }).loadBelow, null);
+});
