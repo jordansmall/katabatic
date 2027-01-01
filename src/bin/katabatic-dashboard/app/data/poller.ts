@@ -25,6 +25,8 @@ export type Snapshot = {
   projects: ProjectsAnswer | null;
   child: ChildAnswer | null;
   history: HistoryAnswer | null;
+  /** Changes with every History answer that is not a Live refresh (a filter move, a seed, an older load, a page left), so a draw under a new generation is not news to the reader. */
+  historyGeneration: number;
   current: boolean;
   updated: boolean;
 };
@@ -117,7 +119,7 @@ export function createPoller(deps: PollerDeps) {
   let childAsk = 0;
   // The address the list on show is of; the list is asked for at this one.
   let query = deps.query;
-  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, child: deps.child ?? null, history: deps.history ?? null, current: listHeard, updated };
+  let snapshot: Snapshot = { live: deps.live, list: deps.list, projects: deps.projects ?? null, child: deps.child ?? null, history: deps.history ?? null, historyGeneration: historyAsk, current: listHeard, updated };
   let told = snapshot;
   let liveEtag: string | null = null;
   // The version the list on show is of: its own ETag, which is what the Live view's `versions.events` names.
@@ -151,7 +153,7 @@ export function createPoller(deps: PollerDeps) {
   const listeners = new Set<(snapshot: Snapshot) => void>();
 
   const update = (next: Partial<Snapshot>): void => {
-    snapshot = { ...snapshot, ...next, current: liveHeard && listHeard, updated };
+    snapshot = { ...snapshot, ...next, historyGeneration: historyAsk, current: liveHeard && listHeard, updated };
   };
 
   // A build that is not named, or a page that does not know its own, is not a different one.
@@ -176,6 +178,7 @@ export function createPoller(deps: PollerDeps) {
       told.projects === snapshot.projects &&
       told.child === snapshot.child &&
       told.history === snapshot.history &&
+      told.historyGeneration === snapshot.historyGeneration &&
       told.current === snapshot.current &&
       told.updated === snapshot.updated &&
       JSON.stringify(told.live) === JSON.stringify(snapshot.live);
