@@ -1605,6 +1605,117 @@ def test_opening_a_child_on_the_ledger_draws_its_logs_down_to_their_full_size(ha
     assert height == unshaded, f"shaded {height}, as loaded {unshaded}"
 
 
+GROW_WATCH = """() => {
+  window.grown = false;
+  new MutationObserver((records) => {
+    if (records.some((r) => r.attributeName === 'data-grow')) window.grown = true;
+  }).observe(document.body, { attributes: true, subtree: true, attributeFilter: ['data-grow'] });
+}"""
+
+
+def shaded_open(page, link, section):
+    """Clicks `link` and returns the shades recorded as `section`'s logs open, and whether a data-grow was ever set."""
+    page.evaluate(RECORD_SHADES)
+    page.evaluate(GROW_WATCH)
+    link.click()
+    expect(section).to_have_count(1)
+    settled(page, "window.shadeEnded")
+    settled(page, STYLE_GONE)
+    return page.evaluate("window.shades"), page.evaluate("window.grown")
+
+
+def test_opening_a_history_row_draws_its_logs_down_from_nothing_without_growing_out_of_a_peek(harness):
+    root = finished_child_fixture(harness, "shade-history-open", log_text="".join(f"line {n}\n" for n in range(40)))
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(harness.serve(root) + "/")
+    link = page.locator('section[data-part="history"] a[aria-label="Open Child log"]').first
+    section = page.locator('section[data-part="history"] li section[data-part="open-child"]')
+    events, grown = shaded_open(page, link, section)
+    assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
+    assert not grown, "a History row's logs grew out of a peek"
+
+
+def test_opening_a_running_card_with_no_peek_draws_its_logs_down_from_nothing_without_growing_out_of_a_peek(harness):
+    root, _ = open_log_fixture(harness, "shade-no-peek-open", "\n" * 40)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(harness.serve(root) + "/")
+    assert page.locator('section[data-part="running"] pre.peek').count() == 0
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    events, grown = shaded_open(page, link, page.locator(SHADE_SECTION))
+    assert {"type": "transitionrun", "property": "height", "connected": True} in events, events
+    assert not grown, "a card with no peek grew its logs out of one"
+
+
+READABLE_START = """() => {
+  window.firstGrow = null;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const frame = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const entry = panel?.querySelector('ol[data-readable] > li[data-kind="speech"]');
+    if (window.firstGrow === null && panel?.hasAttribute('data-grow') && entry) {
+      window.firstGrow = getComputedStyle(entry).color;
+    }
+    if (window.sampling) requestAnimationFrame(frame);
+  };
+  window.sampling = true;
+  frame();
+}"""
+
+
+def channels(colour):
+    return [float(n) for n in re.findall(r"[\d.]+", colour)[:3]]
+
+
+def closed_readable_card(harness, name):
+    """A Running card whose Readable tab was open and closed again, so going back opens it on that tab. Returns the
+    page, the open Panel's locator, the Readable entries' locator, and the peek's muted colour as channels."""
+    root = harness.state_root(name)
+    log = root.write_log("demo-1.log", "".join(f"line {n}\n" for n in range(40)))
+    speech = "".join(
+        json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": f"said {n}"}]}}) + "\n"
+        for n in range(30)
+    )
+    other = root.write_log("demo-1-pass-1.log", speech)
+    running_child(root, child_log=str(log), pass_logs=json.dumps([str(other)]))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(harness.serve(root) + "/")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    section = page.locator(SHADE_SECTION)
+    section.get_by_role("link", name="Pass log 1").click()
+    rows = section.locator("ol[data-readable] > li[data-kind='speech']")
+    expect(rows).to_have_count(30)
+    settled(page, STYLE_GONE)
+    section.locator("a.close").click()
+    expect(section).to_have_count(0)
+    peek = page.locator('section[data-part="running"] pre.peek')
+    expect(peek).to_be_visible()
+    muted = channels(peek.evaluate("el => getComputedStyle(el).color"))
+    return page, section, rows, muted
+
+
+def test_opening_on_the_readable_tab_starts_its_entries_in_the_peeks_muted_colour_and_draws_them_to_their_own(harness):
+    page, section, rows, muted = closed_readable_card(harness, "fold-open-readable")
+
+    # Back to the open card: the page opens it on the Readable tab, as a link with `tab` does.
+    page.evaluate(READABLE_START)
+    page.go_back()
+    expect(rows).to_have_count(30)
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    page.evaluate("window.sampling = false")
+    first = channels(page.evaluate("window.firstGrow"))
+    own = channels(rows.first.evaluate("el => getComputedStyle(el).color"))
+
+    def apart(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b))
+
+    assert apart(muted, own) > 60, (muted, own)
+    assert apart(first, muted) <= apart(muted, own) / 4, (first, muted, own)
+    assert apart(own, first) > apart(muted, own) / 2, (first, muted, own)
+
+
 def closing_shade(harness, name, closer, peeked=True):
     """Opens the shade fixture's Child, lets that settle, clicks `closer`, and returns the shades recorded.
     With `peeked` the log has a peek for the close to end at; a blank log has none, and the close ends at nothing."""
@@ -1982,6 +2093,49 @@ def test_closing_partway_through_an_open_starts_from_the_cards_height_and_never_
     assert page.locator('section[data-part="running"] li[data-colour]').get_attribute("style") is None
 
 
+READABLE_INTERRUPTED = """() => {
+  window.entry = [];
+  window.sampling = true;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const panel = () => card.querySelector('section[data-part="open-child"]');
+  const entry = () => panel()?.querySelector('ol[data-readable] > li[data-kind="speech"]');
+  const sample = () => {
+    const el = entry();
+    if (el) window.entry.push({ color: getComputedStyle(el).color, inline: el.style.color, fold: panel().hasAttribute('data-fold') });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  // Not awaited: the page is sent back, which opens the card, only after this returns.
+  (async () => {
+    while (!(panel()?.hasAttribute('data-grow') && entry())) await frame();
+    for (let n = 0; n < 2; n++) await frame();
+    window.closedAt = window.entry.length;
+    panel().querySelector('a.close').click();
+  })();
+}"""
+
+
+def test_closing_partway_through_an_open_on_the_readable_tab_draws_its_entries_to_the_peeks_muted_colour(harness):
+    page, section, rows, muted = closed_readable_card(harness, "fold-interrupt-readable")
+    page.evaluate(READABLE_INTERRUPTED)
+    page.go_back()
+    expect(section).to_have_count(0)
+    expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.entry")
+    at = page.evaluate("window.closedAt")
+    closing = [f for f in frames[at:] if f["fold"]]
+
+    def apart(a, b):
+        return sum(abs(x - y) for x, y in zip(a, b))
+
+    assert len(closing) > 3, frames
+    # Held where the open left it, then drawn to muted by the end, with no inline colour to hold it off that.
+    assert apart(channels(closing[-1]["color"]), muted) <= 3, (closing[-1], muted)
+    assert all(f["inline"] == "" for f in closing), closing
+
+
 def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
     frames, closed = card_height_while_closing(harness, "fold-close", f"{SHADE_SECTION} a.close")
     assert_never_under_the_closed_card_nor_rising(frames, closed)
@@ -2345,6 +2499,7 @@ def test_with_reduced_motion_emulated_opening_and_closing_a_child_on_the_ledger_
 
     assert page.evaluate("window.shades") == []
     assert section.evaluate("el => el.getAttribute('style')") is None
+    assert not section.evaluate("el => el.hasAttribute('data-grow')")
 
     page.locator(f"{SHADE_SECTION} a.close").click()
     expect(section).to_have_count(0)
@@ -5596,6 +5751,9 @@ TESTS = [
     test_closing_a_child_on_the_ledger_draws_its_logs_up_before_they_are_removed,
     test_the_run_line_toggle_draws_the_open_logs_up_before_they_are_removed,
     test_closing_a_running_card_with_no_peek_draws_its_logs_up_to_nothing,
+    test_opening_a_history_row_draws_its_logs_down_from_nothing_without_growing_out_of_a_peek,
+    test_opening_a_running_card_with_no_peek_draws_its_logs_down_from_nothing_without_growing_out_of_a_peek,
+    test_opening_on_the_readable_tab_starts_its_entries_in_the_peeks_muted_colour_and_draws_them_to_their_own,
     test_opening_a_running_card_never_dips_its_height_under_the_closed_card,
     test_opening_a_running_card_whose_logs_show_only_a_loading_line_never_dips_under_the_closed_card,
     test_an_opening_running_card_ends_at_its_resting_height_with_its_tabs_in_view_and_opaque,
@@ -5603,6 +5761,7 @@ TESTS = [
     test_opening_a_running_card_whose_short_log_needs_no_scrollbar_keeps_its_wrapping_to_the_end_with_the_scrollbar_shown,
     test_opening_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_rest,
     test_closing_partway_through_an_open_starts_from_the_cards_height_and_never_draws_the_logs_past_its_bottom,
+    test_closing_partway_through_an_open_on_the_readable_tab_draws_its_entries_to_the_peeks_muted_colour,
     test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
     test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
     test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips,
