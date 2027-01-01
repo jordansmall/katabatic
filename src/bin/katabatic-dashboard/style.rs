@@ -698,6 +698,8 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   color: var(--muted); font: var(--log-font);
   white-space: pre-wrap; word-break: break-word;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
+/* The peek's own display beats the browser's hidden style, so hidden needs its say here. */
+section[data-part=\"running\"] pre.peek[hidden] { display: none; }
 .progress { position: fixed; top: 0; left: 0; right: 0; z-index: 3; height: 3px;
   background: var(--text); pointer-events: none; }
 /* Only here, so reduced motion leaves no animation to wait for. */
@@ -1162,6 +1164,12 @@ mod tests {
         assert!(log.contains(font), "{log}");
         assert!(log.contains("white-space: pre-wrap"), "{log}");
         assert!(log.contains("overflow-wrap: anywhere"), "{log}");
+    }
+
+    #[test]
+    fn a_hidden_peek_is_not_displayed_despite_its_own_display() {
+        let hidden = rule_at("section[data-part=\"running\"] pre.peek[hidden] {");
+        assert!(hidden.contains("display: none"), "{hidden}");
     }
 
     #[test]
