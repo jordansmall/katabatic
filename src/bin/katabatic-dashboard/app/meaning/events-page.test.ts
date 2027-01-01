@@ -8,7 +8,9 @@ import {
   filterLinks,
   HOST,
   linkedQuery,
-  olderLink,
+  mayLoadOlder,
+  nextThrough,
+  olderLoaded,
   paletteSlot,
 } from './events-page.ts';
 import { parseQuery } from './query.ts';
@@ -25,7 +27,10 @@ const feed = (over: Partial<EventsPage> = {}): EventsPage => ({
   filter: { project: null, kind: null, routine: false },
   size: 100,
   before: null,
+  through: null,
   older: null,
+  capped: false,
+  cap: 1000,
   projects: [],
   readAny: true,
   ...over,
@@ -72,8 +77,8 @@ test('the current kind is shown with a link that clears only it, and the routine
   assert.deepEqual(hidden.routine, { text: 'show routine', href: '/events?look=nord&project=beta&routine=1' });
 });
 
-test('a changed filter starts the feed over: its links drop before, and keep size', () => {
-  const links = filterLinks(feed({ projects: ['a'], before: 'x' }), parseQuery('?size=10&before=x'));
+test('a changed filter starts the feed over: its links drop before and through, and keep size', () => {
+  const links = filterLinks(feed({ projects: ['a'], before: 'x' }), parseQuery('?size=10&before=x&through=y'));
   assert.deepEqual(
     [...links.projects, links.routine].map((link) => link.href),
     ['/events?size=10', '/events?size=10&project=a', '/events?size=10&routine=1'],
@@ -114,7 +119,7 @@ test('a feed whose rows the filters hide says no events match, and links to the 
 
 test('a cursor with nothing older says so and links to the newest page, keeping the rest', () => {
   const page = feed({ before: 'b', readAny: true });
-  const refusal = emptyFeed(page, parseQuery('?before=01945f2c-0000-7000-8000-000000000001&theme=dark'));
+  const refusal = emptyFeed(page, parseQuery('?before=01945f2c-0000-7000-8000-000000000001&through=01945f2c-0000-7000-8000-000000000002&theme=dark'));
   assert.equal(refusal?.text, 'No older events.');
   assert.deepEqual(refusal?.link, { text: 'Newest', href: '/events?theme=dark' });
   assert.ok(refusal?.filters !== null);
@@ -260,7 +265,7 @@ test('a row words its times as RFC 3339 and its kind under the line\'s own name'
 });
 
 test('a row in an older page has a kind link that starts the filtered feed over', () => {
-  const links = eventRow(written({ kind: 'stopping' }), '?size=10&before=01945f2c-0000-7000-8000-000000000033').details;
+  const links = eventRow(written({ kind: 'stopping' }), '?size=10&before=01945f2c-0000-7000-8000-000000000033&through=01945f2c-0000-7000-8000-000000000044').details;
   assert.deepEqual(links, [{ key: 'event', value: 'stopping', href: '/events?size=10&kind=stopping' }]);
 });
 
@@ -326,29 +331,69 @@ test('a line that is shown raw says why, and carries the line as written', () =>
   ]);
 });
 
-test('the Older link keeps every other parameter and is there only when the answer offers one', () => {
-  const id = '01945f2c-0000-7000-8000-000000000033';
-  const query = '?project=a&look=ledger&theme=dark&tz=60&size=10&junk';
-  const older = olderLink(feed({ older: id, filter: { project: 'a', kind: null, routine: false } }), parseQuery(query));
-  assert.deepEqual(older, { text: 'Older', href: `/events?project=a&look=ledger&theme=dark&size=10&junk&before=${id}` });
-  // Following it leaves a cursor in the query, which the next Older replaces.
-  const next = olderLink(feed({ older: 'b'.repeat(8) }), parseQuery(`size=10&before=${id}`));
-  assert.equal(next?.href, `/events?size=10&before=${'b'.repeat(8)}`);
-  assert.equal(olderLink(feed(), parseQuery(query)), null);
+const ID_A = '01945f2c-0000-7000-8000-000000000005';
+const ID_B = '01945f2c-0000-7000-8000-000000000004';
+const OLDER = '01945f2c-0000-7000-8000-000000000003';
+const entryWith = (id: string): Entry => ({ kind: 'stopping', id, at: at('2026-01-03T01:00:00Z') });
+
+test('the next `through` is the last event an older page shows with an id safe for an address', () => {
+  assert.equal(nextThrough(feed({ events: [entryWith(ID_A), entryWith(ID_B)] })), ID_B);
+  assert.equal(nextThrough(feed({ events: [entryWith(ID_A), entryWith('a b')] })), ID_A);
+  assert.equal(nextThrough(feed({ events: [entryWith('a b')] })), null);
+  assert.equal(nextThrough(feed()), null);
 });
 
-test('the whole page is its filters, days and Older link, or what an empty feed says', () => {
+test('another older page may load only while something is older, below the cap, and an event can be named', () => {
+  const page = (over: Partial<EventsPage>) => feed({ events: [entryWith(ID_A)], ...over });
+  assert.equal(mayLoadOlder(page({ older: OLDER })), true);
+  assert.equal(mayLoadOlder(page({ older: null })), false);
+  // A `through` page still sets `older` at the cap, but nothing loads past it.
+  assert.equal(mayLoadOlder(page({ older: OLDER, capped: true })), false);
+  assert.equal(mayLoadOlder(page({ older: OLDER, events: [] })), false);
+  assert.equal(mayLoadOlder(page({ older: OLDER, events: [entryWith('a b')] })), false);
+});
+
+const shown = (over: Partial<EventsPage> = {}) => feed({ events: [entryWith(ID_A)], older: OLDER, ...over });
+
+test('an older load says how many events it added, and nothing when none and nothing more to say', () => {
+  assert.equal(olderLoaded(1, shown()), 'Loaded 1 older event.');
+  assert.equal(olderLoaded(3, shown()), 'Loaded 3 older events.');
+  assert.equal(olderLoaded(0, shown()), '');
+});
+
+test('an older load adds why no more will load: the cap first, else the end, else nothing', () => {
+  assert.equal(olderLoaded(2, shown({ capped: true })), 'Loaded 2 older events. Events shows at most 1000 events at once.');
+  assert.equal(olderLoaded(0, shown({ capped: true })), 'Events shows at most 1000 events at once.');
+  assert.equal(olderLoaded(1, shown({ older: null })), 'Loaded 1 older event. No older events.');
+  assert.equal(olderLoaded(0, shown(), true), 'No older events.');
+  assert.equal(olderLoaded(1, shown(), true), 'Loaded 1 older event. No older events.');
+});
+
+test('the whole page is its filters and days, what ends the feed, or what an empty feed says', () => {
   const page = feed({ events: [stopping('2026-01-03T01:00:00Z')], older: 'x', projects: ['a'] });
   const view = eventsView(page, parseQuery(''), NOW, 'UTC');
   assert.equal(view.empty, null);
   assert.equal(view.filters?.label, 'Filter events');
   assert.deepEqual(headings(view.days), ['Today']);
-  assert.equal(view.older?.href, '/events?before=x');
+  assert.equal('older' in view, false, 'the Events page draws no Older link');
+  assert.deepEqual([view.capped, view.noOlder], [null, null]);
   const none = eventsView(feed({ readAny: false }), parseQuery(''), NOW, 'UTC');
-  assert.deepEqual([none.empty?.text, none.filters, none.days, none.older], ['No events yet in this State root.', null, [], null]);
+  assert.deepEqual([none.empty?.text, none.filters, none.days], ['No events yet in this State root.', null, []]);
+  assert.deepEqual([none.capped, none.noOlder, none.loadBelow], [null, null, null]);
   const refused = eventsView(feed(), parseQuery(''), NOW, 'UTC');
   assert.equal(refused.empty?.text, 'No events match.');
   assert.ok(refused.filters !== null);
+});
+
+test('the feed ends with No older events. at its end and with the cap sentence at the cap, and loads nothing further at either', () => {
+  const events = [entryWith(ID_A)];
+  const viewOf = (over: Partial<EventsPage>) => eventsView(feed({ events, ...over }), parseQuery(''), NOW, 'UTC');
+  const more = viewOf({ older: OLDER });
+  assert.deepEqual([more.capped, more.noOlder, more.loadBelow], [null, null, ID_A]);
+  const end = viewOf({ older: null });
+  assert.deepEqual([end.capped, end.noOlder, end.loadBelow], [null, 'No older events.', null]);
+  const cap = viewOf({ older: OLDER, capped: true });
+  assert.deepEqual([cap.capped, cap.noOlder, cap.loadBelow], ['Events shows at most 1000 events at once.', null, null]);
 });
 
 test('an event of the host itself is shown under the name host', () => {

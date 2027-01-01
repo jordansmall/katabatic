@@ -46,10 +46,13 @@ export function linkedQuery(page: EventsPage, query: PageQuery): PageQuery {
   return linked;
 }
 
+/** `query` without the cursor and the depth a feed of older events was loaded to: a link that changes the feed starts it over from the newest. */
+const startedOver = (query: PageQuery): PageQuery => query.without('before').without('through');
+
 /** The filter links of the feed, built on `query` (already free of ignored values). */
 export function filterLinks(page: EventsPage, query: PageQuery): Filters {
   // A changed filter starts the feed over from its newest row.
-  const href = (name: string, value: string | null): string => `/events${query.without('before').with(name, value)}`;
+  const href = (name: string, value: string | null): string => `/events${startedOver(query).with(name, value)}`;
   const { filter } = page;
   return {
     label: 'Filter events',
@@ -78,7 +81,7 @@ export function emptyFeed(page: EventsPage, query: PageQuery): EmptyFeed | null 
   const linked = linkedQuery(page, query);
   const filters = filterLinks(page, linked);
   if (page.before !== null) {
-    return { text: 'No older events.', link: { text: 'Newest', href: `/events${linked.with('before', null)}` }, filters };
+    return { text: 'No older events.', link: { text: 'Newest', href: `/events${startedOver(linked).with('before', null)}` }, filters };
   }
   if (!page.readAny && page.filter.project === null && page.filter.kind === null) {
     return { text: 'No events yet in this State root.', link: null, filters: null };
@@ -167,7 +170,7 @@ function placing(entry: Entry, query: PageQuery, zone: string | undefined): Plac
 }
 
 function place(entry: Entry, query: PageQuery, zone: string | undefined): Placed {
-  const kindHref = (kind: string): string => `/events${query.without('before').with('kind', kind)}`;
+  const kindHref = (kind: string): string => `/events${startedOver(query).with('kind', kind)}`;
   if (entry.kind === 'not-json' || entry.kind === 'not-built-for') {
     const why = sentence(entry).words.join('');
     return { row: { type: 'raw', id: entry.id, why, line: entry.line }, at: null, stored: writtenOn(entry.id) };
@@ -251,9 +254,26 @@ export function feedDays(page: EventsPage, query: PageQuery, now: number, zone?:
   return days;
 }
 
-/** The link to the next older page; the answer says when there is one. */
-export function olderLink(page: EventsPage, query: PageQuery): Link | null {
-  return page.older === null ? null : { text: 'Older', href: `/events${linkedQuery(page, query).with('before', page.older)}` };
+/** The event that the address should run `through` once `older` is on show: the last event it lists with a plain id, `null` when none. */
+export function nextThrough(older: EventsPage): string | null {
+  return older.events.flatMap((entry) => (isPlain(entry.id) ? [entry.id] : [])).at(-1) ?? null;
+}
+
+/**
+ * Whether the page just loaded leaves another older page to load. `older` alone is not enough: with `through`
+ * the page runs to the cap and still sets it, so the cap ends the loading.
+ */
+export function mayLoadOlder(page: EventsPage): boolean {
+  return page.older !== null && !page.capped && nextThrough(page) !== null;
+}
+
+const cappedSentence = (page: EventsPage): string => `Events shows at most ${page.cap} events at once.`;
+
+/** What one older-events load did, for a polite announcement: how many events it added, then why no more will load. */
+export function olderLoaded(added: number, page: EventsPage, exhausted = false): string {
+  const count = added === 0 ? null : `Loaded ${added} older ${added === 1 ? 'event' : 'events'}.`;
+  const end = page.capped ? cappedSentence(page) : page.older === null || exhausted ? 'No older events.' : null;
+  return [count, end].filter((part) => part !== null).join(' ');
 }
 
 export type EventsView = {
@@ -261,17 +281,24 @@ export type EventsView = {
   /** What a feed with no rows says; `null` when it has rows. */
   empty: EmptyFeed | null;
   days: Day[];
-  older: Link | null;
+  /** Said when the answer stopped at its cap. */
+  capped: string | null;
+  /** Said at the end of the feed. */
+  noOlder: string | null;
+  /** The event to load older ones beneath, `null` when none may load. */
+  loadBelow: string | null;
 };
 
 /** Everything the Events page says, from the answer, the page's own query, and now (epoch seconds). */
 export function eventsView(page: EventsPage, query: PageQuery, now: number, zone?: string): EventsView {
   const empty = emptyFeed(page, query);
-  if (empty !== null) return { filters: empty.filters, empty, days: [], older: null };
+  if (empty !== null) return { filters: empty.filters, empty, days: [], capped: null, noOlder: null, loadBelow: null };
   return {
     filters: filterLinks(page, linkedQuery(page, query)),
     empty: null,
     days: feedDays(page, query, now, zone),
-    older: olderLink(page, query),
+    capped: page.capped ? cappedSentence(page) : null,
+    noOlder: page.older === null ? 'No older events.' : null,
+    loadBelow: mayLoadOlder(page) ? nextThrough(page) : null,
   };
 }
