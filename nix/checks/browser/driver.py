@@ -2418,6 +2418,82 @@ def test_a_second_click_on_a_cards_toggle_inside_the_close_takes_the_close_back(
     assert errors == [], errors
 
 
+SLOW_FOLD = """() => {
+  const sheet = new CSSStyleSheet();
+  // The tabs' fade is left short, so it has ended by the time the close is taken back.
+  sheet.replaceSync(`
+    section[data-fold], section[data-fold] pre[data-log], section[data-fold] ol[data-readable], section[data-fold] li[data-kind],
+    pre.peek[data-fold] { transition-duration: 1.3s !important; }
+    section[data-fold] .tabs { transition-duration: 0.2s !important; }`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}"""
+
+REVERSE_SAMPLER = """() => {
+  window.sampling = true;
+  window.frames = [];
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const peek = card.querySelector(':scope > pre.peek');
+  const sample = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const logs = panel?.querySelector('pre[data-log]');
+    const tabs = panel?.querySelector('.tabs');
+    const box = (el) => el.getBoundingClientRect();
+    window.frames.push({
+      height: box(card).height,
+      panelOver: panel ? box(panel).bottom - box(card).bottom : null,
+      logsOver: logs ? box(logs).bottom - box(card).bottom : null,
+      tabs: tabs ? Number(getComputedStyle(tabs).opacity) : null,
+      peekShown: !peek.hidden && getComputedStyle(peek).display !== 'none',
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_and_leaves_the_card_as_it_was(harness):
+    errors = []
+    page, section = open_fixture(harness, "fold-reverse")
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    open_height = card.evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(SLOW_FOLD)
+    page.evaluate(REVERSE_SAMPLER)
+    toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
+    page.locator(toggle).click()
+    page.wait_for_timeout(600)
+    at = page.evaluate("window.frames.length")
+    assert page.evaluate("document.querySelector('section[data-part=\"open-child\"]').hasAttribute('data-fold')")
+    page.evaluate(f"document.querySelector('{toggle}').click()")
+    page.wait_for_timeout(1800)
+    frames = page.evaluate("window.sampling = false, window.frames")
+    mid = frames[at - 1]["height"]
+    assert 40 < mid < open_height - 20, (open_height, mid)
+    assert min(f["tabs"] for f in frames[:at] if f["tabs"] is not None) < 0.05, "the tabs' fade had not ended"
+    heights = [f["height"] for f in frames]
+    steps = [abs(b - a) for a, b in zip(heights, heights[1:])]
+    # A snap back to open steps the whole way at once; the slowed motion moves a few pixels a frame.
+    assert max(steps) < (open_height - mid) / 3, (max(steps), heights)
+    tabs = [f["tabs"] for f in frames[at:] if f["tabs"] is not None]
+    assert max(abs(b - a) for a, b in zip(tabs, tabs[1:])) < 0.7, tabs
+    # Back up the way it came: the card grows again and never dips under where it was taken back.
+    assert abs(heights[-1] - open_height) <= 0.5 and min(heights[at:]) >= mid - 1, (open_height, mid, heights[at:])
+    assert any(mid + 10 < h < open_height - 10 for h in heights[at + 2 :]), heights[at:]
+    for f in frames:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+        assert not f["peekShown"], f
+    expect(section).to_have_count(1)
+    assert errors == [], errors
+    left = page.evaluate("[...document.querySelectorAll('[data-fold], [data-grow]')].map(el => el.outerHTML.slice(0, 160))")
+    assert left == [], left
+    parts = "li[data-colour], li[data-colour] > pre.peek, li[data-colour] section[data-part='open-child'], li[data-colour] .tabs, li[data-colour] pre[data-log]"
+    assert page.evaluate("parts => [...document.querySelectorAll(parts)].every(el => !el.hasAttribute('style'))", parts)
+    assert page.evaluate("document.getAnimations().filter(a => a instanceof CSSTransition).length") == 0
+    assert card.locator("pre.peek").evaluate("el => el.hidden")
+    assert errors == [], errors
+
+
 def test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek(harness):
     closers = (f"{SHADE_SECTION} a.close",)
     for number, second in enumerate(closers):
@@ -6542,6 +6618,7 @@ TESTS = [
     test_the_last_history_row_leaves_before_the_none_yet_sentence_takes_its_place,
     test_a_second_click_on_a_cards_toggle_while_its_open_is_fetching_drops_the_open,
     test_a_second_click_on_a_cards_toggle_inside_the_close_takes_the_close_back,
+    test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_and_leaves_the_card_as_it_was,
 ]
 
 
