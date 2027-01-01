@@ -265,7 +265,7 @@ let revealPending = false;
 for (const type of ['wheel', 'touchstart', 'keydown', 'pointerdown']) addEventListener(type, () => (revealPending = false), { capture: true, passive: true });
 poller.subscribe(() => {
   draw();
-  revealOpenLogs();
+  revealOpenChild();
   if (poller.snapshot().updated) {
     tick(); // stops the clock's interval; ticking cannot change a frozen page
     watchForReload();
@@ -408,7 +408,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   if (revealing) {
     // The Child's facts are asked for as the page moves, so the logs are usually drawn by a later answer, not this draw.
     revealPending = true;
-    revealOpenLogs();
+    revealOpenChild();
     return;
   }
   // So a screen reader announces the new page; the scroll is set below, not by the focus.
@@ -417,8 +417,8 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   scrollTo(0, inPlace ? leftAt : href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }
 
-/** Brings the logs a Slot card's click opened into view and into focus, once they are drawn; gives up if the Child cannot be shown. */
-function revealOpenLogs(): void {
+/** Brings the Running card a Slot card's click opened into view, and its logs into focus, once they are drawn; gives up if the Child cannot be shown. */
+function revealOpenChild(): void {
   if (!revealPending) return;
   const logs = root?.querySelector('[data-part="open-child"]');
   if (!logs) {
@@ -429,7 +429,8 @@ function revealOpenLogs(): void {
   revealPending = false;
   // Focus is told not to scroll so the glide below is the only motion, and honours reduced motion.
   logs.querySelector<HTMLElement>('[data-log], [data-readable]')?.focus({ preventScroll: true });
-  logs.scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
+  // The nearest `li` is the Running card (or its History row, once the Child has settled), so its run line stays in sight.
+  (logs.closest('li') ?? logs).scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
 
 /** The page and query string of the address `target` is in a link to, if the app would move to it itself. */

@@ -1240,7 +1240,10 @@ def test_opening_from_a_running_card_leaves_the_scroll_where_it_was(harness):
     assert page.evaluate("window.__marker") == "same document", "opening the log loaded the page again"
 
 
-def test_clicking_a_slot_card_scrolls_its_open_logs_into_view_and_focuses_them(harness):
+OPEN_CARD_TOP = "document.querySelector('section[data-part=\"open-child\"]').closest('li').getBoundingClientRect().top"
+
+
+def test_clicking_a_slot_card_scrolls_its_running_card_into_view_and_focuses_the_logs(harness):
     root, _ = open_log_fixture(harness, "slot-click-scroll", "first line\n" * 40)
     url = harness.serve(root)
     page = harness.page(width=800, reduced_motion=False)
@@ -1255,13 +1258,12 @@ def test_clicking_a_slot_card_scrolls_its_open_logs_into_view_and_focuses_them(h
     page.wait_for_url(url + "/?open=demo-1")
     logs = page.locator('section[data-part="running"] li section[data-part="open-child"]')
     expect(logs.locator("pre[data-log]")).to_contain_text("first line")
-    # The glide settles with the section's top at the window's top.
-    top = "document.querySelector('section[data-part=\"open-child\"]').getBoundingClientRect().top"
+    # The glide settles with the Running card's top, not its logs Panel's, at the window's top.
     for _ in range(50):
-        if abs(page.evaluate(top)) < 5:
+        if abs(page.evaluate(OPEN_CARD_TOP)) < 5:
             break
         page.wait_for_timeout(100)
-    assert abs(page.evaluate(top)) < 5, page.evaluate(top)
+    assert abs(page.evaluate(OPEN_CARD_TOP)) < 5, page.evaluate(OPEN_CARD_TOP)
     focused = page.evaluate("document.activeElement.matches('section[data-part=\"open-child\"] pre[data-log]')")
     assert focused, page.evaluate("document.activeElement.outerHTML.slice(0, 100)")
     # A glide passes through places between where it began and where it ends.
@@ -1316,6 +1318,8 @@ def test_with_reduced_motion_a_slot_cards_scroll_is_instant(harness):
     # One jump: the only position the page was ever seen at is where it landed.
     scrolls = page.evaluate("window.__scrolls")
     assert len(set(scrolls)) == 1 and scrolls[0] > 0, scrolls
+    card_top = page.evaluate(OPEN_CARD_TOP)
+    assert abs(card_top) < 5, card_top
 
 
 def test_loading_the_ledger_with_a_child_open_does_not_scroll(harness):
@@ -4206,7 +4210,7 @@ TESTS = [
     test_clicking_a_running_card_opens_its_logs_beneath_it_without_a_page_load_and_the_address_shows_open,
     test_the_open_log_on_the_ledger_grows_as_its_file_does,
     test_opening_from_a_running_card_leaves_the_scroll_where_it_was,
-    test_clicking_a_slot_card_scrolls_its_open_logs_into_view_and_focuses_them,
+    test_clicking_a_slot_card_scrolls_its_running_card_into_view_and_focuses_the_logs,
     test_a_slot_cards_pending_scroll_is_abandoned_when_the_reader_scrolls_before_the_logs_are_drawn,
     test_with_reduced_motion_a_slot_cards_scroll_is_instant,
     test_loading_the_ledger_with_a_child_open_does_not_scroll,
