@@ -707,17 +707,18 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   @keyframes fade-out { to { opacity: 0; } }
   [data-key][data-fade=\"in\"] { animation: fade-in 0.15s ease-out; }
   [data-key][data-fade=\"out\"] { animation: fade-out 0.15s ease-in forwards; }
-  /* An arriving card's height, border and gap open as it fades in, so the cards below move down with it. */
+  /* An arriving card's height and gap open as it fades in, so the cards below move down with it. A border under 1px
+     is drawn at 1px, so the border stays and the margin takes it back with the gap. */
   @keyframes card-open {
-    from { height: 0; border-width: 0; margin-bottom: calc(-1 * var(--card-gap)); }
-    to { height: var(--card-height); border-width: 1px; margin-bottom: 0; }
+    from { height: 0; margin-bottom: calc(-1 * var(--card-gap) - 2px); }
+    to { height: var(--card-height); margin-bottom: 0; }
   }
   section[data-part=\"running\"] > ul > li[data-fade=\"in\"] { overflow: hidden;
     animation: fade-in 0.15s ease-out, card-open 0.2s ease-out; }
-  /* A leaving card fades where it is, and only then closes its height, border and gap, so the cards below move up once. */
+  /* A leaving card fades where it is, and only then closes its height and gap, so the cards below move up once. */
   @keyframes card-close {
-    from { height: var(--card-height); border-width: 1px; margin-bottom: 0; }
-    to { height: 0; border-width: 0; margin-bottom: calc(-1 * var(--card-gap)); }
+    from { height: var(--card-height); margin-bottom: 0; }
+    to { height: 0; margin-bottom: calc(-1 * var(--card-gap) - 2px); }
   }
   section[data-part=\"running\"] > ul > li[data-fade=\"out\"] { overflow: hidden;
     animation: fade-out 0.15s ease-in forwards, card-close 0.2s ease-out 0.15s forwards; }
