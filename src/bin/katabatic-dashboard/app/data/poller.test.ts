@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { decodeEventsPage } from '../meaning/events.ts';
 import { decodeLive, type Live } from '../meaning/live.ts';
-import { parseQuery } from '../meaning/query.ts';
+import { parseQuery, type PageQuery } from '../meaning/query.ts';
 import type { FeedAnswer } from './feed.ts';
 import { decodeProjects } from '../meaning/projects.ts';
 import { decodeChild } from '../meaning/child.ts';
@@ -100,6 +100,8 @@ function setup(
     wantsList?: boolean;
     through?: (get: Fetch) => Fetch;
     answered?: () => void;
+    deepened?: (next: PageQuery) => void;
+    query?: string;
   } = {},
 ) {
   const server = fakeServer();
@@ -108,7 +110,7 @@ function setup(
   const clock = { now: 0 };
   const poller = createPoller({
     now: () => clock.now,
-    query: parseQuery(''),
+    query: parseQuery(options.query ?? ''),
     get: options.through?.(server.get) ?? server.get,
     timer: timers,
     visible: () => view.visible,
@@ -123,6 +125,7 @@ function setup(
     build: 'build' in options ? options.build! : server.build,
     answered: options.answered,
     wantsList: options.wantsList,
+    deepened: options.deepened,
   });
   const notified: Snapshot[] = [];
   poller.subscribe((snapshot) => notified.push(snapshot));
@@ -956,4 +959,141 @@ test('History is not asked for again for the version Live names; unreadable Hist
   late.poller.seedHistory(seededHistory('"history-5"'));
   late.poller.seedHistory(seededHistory('"history-6"'));
   assert.equal((late.poller.snapshot().history as { etag: string }).etag, '"history-5"');
+});
+
+const OLDER = '01945f2c-0000-7000-8000-000000000001';
+
+test('loading older asks for the page before the older cursor, then for everything through its last Child, and shows that deeper page', async () => {
+  const deepened: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, deepened: (next) => deepened.push(next.segments.join('&')) });
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(context.server.requests, [
+    { url: `/api/v0/history?before=${OLDER}`, ifNoneMatch: undefined },
+    { url: `/api/v0/history?through=${OLDER}`, ifNoneMatch: undefined },
+  ]);
+  assert.deepEqual(deepened, [`through=${OLDER}`]);
+  assert.equal((context.poller.snapshot().history as { etag: string }).etag, '"history-1"');
+  assert.equal(context.notified.length, 1);
+});
+
+test('a load asked for while one is out asks for nothing more', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.poller.loadOlder();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.equal(context.server.requests.length, 2);
+});
+
+test('a load that failed is not asked again at once, nor while the Dashboard is down, but is at the next poll once it answers', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.poller.start();
+  context.server.down = true;
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.equal(context.poller.snapshot().current, false);
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [`/api/v0/history?before=${OLDER}`]);
+
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(1), ['/api/v0/live']);
+
+  context.server.down = false;
+  context.clock.now = 1000;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(2), ['/api/v0/live', `/api/v0/history?before=${OLDER}`, `/api/v0/history?through=${OLDER}`]);
+  assert.equal(context.poller.snapshot().current, true);
+  assert.equal(context.timers.pending.length, 1);
+});
+
+test('a load that failed is asked again no sooner than one poll period after the failure, whenever in the period the poll ticks', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  const askedFor = (kind: 'before' | 'through'): number => urls(context.server).filter((url) => url.startsWith(`/api/v0/history?${kind}`)).length;
+  context.poller.start();
+  context.clock.now = 900;
+  context.server.down = true;
+  context.poller.loadOlder();
+  await context.poller.idle();
+  context.server.down = false;
+  assert.equal(askedFor('before'), 1);
+
+  context.clock.now = 1000;
+  await tick(context);
+  assert.equal(askedFor('before'), 1, 'the next tick is only 100ms after the failure');
+
+  context.clock.now = 1900;
+  await tick(context);
+  assert.equal(askedFor('before'), 2);
+  assert.equal(askedFor('through'), 1);
+});
+
+test('an older page with no Child to go through is not asked for again, and no deeper page is asked', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  context.server.bodies[`/api/v0/history?before=${OLDER}`] = { ...fixture('history'), rows: [], older: OLDER };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [`/api/v0/history?before=${OLDER}`]);
+});
+
+test('at the end of History, or at its depth cap, nothing is asked for', async () => {
+  for (const ended of [{ older: null }, { capped: true }]) {
+    const page = decodeHistory({ ...fixture('history'), ...ended });
+    const context = setup({ live: decodeLive(fixture('live')), history: { kind: 'page', page, etag: '"history-1"' }, wantsHistory: true, wantsList: false });
+    context.poller.loadOlder();
+    await context.poller.idle();
+    assert.deepEqual(context.server.requests, []);
+  }
+});
+
+test('a load still out when the page moved on is dropped, and a failure of it is not asked for again', async () => {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const slow = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url.startsWith('/api/v0/history')) await held;
+      return get(url, init);
+    }) as Fetch;
+  const deepened: PageQuery[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, through: slow, deepened: (next) => deepened.push(next) });
+  const before = context.poller.snapshot().history;
+  context.poller.loadOlder();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  context.poller.navigate(parseQuery(''), seeded('"list-1"'));
+  context.server.down = true;
+  release();
+  await context.poller.idle();
+  assert.deepEqual(deepened, []);
+  assert.equal(context.poller.snapshot().history, before);
+  assert.equal(context.poller.snapshot().current, true);
+});
+
+test('a load from an old bookmark at before= keeps that before= in the deeper ask and in the address it reports', async () => {
+  const deepened: string[] = [];
+  const context = setup({ query: '?before=X', live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, deepened: (next) => deepened.push(next.segments.join('&')) });
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [`/api/v0/history?before=${OLDER}`, `/api/v0/history?before=X&through=${OLDER}`]);
+  assert.deepEqual(deepened, [`before=X&through=${OLDER}`]);
+});
+
+test('a load still out when only the open Child changed is asked for again, as its marker reports no change to make it so', async () => {
+  let release = (): void => {};
+  let held = new Promise<void>((resolve) => (release = resolve));
+  const slow = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url.startsWith('/api/v0/history')) await held;
+      return get(url, init);
+    }) as Fetch;
+  const deepened: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false, through: slow, deepened: (next) => deepened.push(next.segments.join('&')) });
+  context.poller.loadOlder();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  context.poller.navigateHistory(parseQuery('?open=abc'), seededHistory('"history-1"'));
+  held = Promise.resolve();
+  release();
+  await context.poller.idle();
+  assert.deepEqual(deepened, [`open=abc&through=${OLDER}`]);
 });
