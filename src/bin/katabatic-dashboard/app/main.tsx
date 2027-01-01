@@ -62,7 +62,7 @@ const visible = (): boolean => document.visibilityState === 'visible';
 const reloadKey = 'katabatic-reloaded-from';
 const ownBuild = document.documentElement.dataset.build ?? null;
 
-// A deeper History is written into the address in place, never pushed, so Back still leaves the Ledger. `shownSearch`
+// A deeper History or Events feed is written into the address in place, never pushed, so Back still leaves the page. `shownSearch`
 // follows it, or the popstate to this entry would look like a move to another page.
 function deepened(next: PageQuery): void {
   const url = new URL(location.href);

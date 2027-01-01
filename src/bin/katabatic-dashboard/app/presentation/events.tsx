@@ -14,6 +14,7 @@ import {
 import type { Link, Phrase } from '../meaning/sentences.ts';
 import type { Feed } from '../view.ts';
 import { spaced } from './header.tsx';
+import { LoadMarker } from './load-marker.tsx';
 
 const Anchor = ({ link }: { link: Link }) => <a href={link.href}>{link.text}</a>;
 
@@ -128,7 +129,7 @@ function Empty({ empty }: { empty: EmptyFeed }) {
   );
 }
 
-export function EventsPanel({ feed }: { feed: Feed }) {
+export function EventsPanel({ feed, onOlder }: { feed: Feed; onOlder: () => void }) {
   return (
     <>
       {feed.kind === 'sentence' && <p>{feed.text}</p>}
@@ -144,6 +145,7 @@ export function EventsPanel({ feed }: { feed: Feed }) {
             <section aria-labelledby="events-heading" data-part="events">
               <h2 id="events-heading">Events</h2>
               <Days days={feed.view.days} />
+              {feed.view.loadBelow !== null && <LoadMarker key={feed.view.loadBelow} onOlder={onOlder} />}
               {feed.view.capped !== null && <p data-capped="">{feed.view.capped}</p>}
               {feed.view.noOlder !== null && <p>{feed.view.noOlder}</p>}
             </section>
