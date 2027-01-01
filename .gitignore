@@ -12,3 +12,5 @@ harness.env
 .direnv/
 target/
 .claude/
+
+__pycache__/
