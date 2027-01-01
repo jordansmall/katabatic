@@ -2,11 +2,11 @@
 // Each draws what the meaning layer says (meaning/ledger.ts) with the old page's parts, which the stylesheet keys on.
 
 import type { ComponentChild } from 'preact';
-import { useRef } from 'preact/hooks';
+import { useLayoutEffect, useRef, useState } from 'preact/hooks';
 import { requestMark } from '../meaning/actions.ts';
 import type { Explanation } from '../meaning/chrome.ts';
 import type { ChildLogs } from '../meaning/child.ts';
-import type { ProjectLine, RunningCard, SlotItem, UsageBar } from '../meaning/ledger.ts';
+import { holderChanged, type ProjectLine, type RunningCard, type SlotItem, type UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
 import { LogsPanel } from './child.tsx';
 import { ExternalLink } from './links.tsx';
@@ -35,29 +35,98 @@ export function HeadlinePanel({ page }: { page: LedgerPage | null }) {
   );
 }
 
-function Slot({ item }: { item: SlotItem }) {
-  if (item.kind === 'free') return <li>{item.text}</li>;
-  const text = (
-    <>
-      <b>{item.project.name}</b> <span>{item.work}</span>
-    </>
+const slotText = (item: SlotItem & { kind: 'busy' }) => (
+  <>
+    <b>{item.project.name}</b> <span>{item.work}</span>
+  </>
+);
+
+/** A fading-in card carries `data-key` and `data-fade`, which the stylesheet's animation rules match. */
+function Slot({ item, fading }: { item: SlotItem; fading: boolean }) {
+  const fade = fading ? { 'data-key': item.key, 'data-fade': 'in' } : {};
+  if (item.kind === 'free') return <li {...fade}>{item.text}</li>;
+  const text = slotText(item);
+  return (
+    <li data-colour={item.project.colour} {...fade}>
+      {item.open === null ? text : <a href={item.open}>{text}</a>}
+    </li>
   );
-  return <li data-colour={item.project.colour}>{item.open === null ? text : <a href={item.open}>{text}</a>}</li>;
 }
 
+/** Longer than the fade: the end of a fade that never reports one (a hidden tab, an animation cancelled). */
+const FADE_CEILING_MS = 500;
+
+/**
+ * The old card, drawn over the new one as it fades out. A sibling of the list, not inside the new card, because opacity
+ * multiplies down a tree. It is aria-hidden and inert so the new card's link and name are the only ones.
+ */
+function Outgoing({ item, at, ended }: { item: SlotItem; at: number; ended: () => void }) {
+  const copy = useRef<HTMLDivElement | null>(null);
+  useLayoutEffect(() => {
+    const el = copy.current!;
+    const section = el.parentElement!;
+    const card = section.querySelector('ul')!.children[at]!.getBoundingClientRect();
+    const origin = section.getBoundingClientRect();
+    Object.assign(el.style, { left: `${card.left - origin.left}px`, top: `${card.top - origin.top}px`, width: `${card.width}px`, height: `${card.height}px` });
+    // Under reduced motion the stylesheet runs no animation, so there is nothing to wait for: swap at once.
+    if (el.getAnimations().length === 0) {
+      el.style.display = 'none';
+      ended();
+      return;
+    }
+    const ceiling = setTimeout(ended, FADE_CEILING_MS);
+    return () => clearTimeout(ceiling);
+  }, []);
+  return (
+    <div ref={copy} aria-hidden="true" inert data-key={item.key} data-fade="out" data-colour={item.kind === 'busy' ? item.project.colour : undefined} onAnimationEnd={ended} onAnimationCancel={ended}>
+      {item.kind === 'free' ? item.text : <a>{slotText(item)}</a>}
+    </div>
+  );
+}
+
+type Fade = { id: number; from: SlotItem };
+
+/**
+ * Cards are keyed by Slot number so a holder change is detected against what this panel last drew. An undrawn panel
+ * forgets that, so the first draw and a return from another page do not fade.
+ */
 export function SlotsPanel({ page }: { page: LedgerPage | null }) {
   const status = statusOf(page);
-  if (status === null) return null;
+  const drawn = useRef(new Map<string, SlotItem>());
+  const fades = useRef(new Map<string, Fade>());
+  const made = useRef(0);
+  const [, redraw] = useState(0);
+  if (status === null) {
+    drawn.current.clear();
+    fades.current.clear();
+    return null;
+  }
+  const { items } = status.slots;
+  for (const item of items) {
+    const before = drawn.current.get(item.key);
+    if (before !== undefined && holderChanged(before, item)) fades.current.set(item.key, { id: ++made.current, from: before });
+  }
+  drawn.current = new Map(items.map((item) => [item.key, item]));
+  for (const key of fades.current.keys()) if (!drawn.current.has(key)) fades.current.delete(key);
+  const end = (key: string, fade: Fade): void => {
+    if (fades.current.get(key) !== fade) return;
+    fades.current.delete(key);
+    redraw((n) => n + 1);
+  };
   return (
     <section aria-labelledby="slots-heading" data-part="slots">
       <h2 id="slots-heading" class="visually-hidden">
         Slots
       </h2>
       <ul style={`--slot-width: ${status.slots.width}ch`}>
-        {status.slots.items.map((item) => (
-          <Slot key={item.key} item={item} />
+        {items.map((item) => (
+          <Slot key={item.key} item={item} fading={fades.current.has(item.key)} />
         ))}
       </ul>
+      {items.flatMap((item, at) => {
+        const fade = fades.current.get(item.key);
+        return fade === undefined ? [] : [<Outgoing key={fade.id} item={fade.from} at={at} ended={() => end(item.key, fade)} />];
+      })}
     </section>
   );
 }

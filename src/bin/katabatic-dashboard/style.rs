@@ -431,22 +431,30 @@ section[data-part=\"last-24-hours\"] > h2 {
 .visually-hidden { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px;
   overflow: hidden; clip: rect(0, 0, 0, 0); white-space: nowrap; border: 0; }
 section ul { display: flex; flex-wrap: wrap; gap: 0.5rem; margin: 0; padding: 0; list-style: none; }
-section[data-part=\"slots\"] { margin-bottom: 0; }
+section[data-part=\"slots\"] { position: relative; margin-bottom: 0; }
 /* font-size sits on the ul so the ch in --slot-width resolves at the card text size. */
 section[data-part=\"slots\"] ul { display: grid; gap: 6px; font-size: 0.75rem;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, calc(var(--slot-width) + 1.5rem + 2px)), 1fr));
   grid-auto-rows: 1fr; }
+section[data-part=\"slots\"] div[data-fade=\"out\"],
 section[data-part=\"slots\"] li { display: flex; flex-direction: column; justify-content: center;
   box-sizing: border-box; min-width: 0; min-height: 46px; padding: 0.4rem 0.75rem;
   border: 1px dashed var(--dash); border-radius: 8px; color: var(--faint);
   line-height: 1.35; overflow-wrap: anywhere; }
+section[data-part=\"slots\"] div[data-fade=\"out\"][data-colour],
 section[data-part=\"slots\"] li[data-colour] {
   border: 1px solid color-mix(in srgb, var(--project) 40%, var(--surface));
   background: color-mix(in srgb, var(--project) 13%, var(--surface)); color: var(--text); }
+section[data-part=\"slots\"] div[data-fade=\"out\"] > a,
 section[data-part=\"slots\"] li > a { display: flex; flex: 1; flex-direction: column;
   justify-content: center; min-width: 0; margin: -0.4rem -0.75rem; padding: 0.4rem 0.75rem; }
 section[data-part=\"slots\"] b { font-size: 0.78rem; font-weight: 600; }
+section[data-part=\"slots\"] div[data-fade=\"out\"] span,
 section[data-part=\"slots\"] li span { color: var(--muted); }
+/* The outgoing copy of a card is placed over the new one by the app, and takes no clicks. It sits outside the ul, so it
+   takes the card text size (the ul's, above) itself. */
+section[data-part=\"slots\"] div[data-fade=\"out\"] { position: absolute; margin: 0; pointer-events: none;
+  font-size: 0.75rem; }
 section[data-part=\"projects\"] { margin-top: 1rem; }
 section[data-part=\"projects\"] ul { gap: 0.25rem 1.5rem; font-size: 0.84rem; }
 section[data-part=\"last-24-hours\"] { display: grid; }
