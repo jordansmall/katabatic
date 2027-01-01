@@ -6094,6 +6094,214 @@ def test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_wit
     assert [f for f in fades(page) if f["part"] == "history"] == []
     expect(rows.first.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
 
+
+def history_sets(frames):
+    """The keys of the History items each distinct draw held, in order: the frames before the first item are left out, and a run of frames holding the same items counts once."""
+    drawn = []
+    for frame in frames:
+        keys = tuple(c["key"] for c in frame["history"])
+        if drawn or keys:
+            if not drawn or drawn[-1] != keys:
+                drawn.append(keys)
+    return drawn
+
+
+def assert_history_still(frames, page):
+    """No History item is ever part way faded or open, none has an animation started, and each kind keeps one height."""
+    assert [f for f in fades(page) if f["part"] == "history"] == []
+    assert page.locator('section[data-part="history"] [data-fade]').count() == 0
+    items = [c for f in frames for c in f["history"]]
+    assert items and all(c["opacity"] == 1 for c in items), {c["opacity"] for c in items}
+    for tag in ("li", "h3"):
+        heights = {c["height"] for c in items if c["tag"] == tag}
+        assert len(heights) == 1, (tag, heights)
+
+
+def test_a_refresh_that_only_updates_a_history_row_changes_it_in_place_without_a_fade_or_slide(harness):
+    root = harness.state_root("history-updates")
+    seeded_history(root, 3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+    page.wait_for_timeout(2500)  # two of the page's own one-second draws
+
+    # The middle row's outcome and its pull request change, in a refresh that brings the same three rows.
+    root.end_child(child_id(2), outcome="failed", pr_url="https://example.com/demo/pull/2")
+    changed = page.locator(f'section[data-part="history"] li[data-key="{child_id(2)}"]', has_text="failed")
+    expect(changed).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    assert_history_still(frames, page)
+    assert len(history_sets(frames)) == 1, history_sets(frames)
+    # No row moves: each keeps its top relative to the heading, frame by frame.
+    heading = headings_in(frames[-1])[0]
+    for key in (child_id(1), child_id(2), child_id(3)):
+        offsets = {
+            round(ledger_item(f["history"], key)["top"] - ledger_item(f["history"], heading)["top"], 1)
+            for f in frames
+            if f["history"]
+        }
+        assert len(offsets) == 1, (key, offsets)
+    assert ledger_item(frames[-1]["history"], child_id(2))["text"] != ledger_item(
+        next(f for f in frames if f["history"])["history"], child_id(2)
+    )["text"], "the row did not change"
+
+
+def test_history_drawn_on_load_and_on_coming_back_from_events_does_not_fade_or_slide(harness):
+    root = harness.state_root("history-still")
+    seeded_history(root, 3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+
+    page.locator("header nav").get_by_role("link", name="Events", exact=True).click()
+    page.wait_for_url(url + "/events")
+    expect(rows).to_have_count(0)
+    page.go_back()
+    expect(rows).to_have_count(3)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    assert_history_still(frames, page)
+    # However the page came back, its first draw of History held the heading and all three rows, and every later one the same.
+    assert {len(keys) for keys in history_sets(frames) if keys} == {4}, history_sets(frames)
+    assert frames[-1]["history"] and frames[-1]["history"][0]["tag"] == "h3"
+
+
+def test_changing_a_history_filter_swaps_the_rows_in_one_draw_without_a_fade_or_slide(harness):
+    root = harness.state_root("history-filter-swap")
+    seeded_history(root, 3)
+    for number in (4, 5):
+        root.insert_child(
+            id=child_id(number), number=number, project="other", kind="issue", slot=1, state="ended",
+            started_at=f"2026-01-01T0{number}:00:00Z", ended_at=f"2026-01-01T0{number}:30:00Z", outcome="complete",
+        )
+    root.write_status(size=2, projects=[{"name": "demo"}, {"name": "other"}])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    history = page.locator('section[data-part="history"]')
+    rows = history.locator("> ul > li")
+    expect(rows).to_have_count(5)
+    page.evaluate("window.__marker = 'same document'")
+
+    history.locator('a[href*="project=other"]').first.click()
+    expect(rows).to_have_count(2)
+    history.locator('a[href*="project=demo"]').first.click()
+    expect(rows).to_have_count(3)
+    page.wait_for_timeout(600)
+    assert page.evaluate("window.__marker") == "same document", "the filter loaded the page again"
+
+    frames = ledger_frames(page)
+    assert_history_still(frames, page)
+    # Every draw is one whole set of rows: all of them, the other Project's, then the first's own. The old rows are gone in the draw the new ones arrive in.
+    numbers = lambda keys: sorted(int(k[-12:], 16) for k in keys if k.startswith("0190"))
+    assert [numbers(keys) for keys in history_sets(frames)] == [[1, 2, 3, 4, 5], [4, 5], [1, 2, 3]], history_sets(frames)
+
+
+def test_loading_older_history_adds_its_rows_in_one_draw_without_a_fade_or_slide(harness):
+    root = harness.state_root("history-older-still")
+    seeded_history(root, 8)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    page.set_viewport_size({"width": 800, "height": 200})
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/?size=3")
+    history = page.locator('section[data-part="history"]')
+    expect(history.locator("> ul > li")).to_have_count(3)
+
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history.locator("> ul > li")).to_have_count(8)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    assert_history_still(frames, page)
+    numbers = lambda keys: [int(k[-12:], 16) for k in keys if k.startswith("0190")]
+    drawn = [numbers(keys) for keys in history_sets(frames)]
+    # Each draw holds the rows of the one before, in the same order, and more: nothing leaves, nothing is redrawn.
+    assert drawn[0] == [8, 7, 6] and drawn[-1] == [8, 7, 6, 5, 4, 3, 2, 1], drawn
+    assert all(later[: len(earlier)] == earlier and len(later) > len(earlier) for earlier, later in zip(drawn, drawn[1:])), drawn
+    # The rows already there are not moved by the ones that arrive below them.
+    heading = headings_in(frames[-1])[0]
+    offsets = {
+        round(ledger_item(f["history"], child_id(6))["top"] - ledger_item(f["history"], heading)["top"], 1)
+        for f in frames
+        if ledger_item(f["history"], child_id(6))
+    }
+    assert len(offsets) == 1, offsets
+
+
+def test_with_reduced_motion_history_rows_come_and_go_in_one_draw(harness):
+    root = harness.state_root("history-reduced")
+    seeded_history(root, 3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=True, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+
+    # A row that is the first of a new day arrives, and then one of the earlier day's goes.
+    ended_child(root, 4, "2026-01-03")
+    expect(rows).to_have_count(4, timeout=10_000)
+    delete_child(root, child_id(2))
+    expect(rows).to_have_count(3, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    assert_history_still(frames, page)
+    new_day, earlier = headings_in(frames[-1])
+    assert history_sets(frames) == [
+        (earlier, child_id(3), child_id(2), child_id(1)),
+        (new_day, child_id(4), earlier, child_id(3), child_id(2), child_id(1)),
+        (new_day, child_id(4), earlier, child_id(3), child_id(1)),
+    ], history_sets(frames)
+
+
+def test_the_last_history_row_leaves_before_the_none_yet_sentence_takes_its_place(harness):
+    root = harness.state_root("history-last-row")
+    seeded_history(root, 1)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(1)
+
+    delete_child(root, child_id(1))
+    sentence = page.locator('section[data-part="history"] > p', has_text="No Child has finished yet.")
+    expect(sentence).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(300)
+
+    frames = ledger_frames(page)
+    said = [any("No Child has finished yet." in s for s in f["sentences"]) for f in frames]
+    shown = [bool(f["history"]) for f in frames]
+    assert any(said) and any(shown)
+    # The sentence is never drawn beside the row or its day, and is the first thing drawn once they are gone.
+    assert not any(a and b for a, b in zip(said, shown)), "the sentence stood beside the row"
+    last = max(i for i, b in enumerate(shown) if b)
+    assert said[last + 1], "a frame passed with neither the row nor the sentence"
+    assert_leaves(ledger_run(frames, child_id(1)))
+
+    day = headings_in(frames[last])[0]
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == sorted([(day, "fade-out"), (day, "heading-close"), (child_id(1), "fade-out"), (child_id(1), "row-close")]), seen
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -6276,6 +6484,12 @@ TESTS = [
     test_a_leaving_history_row_and_day_heading_take_no_clicks_and_are_hidden_from_assistive_technology,
     test_the_first_row_at_all_replaces_the_none_yet_sentence_as_its_row_and_day_arrive,
     test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_with_its_logs_open,
+    test_a_refresh_that_only_updates_a_history_row_changes_it_in_place_without_a_fade_or_slide,
+    test_history_drawn_on_load_and_on_coming_back_from_events_does_not_fade_or_slide,
+    test_changing_a_history_filter_swaps_the_rows_in_one_draw_without_a_fade_or_slide,
+    test_loading_older_history_adds_its_rows_in_one_draw_without_a_fade_or_slide,
+    test_with_reduced_motion_history_rows_come_and_go_in_one_draw,
+    test_the_last_history_row_leaves_before_the_none_yet_sentence_takes_its_place,
 ]
 
 
