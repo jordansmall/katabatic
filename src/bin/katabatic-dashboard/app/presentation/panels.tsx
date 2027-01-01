@@ -10,6 +10,7 @@ import { HistoryPanel } from './history.tsx';
 import { HeadlinePanel, ProjectLinesPanel, RunningPanel, SlotsPanel, UsagePanel } from './ledger.tsx';
 import { Progress } from './progress.tsx';
 import { PoolPanel, ProjectsPanel, type RequestsView } from './projects.tsx';
+import { Drawer, PrototypeSwitcher } from './prototype-child-quick-view.tsx';
 
 /** Every plain value a page can offer its panels; a panel takes the ones it draws and never fetches. */
 export type PageValues = {
@@ -55,11 +56,13 @@ export const panels = {
   running: { place: 'main', draw: (v) => <RunningPanel page={v.ledger} requests={v.requests} /> },
   history: { place: 'main', draw: (v) => <HistoryPanel page={v.ledger} /> },
   progress: { place: 'chrome', draw: (v) => <Progress on={v.waiting} /> },
+  protoDrawer: { place: 'main', draw: (v) => <Drawer page={v.ledger} /> },
+  protoSwitcher: { place: 'chrome', draw: () => <PrototypeSwitcher /> },
 } satisfies Record<string, Panel>;
 
 export type PanelName = keyof typeof panels;
 
-export const ledgerLayout: PanelName[] = ['header', 'headline', 'slots', 'projectLines', 'last24', 'running', 'history', 'progress'];
+export const ledgerLayout: PanelName[] = ['header', 'headline', 'slots', 'projectLines', 'last24', 'running', 'history', 'protoDrawer', 'progress', 'protoSwitcher'];
 export const eventsLayout: PanelName[] = ['header', 'events', 'progress'];
 export const projectsLayout: PanelName[] = ['header', 'pool', 'projects', 'progress'];
 export const childLayout: PanelName[] = ['header', 'child', 'imageBuilds', 'childLogs', 'progress'];

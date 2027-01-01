@@ -47,6 +47,9 @@ export type LedgerPage = {
   history: { kind: 'sentence'; text: string } | { kind: 'explanation'; explanation: Explanation } | { kind: 'view'; view: HistoryView };
   /** The logs of the Child `open` names, once it has come; `null` when none is open, or it is not plain, unknown or not yet answered. */
   open: ChildLogs | null;
+  /** PROTOTYPE: the open Child's whole view and id, for the quick-view variants. */
+  openView: ChildView | null;
+  openId: string | null;
 };
 
 export type PageView = {
@@ -106,6 +109,8 @@ export function pageView(
       ? null
       : {
           open: opened !== null && snapshot.child?.kind === 'page' && snapshot.child.child.id === opened ? ledgerLogsView(snapshot.child.child, query) : null,
+          openView: opened !== null && snapshot.child?.kind === 'page' && snapshot.child.child.id === opened ? childView(snapshot.child.child, query, now) : null,
+          openId: opened,
           ledger: board === null ? { kind: 'sentence', text: snapshot.updated ? ledgerNotShown : ledgerLoading } : { kind: 'view', view: board },
           history:
             snapshot.history === null

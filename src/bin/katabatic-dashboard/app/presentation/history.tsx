@@ -9,6 +9,7 @@ import { LogsPanel } from './child.tsx';
 import { words } from './events.tsx';
 import { ExternalLink, Explained } from './ledger.tsx';
 import { spaced } from './header.tsx';
+import { ChildPageLink, InlineLead, useHoverCard, variant } from './prototype-child-quick-view.tsx';
 
 const Anchor = ({ link }: { link: Link }) => <a href={link.href}>{link.text}</a>;
 
@@ -48,11 +49,12 @@ function Work({ work }: { work: ChildRow['work'] }) {
   return log === null ? <span>{text}</span> : <a data-open="" href={log.href} aria-label={log.text}>{text}</a>;
 }
 
-function Child({ row, logs }: { row: ChildRow; logs: ChildLogs | null }) {
+function Child({ row, logs, page }: { row: ChildRow; logs: ChildLogs | null; page: LedgerPage }) {
   const { time, outcome, run, pr } = row;
   const open = row.work.log?.shown === true ? logs : null;
+  const hover = useHoverCard(row.work.log === null ? null : row.id);
   return (
-    <li class={open === null ? undefined : 'open'} data-tone={row.tone} data-colour={row.project.colour}>
+    <li class={open === null ? undefined : 'open'} data-tone={row.tone} data-colour={row.project.colour} {...hover.handlers}>
       <div>
         {time.moment === null ? (
           <time title={time.started ?? undefined}>{time.text}</time>
@@ -83,9 +85,11 @@ function Child({ row, logs }: { row: ChildRow; logs: ChildLogs | null }) {
           <span class="visually-hidden">{pr.text}</span>
         ) : (
           <ExternalLink data-pr="" href={pr.href} text={pr.text} />
-        )}
+        )}{' '}
+        <ChildPageLink id={row.work.log === null ? null : row.id} />
       </div>
-      {open !== null && <LogsPanel logs={open} />}
+      {hover.card}
+      {open !== null && variant() !== 'B' && <LogsPanel logs={open} lead={variant() === 'A' ? <InlineLead view={page.openView} id={page.openId} /> : undefined} />}
     </li>
   );
 }
@@ -111,13 +115,13 @@ function Event({ row }: { row: EventRow }) {
   );
 }
 
-function Days({ days, logs }: { days: HistoryDay[]; logs: ChildLogs | null }) {
+function Days({ days, logs, page }: { days: HistoryDay[]; logs: ChildLogs | null; page: LedgerPage }) {
   return (
     <>
       {days.map((day) => (
         <Fragment key={day.key}>
           <h3>{day.heading}</h3>
-          <ul>{day.rows.map((row, at) => (row.type === 'child' ? <Child key={row.id ?? `#${at}`} row={row} logs={logs} /> : <Event key={row.id} row={row} />))}</ul>
+          <ul>{day.rows.map((row, at) => (row.type === 'child' ? <Child key={row.id ?? `#${at}`} row={row} logs={logs} page={page} /> : <Event key={row.id} row={row} />))}</ul>
         </Fragment>
       ))}
     </>
@@ -148,7 +152,7 @@ export function HistoryPanel({ page }: { page: LedgerPage | null }) {
         <>
           <Filters filters={history.view.filters} />
           {history.view.empty !== null && <Empty empty={history.view.empty} />}
-          <Days days={history.view.days} logs={page.open} />
+          <Days days={history.view.days} logs={page.open} page={page} />
           {history.view.capped !== null && <p data-capped="">{history.view.capped}</p>}
           {history.view.older !== null && (
             <p>

@@ -9,6 +9,7 @@ import type { ChildLogs } from '../meaning/child.ts';
 import type { ProjectLine, RunningCard, SlotItem, UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
 import { LogsPanel } from './child.tsx';
+import { ChildPageLink, InlineLead, useHoverCard, variant } from './prototype-child-quick-view.tsx';
 import type { RequestsView } from './projects.tsx';
 
 /** A link to a page of another site: in a new tab, which the visually-hidden words say. */
@@ -162,7 +163,9 @@ const AbortGlyph = ({ glyph, busy, onOpen }: { glyph: { current: HTMLButtonEleme
   </button>
 );
 
-function RunLine({ card, abort }: { card: RunningCard; abort: ComponentChild }) {
+function RunLine({ card, abort: glyph }: { card: RunningCard; abort: ComponentChild }) {
+  const page = card.log === null ? null : <ChildPageLink id={card.key} />;
+  const abort = page === null ? glyph : <>{page}{glyph}</>;
   const { issue, ci, since } = card;
   const timer =
     since === null ? null : (
@@ -255,13 +258,14 @@ function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: Co
   };
 }
 
-function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null }) {
+function Card({ card, requests, logs, page }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null; page: LedgerPage | null }) {
   const abort = useAbort(card, requests);
+  const hover = useHoverCard(card.log === null ? null : card.key);
   const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
   if (card.log !== null) {
-    // An anchor cannot nest in the card's own link, so with an issue, CI link or Abort button in the line the card's link is stretched over it from beside.
-    const inner = card.issue.href !== null || card.ci?.href != null || abort.glyph !== null;
+    // PROTOTYPE: the Child page link is always in the line, so the card's link is always stretched from beside.
+    const inner = true;
     body = inner ? (
       <div class="card">
         {line}
@@ -274,12 +278,15 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
     );
   }
   return (
-    <li data-colour={card.project.colour}>
+    <li data-colour={card.project.colour} class={card.log?.shown === true ? 'proto-selected' : undefined} {...hover.handlers}>
       {body}
+      {hover.card}
       {card.peek !== null && <pre class="peek">{card.peek}</pre>}
       {abort.mark}
       {abort.dialog}
-      {card.log?.shown === true && logs !== null && <LogsPanel logs={logs} />}
+      {card.log?.shown === true && logs !== null && variant() !== 'B' && (
+        <LogsPanel logs={logs} lead={variant() === 'A' ? <InlineLead view={page?.openView ?? null} id={page?.openId ?? null} /> : undefined} />
+      )}
     </li>
   );
 }
@@ -297,7 +304,7 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
         <>
           <ul>
             {cards.map((card, at) => (
-              <Card key={card.key ?? `#${at}`} card={card} requests={requests} logs={page?.open ?? null} />
+              <Card key={card.key ?? `#${at}`} card={card} requests={requests} logs={page?.open ?? null} page={page} />
             ))}
           </ul>
           {unavailable !== null && <Explained explanation={unavailable} />}

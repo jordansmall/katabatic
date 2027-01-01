@@ -154,10 +154,11 @@ const Anchor = ({ link, class: className }: { link: Link; class?: string }) => (
 export const ChildLogsPanel = ({ page }: { page: ChildPage | null }) => (page?.kind === 'view' ? <LogsPanel logs={page.view.logs} /> : null);
 
 /** The logs Panel of the open Child, wherever it sits: the Child's page, or the Ledger. */
-export function LogsPanel({ logs }: { logs: ChildLogs }) {
+export function LogsPanel({ logs, lead }: { logs: ChildLogs; lead?: ComponentChild }) {
   const { label, tabsLabel, tabs, toggle, body, close } = logs;
   return (
     <section aria-label={label} data-part="open-child">
+      {lead}
       <div class="tabs">
         <ul aria-label={tabsLabel}>
           {tabs.map((tab) => (

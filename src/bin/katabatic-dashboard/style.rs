@@ -702,6 +702,62 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
 "
+,
+"/* PROTOTYPE child quick view: throwaway, never merge. */
+.proto-page-link { position: relative; z-index: 1; display: inline-flex; align-items: center;
+  justify-content: center; min-width: 1.5rem; min-height: 1.5rem; border-radius: 4px; color: var(--faint); }
+.proto-page-link:hover, .proto-page-link:focus-visible { color: var(--text); background: var(--soft); }
+section[data-part=\"history\"] li > div { grid-template-columns: 3.4rem 8.5rem 1fr 7.5rem 8.5rem 1.6rem 1.6rem; }
+section[data-part=\"history\"] > ul > li, section[data-part=\"running\"] > ul > li { position: relative; }
+section[data-part=\"running\"] > ul > li.proto-selected { box-shadow: 0 0 0 2px var(--project); }
+.proto-facts { display: grid; grid-template-columns: repeat(auto-fill, minmax(9.5rem, 1fr));
+  gap: 0.5rem 1rem; margin: 0 0 0.75rem; }
+.proto-facts > div { min-width: 0; }
+.proto-facts dt { color: var(--muted); font-size: 0.6875rem; letter-spacing: 0.06em; text-transform: uppercase; }
+.proto-facts dd { margin: 0.1rem 0 0; font-size: 0.8125rem; overflow-wrap: anywhere; }
+.proto-facts dd[data-tone=\"success\"] { color: var(--success); }
+.proto-facts dd[data-tone=\"failure\"] { color: var(--failure); }
+.proto-facts dd[data-tone=\"neutral\"], .proto-none { color: var(--faint); }
+.proto-inline { padding: 0.75rem 0 0.25rem; margin-bottom: 0.5rem; border-bottom: 1px dashed var(--hairline); }
+.proto-inline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
+  margin-bottom: 0.5rem; font-size: 0.8125rem; font-weight: 600; }
+.proto-full { font-size: 0.8125rem; font-weight: 400; white-space: nowrap; }
+.proto-inline section h2, .proto-drawer > section:not([data-part]) h2, .proto-hover section h2 {
+  margin: 0 0 0.25rem; color: var(--muted); font-size: 0.6875rem; font-weight: 400;
+  letter-spacing: 0.06em; text-transform: uppercase; }
+.proto-inline ul[data-image-build], .proto-drawer ul[data-image-build] { margin: 0 0 0.75rem; padding: 0;
+  list-style: none; font-size: 0.8125rem; }
+.proto-inline ul[data-image-build] time, .proto-drawer ul[data-image-build] time { color: var(--faint);
+  font-variant-numeric: tabular-nums; }
+.proto-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 4; width: min(36rem, 94vw);
+  overflow-y: auto; padding: 0 1.25rem 4.5rem; background: var(--bg);
+  border-left: 1px solid var(--hairline); box-shadow: -8px 0 24px var(--shadow); }
+.proto-drawer-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: baseline; gap: 0.75rem;
+  margin: 0 -1.25rem 0.75rem; padding: 1rem 1.25rem 0.75rem; background: var(--bg);
+  border-top: 3px solid var(--project); border-bottom: 1px solid var(--hairline); }
+.proto-drawer-head h2 { flex: 1; margin: 0; font-size: 1rem; }
+.proto-close { padding: 0 0.25rem; color: var(--muted); text-decoration: none; }
+.proto-close:hover { color: var(--text); }
+.proto-drawer section[data-part=\"open-child\"] ol[data-readable],
+.proto-drawer section[data-part=\"open-child\"] pre { max-height: 60vh; }
+@media (min-width: 100rem) { body:has(.proto-drawer) { margin: 0 min(37rem, 94vw) 0 auto; } }
+@media (prefers-reduced-motion: no-preference) {
+  @keyframes proto-slide { from { transform: translateX(100%); } }
+  .proto-drawer { animation: proto-slide 0.2s ease-out; }
+}
+.proto-hover { position: absolute; top: calc(100% - 0.25rem); right: 0.5rem; z-index: 5; width: min(30rem, 90vw);
+  padding: 0.75rem 1rem 0.25rem; border: 1px solid var(--hairline); border-radius: 10px;
+  background: var(--surface); box-shadow: 0 6px 24px var(--shadow); color: var(--text); font-size: 0.875rem; }
+.proto-hover p { margin: 0 0 0.5rem; font-size: 0.8125rem; }
+.proto-switcher { position: fixed; bottom: 1rem; left: 50%; z-index: 10; transform: translateX(-50%);
+  display: flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.5rem; border: 2px solid #ffd400;
+  border-radius: 999px; background: #111; color: #fff; font: 600 0.8125rem system-ui, sans-serif;
+  box-shadow: 0 4px 18px #0006; }
+.proto-switcher button { all: unset; width: 1.75rem; height: 1.75rem; border-radius: 50%; cursor: pointer;
+  font-size: 1.1rem; line-height: 1.75rem; text-align: center; }
+.proto-switcher button:hover, .proto-switcher button:focus-visible { background: #333; }
+.proto-switcher small { font-weight: 400; opacity: 0.8; }
+"
 );
 
 #[cfg(test)]
