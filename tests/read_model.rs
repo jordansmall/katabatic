@@ -541,11 +541,13 @@ fn a_feed_page_is_the_newest_events_first_and_names_where_the_older_ones_start()
     let (root, model) = seeded("feed-paging", &accepted_requests(5));
     let none = read_model::FeedFilter::default();
 
-    let first = model.feed(none, None, 3, &[]).unwrap();
+    let first = model.feed(none, None, None, 3, &[]).unwrap();
 
     assert_eq!(page_requests(&first), ["r5", "r4", "r3"]);
     assert_eq!(first.older.as_deref(), Some(first.entries[2].id.as_str()));
-    let second = model.feed(none, first.older.as_deref(), 3, &[]).unwrap();
+    let second = model
+        .feed(none, first.older.as_deref(), None, 3, &[])
+        .unwrap();
     assert_eq!(page_requests(&second), ["r2", "r1"]);
     assert_eq!(second.older, None);
     let _ = fs::remove_dir_all(&root);
@@ -556,7 +558,7 @@ fn a_feed_page_exactly_the_size_asked_has_no_older_page() {
     let (root, model) = seeded("feed-exact", &accepted_requests(3));
 
     let page = model
-        .feed(read_model::FeedFilter::default(), None, 3, &[])
+        .feed(read_model::FeedFilter::default(), None, None, 3, &[])
         .unwrap();
 
     assert_eq!(page_requests(&page), ["r3", "r2", "r1"]);
@@ -568,11 +570,13 @@ fn a_feed_page_exactly_the_size_asked_has_no_older_page() {
 fn a_feed_cursor_naming_no_event_answers_the_newest_page() {
     let (root, model) = seeded("feed-cursor", &accepted_requests(3));
     let none = read_model::FeedFilter::default();
-    let newest = model.feed(none, None, 3, &[]).unwrap();
+    let newest = model.feed(none, None, None, 3, &[]).unwrap();
     let known = newest.entries[1].id.clone();
 
-    let unknown = model.feed(none, Some("no-such-event"), 2, &[]).unwrap();
-    let named = model.feed(none, Some(&known), 2, &[]).unwrap();
+    let unknown = model
+        .feed(none, Some("no-such-event"), None, 2, &[])
+        .unwrap();
+    let named = model.feed(none, Some(&known), None, 2, &[]).unwrap();
 
     assert_eq!(page_requests(&unknown), ["r3", "r2"]);
     assert_eq!(unknown.before, None);
@@ -671,9 +675,9 @@ fn routine_events_are_hidden_from_the_feed_unless_asked_for() {
         ..hidden
     };
 
-    let by_default = model.feed(hidden, None, 10, &[]).unwrap();
-    let asked_for = model.feed(shown, None, 10, &[]).unwrap();
-    let of_a_kind = model.feed(box_built_only, None, 10, &[]).unwrap();
+    let by_default = model.feed(hidden, None, None, 10, &[]).unwrap();
+    let asked_for = model.feed(shown, None, None, 10, &[]).unwrap();
+    let of_a_kind = model.feed(box_built_only, None, None, 10, &[]).unwrap();
 
     assert_eq!(
         page_kinds(&by_default),
@@ -717,7 +721,7 @@ fn project_and_kind_narrow_the_feed_alone_and_together() {
             kind,
             routine: false,
         };
-        page_kinds(&model.feed(filter, None, 10, &[]).unwrap())
+        page_kinds(&model.feed(filter, None, None, 10, &[]).unwrap())
     };
 
     assert_eq!(
@@ -744,7 +748,7 @@ fn project_and_kind_narrow_the_feed_alone_and_together() {
         routine: true,
     };
     assert_eq!(
-        page_kinds(&model.feed(with_routine, None, 10, &[]).unwrap()),
+        page_kinds(&model.feed(with_routine, None, None, 10, &[]).unwrap()),
         [
             "resumed",
             "request-accepted",
@@ -766,8 +770,10 @@ fn the_size_cap_counts_only_the_rows_the_filter_kept() {
         ..Default::default()
     };
 
-    let first = model.feed(alpha, None, 2, &[]).unwrap();
-    let second = model.feed(alpha, first.older.as_deref(), 2, &[]).unwrap();
+    let first = model.feed(alpha, None, None, 2, &[]).unwrap();
+    let second = model
+        .feed(alpha, first.older.as_deref(), None, 2, &[])
+        .unwrap();
 
     assert_eq!(first.entries.len(), 2);
     assert!(first.older.is_some());
@@ -794,7 +800,7 @@ fn a_project_or_kind_nothing_names_is_ignored_as_if_not_asked() {
         routine: true,
     };
 
-    let page = model.feed(nothing_names, None, 10, &[]).unwrap();
+    let page = model.feed(nothing_names, None, None, 10, &[]).unwrap();
 
     assert_eq!(
         page.filter,
@@ -815,7 +821,9 @@ fn a_project_only_the_status_file_names_is_known() {
         ..Default::default()
     };
 
-    let page = model.feed(gamma, None, 10, &["gamma".to_string()]).unwrap();
+    let page = model
+        .feed(gamma, None, None, 10, &["gamma".to_string()])
+        .unwrap();
 
     assert_eq!(page.filter, gamma);
     assert!(page.entries.is_empty());
@@ -834,7 +842,7 @@ fn a_project_and_kind_in_the_table_but_newer_than_the_page_are_still_known() {
         ],
     );
     let newest = model
-        .feed(read_model::FeedFilter::default(), None, 1, &[])
+        .feed(read_model::FeedFilter::default(), None, None, 1, &[])
         .unwrap();
     let ask = read_model::FeedFilter {
         project: Some("alpha"),
@@ -844,7 +852,7 @@ fn a_project_and_kind_in_the_table_but_newer_than_the_page_are_still_known() {
 
     // The only older row is beta's `paused`: alpha and `resumed` are in the table, not on the page.
     let page = model
-        .feed(ask, Some(newest.entries[0].id.as_str()), 10, &[])
+        .feed(ask, Some(newest.entries[0].id.as_str()), None, 10, &[])
         .unwrap();
 
     assert_eq!(page.filter, ask);
@@ -883,7 +891,7 @@ fn a_raw_row_stays_in_the_feed_unless_a_project_or_kind_is_asked_for() {
             kind,
             routine: false,
         };
-        page_kinds(&model.feed(filter, None, 10, &[]).unwrap())
+        page_kinds(&model.feed(filter, None, None, 10, &[]).unwrap())
     };
 
     assert_eq!(ask(None, None), ["raw", "raw", "paused"]);
@@ -892,7 +900,7 @@ fn a_raw_row_stays_in_the_feed_unless_a_project_or_kind_is_asked_for() {
         ..Default::default()
     };
     assert_eq!(
-        page_kinds(&model.feed(routine, None, 10, &[]).unwrap()),
+        page_kinds(&model.feed(routine, None, None, 10, &[]).unwrap()),
         ["raw", "raw", "paused"]
     );
     assert_eq!(ask(Some("alpha"), None), ["paused"]);
@@ -915,7 +923,9 @@ fn the_projects_of_a_feed_are_the_status_files_and_every_one_read() {
         ..Default::default()
     };
 
-    let page = model.feed(beta, None, 10, &["delta".to_string()]).unwrap();
+    let page = model
+        .feed(beta, None, None, 10, &["delta".to_string()])
+        .unwrap();
 
     // gamma's only row is routine, so it is read but not kept; it is still a choice to offer.
     let names: Vec<_> = page.projects.iter().map(String::as_str).collect();
@@ -928,7 +938,7 @@ fn a_root_whose_events_are_all_routine_has_read_rows_though_none_is_kept() {
     let (root, model) = seeded("feed-all-routine", &[box_built("alpha", "passed")]);
 
     let page = model
-        .feed(read_model::FeedFilter::default(), None, 10, &[])
+        .feed(read_model::FeedFilter::default(), None, None, 10, &[])
         .unwrap();
 
     assert!(page.entries.is_empty());
@@ -1296,5 +1306,117 @@ fn a_through_page_and_the_failures_only_filter_keep_the_children_they_always_did
         numbers(HistoryFilter::default(), Some(child_id(8)), 1),
         (vec![10, 9, 8], Some(child_id(8)))
     );
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn page_ids(page: &read_model::FeedPage) -> Vec<String> {
+    page.entries.iter().map(|entry| entry.id.clone()).collect()
+}
+
+#[test]
+fn a_feed_through_an_event_runs_down_to_it_whatever_the_size() {
+    let mut events = Vec::new();
+    for _ in 0..4 {
+        events.push(paused("alpha"));
+        events.push(paused("beta"));
+    }
+    let (root, model) = seeded("feed-through", &events);
+    let alpha = read_model::FeedFilter {
+        project: Some("alpha"),
+        ..Default::default()
+    };
+    let all = model.feed(alpha, None, None, 10, &[]).unwrap();
+    let third = all.entries[2].id.clone();
+
+    let page = model.feed(alpha, None, Some(&third), 1, &[]).unwrap();
+
+    assert_eq!(page_ids(&page), page_ids(&all)[..3]);
+    assert_eq!(page.older, Some(third));
+    assert!(!page.capped);
+    let rest = model
+        .feed(alpha, page.older.as_deref(), None, 10, &[])
+        .unwrap();
+    assert_eq!(page_ids(&rest), page_ids(&all)[3..]);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_feed_through_an_event_the_filter_drops_runs_down_to_the_next_row_it_keeps() {
+    // Oldest first: a0 a1 (beta mid) a2 a3 (beta top).
+    let events = [
+        paused("alpha"),
+        paused("alpha"),
+        paused("beta"),
+        paused("alpha"),
+        paused("alpha"),
+        paused("beta"),
+    ];
+    let (root, model) = seeded("feed-through-dropped", &events);
+    let alpha = read_model::FeedFilter {
+        project: Some("alpha"),
+        ..Default::default()
+    };
+    let all = model.feed(alpha, None, None, 10, &[]).unwrap();
+    let kept = page_ids(&all);
+    let unfiltered = model
+        .feed(read_model::FeedFilter::default(), None, None, 10, &[])
+        .unwrap();
+    let every = page_ids(&unfiltered);
+
+    let newer_than_all = model.feed(alpha, None, Some(&every[0]), 5, &[]).unwrap();
+    let between = model.feed(alpha, None, Some(&every[3]), 5, &[]).unwrap();
+
+    assert_eq!(page_ids(&newer_than_all), kept[..1]);
+    assert_eq!(newer_than_all.older.as_ref(), Some(&kept[0]));
+    assert!(!newer_than_all.capped);
+    assert_eq!(page_ids(&between), kept[..2]);
+    assert_eq!(between.older.as_ref(), Some(&kept[1]));
+    assert!(!between.capped);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_feed_through_stops_at_a_thousand_rows_and_says_it_was_capped() {
+    let events: Vec<_> = (0..1005).map(|_| paused("alpha")).collect();
+    let (root, model) = seeded("feed-through-cap", &events);
+    let none = read_model::FeedFilter::default();
+    let all = model.feed(none, None, None, 1005, &[]).unwrap();
+    let ids = page_ids(&all);
+    let unnamed = "01945f2c-0000-7000-8000-000000000000";
+
+    let past_the_cap = model.feed(none, None, Some(&ids[1004]), 1, &[]).unwrap();
+    let names_none = model.feed(none, None, Some(unnamed), 1, &[]).unwrap();
+    let at_the_cap = model.feed(none, None, Some(&ids[999]), 1, &[]).unwrap();
+
+    for page in [&past_the_cap, &names_none] {
+        assert_eq!(page_ids(page), ids[..1000]);
+        assert_eq!(page.older.as_ref(), Some(&ids[999]));
+        assert!(page.capped);
+    }
+    assert_eq!(page_ids(&at_the_cap), ids[..1000]);
+    assert_eq!(at_the_cap.older.as_ref(), Some(&ids[999]));
+    assert!(!at_the_cap.capped);
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_feed_through_no_older_than_the_cursor_keeps_the_size_asked() {
+    let (root, model) = seeded("feed-through-newer", &accepted_requests(5));
+    let none = read_model::FeedFilter::default();
+    let all = model.feed(none, None, None, 5, &[]).unwrap();
+    let ids = page_ids(&all);
+
+    let at = model
+        .feed(none, Some(&ids[2]), Some(&ids[2]), 1, &[])
+        .unwrap();
+    let newer = model
+        .feed(none, Some(&ids[2]), Some(&ids[0]), 1, &[])
+        .unwrap();
+
+    for page in [at, newer] {
+        assert_eq!(page_ids(&page), ids[3..4]);
+        assert_eq!(page.older.as_ref(), Some(&ids[3]));
+        assert!(!page.capped);
+    }
     let _ = fs::remove_dir_all(&root);
 }

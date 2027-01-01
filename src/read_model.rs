@@ -21,6 +21,9 @@ use serde_json::Value;
 /// not the depth a reader has scrolled to.
 pub const MAX_HISTORY_DEPTH: usize = 1000;
 
+/// The most rows the Events feed reads in one render, whatever `through` names.
+pub const MAX_FEED_DEPTH: usize = 1000;
+
 /// Why there is no read model to show.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Unavailable {
@@ -912,6 +915,11 @@ struct Scan {
     /// A row was read, kept or not: tells a root with no events from one whose events the
     /// filter hides.
     read_any: bool,
+    /// The row the scan was to stop at has been read.
+    stopped_at: bool,
+    /// A row the filter kept came after that row, on a page already holding one: the extra row
+    /// that says older ones exist.
+    past_stop: bool,
 }
 
 /// One feed row: the stored line as read, with its `id`, filed under its UTC `day`.
@@ -935,6 +943,9 @@ pub struct FeedPage<'a> {
     pub projects: BTreeSet<String>,
     /// Whether any row was read, kept or not.
     pub read_any: bool,
+    /// Whether reading stopped at `MAX_FEED_DEPTH` with rows still to read at or above the
+    /// `through` event.
+    pub capped: bool,
 }
 
 fn unreadable(error: rusqlite::Error) -> Unavailable {
@@ -977,10 +988,16 @@ impl ReadModel {
     /// One page of the Events feed: up to `size` rows `asked` keeps, older than `before`, newest
     /// first, and whether an older page exists. `size` must be at least one: a page of no rows has
     /// no last row to page on from, so it never names an older page.
+    ///
+    /// With `through`, the page instead runs down to and including that event whatever `size` is,
+    /// held to `MAX_FEED_DEPTH` rows kept (`capped` says it was). One that names no event runs the
+    /// page to that depth; one not older than `before` is no `through`. Its shape is the caller's
+    /// to check.
     pub fn feed<'a>(
         &self,
         asked: FeedFilter<'a>,
         before: Option<&'a str>,
+        through: Option<&str>,
         size: usize,
         known_projects: &[String],
     ) -> Result<FeedPage<'a>, Unavailable> {
@@ -989,20 +1006,36 @@ impl ReadModel {
             Some(id) => self.has_event(id)?.then_some(id),
             None => None,
         };
-        let mut scan = self.scan(asked, before, size)?;
+        // A `through` that names no event still reads deep: the rows past a pruned one are gone as
+        // well. One not older than the cursor has nothing to run down to, so the page keeps its size.
+        let mut stop = None;
+        let mut limit = size;
+        let mut deep = false;
+        if let Some(id) = through {
+            let named = self.has_event(id)?;
+            if !named || before.is_none_or(|before| id < before) {
+                limit = MAX_FEED_DEPTH;
+                deep = true;
+                stop = named.then_some(id);
+            }
+        }
+        let mut scan = self.scan(asked, before, stop, limit)?;
         let filter = self.known_filter(asked, &scan, known_projects)?;
         if filter != asked {
-            scan = self.scan(filter, before, size)?;
+            scan = self.scan(filter, before, stop, limit)?;
         }
         let Scan {
             mut entries,
             projects,
             read_any,
+            past_stop,
             ..
         } = scan;
-        // One row past the page: its presence is what says an older page exists.
-        let has_older = entries.len() > size;
-        entries.truncate(size);
+        // One row past the page: its presence is what says an older page exists. Past the `through`
+        // row that is the row after it, whatever the page's length.
+        let capped = deep && !past_stop && entries.len() > limit;
+        let has_older = past_stop || entries.len() > limit;
+        entries.truncate(entries.len() - usize::from(has_older));
         let older = entries
             .last()
             .filter(|_| has_older)
@@ -1014,20 +1047,26 @@ impl ReadModel {
             before,
             projects: known_projects.iter().cloned().chain(projects).collect(),
             read_any,
+            capped,
         })
     }
 
     /// One pass over the rows older than `before`, newest first, keeping those `filter` keeps. It
-    /// stops once `size` rows and one more are kept: the extra row says an older page exists.
+    /// stops once it holds `limit` rows and one more, or, if `stop` names a row, at the first row
+    /// kept after it once the page holds one (see `Scan::past_stop`). Either extra row says an
+    /// older page exists.
     fn scan(
         &self,
         filter: FeedFilter<'_>,
         before: Option<&str>,
-        size: usize,
+        stop: Option<&str>,
+        limit: usize,
     ) -> Result<Scan, Unavailable> {
         let mut scan = Scan::default();
         self.recent(before, |id, day, reading| {
             scan.read_any = true;
+            let after_stop = scan.stopped_at;
+            scan.stopped_at |= stop == Some(id.as_str());
             let fields = match &reading {
                 Reading::Known { fields, .. } | Reading::Unknown { fields, .. } => Some(fields),
                 Reading::NotBuiltFor { .. } | Reading::NotJson { .. } => None,
@@ -1038,10 +1077,13 @@ impl ReadModel {
                 }
                 scan.kinds.extend(text(fields, "event").map(str::to_string));
             }
-            if filter.keeps(fields) {
+            let kept = filter.keeps(fields);
+            let page_started = !scan.entries.is_empty();
+            if kept {
                 scan.entries.push(FeedEntry { id, day, reading });
             }
-            scan.entries.len() > size
+            scan.past_stop |= after_stop && kept && page_started;
+            scan.past_stop || scan.entries.len() > limit
         })?;
         Ok(scan)
     }
