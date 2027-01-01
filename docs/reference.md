@@ -4083,8 +4083,18 @@ instance to read what happened after a crash.
   lines read the same as the peek's, the peek takes over at once at the
   end; otherwise the two crossfade over about 120 milliseconds. Other
   closes, a History row's or a card with no peek, still draw back up. A
-  live refresh, a page loaded with a Child open, or a move off the Ledger
-  with one open draws nothing,
+  second click on a Running card's link while the open or close it started is
+  still on its way takes that move back: a close still moving runs
+  backwards from where it is to the open logs, one that has already drawn
+  the logs down onto the peek opens them again from the peek, and an open
+  whose logs are still being fetched is dropped, the card staying closed. A
+  move taken back adds no history entry and leaves the address as it was. A
+  click on the card's link while a close started by `Close` is on its way
+  takes that close back the same way. A second click on `Close` while the close is on its way is the same close
+  and does nothing more, so `Close` never reopens the logs. A second click
+  on a History row's link or a tab while its move is on its way does
+  nothing more either. A live refresh, a page loaded with a Child open, or
+  a move off the Ledger with one open draws nothing,
   while a move to the Ledger with one open, such as Back, draws its logs
   down as a reader's open does. With reduced motion preferred they appear and
   go at once. The issue link and the abort on the run line work as before. An
