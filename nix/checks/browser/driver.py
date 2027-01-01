@@ -1925,6 +1925,63 @@ def test_opening_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the
     assert rested["overflowY"] != "hidden", rested
 
 
+INTERRUPTED_OPEN = """async () => {
+  window.frames = [];
+  window.sampling = true;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const sample = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const logs = panel?.querySelector('pre[data-log]');
+    const box = (el) => el.getBoundingClientRect();
+    window.frames.push({
+      height: box(card).height,
+      panelOver: panel ? box(panel).bottom - box(card).bottom : null,
+      logsOver: logs ? box(logs).bottom - box(card).bottom : null,
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+  const panel = () => card.querySelector('section[data-part="open-child"]');
+  document.querySelector('section[data-part="running"] a[aria-label="Open Child log"]').click();
+  while (!panel()?.hasAttribute('data-grow')) await frame();
+  for (let n = 0; n < 6; n++) await frame();
+  window.growing = panel().hasAttribute('data-grow');
+  window.closedAt = window.frames.length;
+  panel().querySelector('a.close').click();
+}"""
+
+
+def test_closing_partway_through_an_open_starts_from_the_cards_height_and_never_draws_the_logs_past_its_bottom(harness):
+    root, _ = shade_fixture(harness, "fold-interrupt")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="running"] a[aria-label="Open Child log"]')).to_be_visible()
+    closed = page.locator('section[data-part="running"] li[data-colour]').evaluate("el => el.getBoundingClientRect().height")
+    page.evaluate(INTERRUPTED_OPEN)
+    assert page.evaluate("window.growing")
+    expect(page.locator(SHADE_SECTION)).to_have_count(0)
+    expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
+    page.wait_for_timeout(300)
+    frames = page.evaluate("window.sampling = false, window.frames")
+    at = page.evaluate("window.closedAt")
+    opening, closing = frames[:at], frames[at:]
+    heights = [f["height"] for f in closing]
+    assert len(closing) > 5 and opening[-1]["height"] > closed + 5, frames
+    # Started from where the open had got to, not snapped to the open's end or to the closed card.
+    assert heights[0] <= opening[-1]["height"] + 1 and heights[0] >= closed - 0.5, (opening[-1], heights)
+    assert abs(heights[0] - opening[-1]["height"]) <= 25, (opening[-1], heights)
+    assert all(h >= closed - 0.5 for h in heights), (closed, heights)
+    assert all(b <= a + 0.05 for a, b in zip(heights, heights[1:])), heights
+    for f in frames:
+        assert f["panelOver"] is None or f["panelOver"] <= 0.5, f
+        assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
+    assert abs(frames[-1]["height"] - closed) <= 0.5, frames[-1]
+    assert page.locator("[data-grow], [data-fold]").count() == 0
+    assert page.locator('section[data-part="running"] li[data-colour]').get_attribute("style") is None
+
+
 def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
     frames, closed = card_height_while_closing(harness, "fold-close", f"{SHADE_SECTION} a.close")
     assert_never_under_the_closed_card_nor_rising(frames, closed)
@@ -5064,6 +5121,7 @@ TESTS = [
     test_opening_a_running_card_whose_short_log_has_long_wrapping_lines_grows_with_no_step_at_the_end,
     test_opening_a_running_card_whose_short_log_needs_no_scrollbar_keeps_its_wrapping_to_the_end_with_the_scrollbar_shown,
     test_opening_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_rest,
+    test_closing_partway_through_an_open_starts_from_the_cards_height_and_never_draws_the_logs_past_its_bottom,
     test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
     test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
     test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips,
