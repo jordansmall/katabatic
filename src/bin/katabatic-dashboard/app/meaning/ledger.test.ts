@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { pageNow } from '../data/clock.ts';
 import { decodeLive, type Live } from './live.ts';
-import { ledgerView } from './ledger.ts';
+import { holderChanged, ledgerView } from './ledger.ts';
 import { paletteSlot } from './events-page.ts';
 import { parseQuery } from './query.ts';
 
@@ -90,10 +90,46 @@ test('each Slot is a card naming its Project, issue and kind, or says free', () 
     children: [childOf(0, 'demo', 'work', 42), childOf(2, 'other', 'research', null)],
   });
   assert.deepEqual(statusOf(live).slots.items, [
-    { key: '0', kind: 'busy', project: { name: 'demo', colour: paletteSlot('demo') }, work: '#42 · work', open: '/?open=01945f2c-0000-7000-8000-000000000000' },
+    { key: '0', holder: { child: 1, id: '01945f2c-0000-7000-8000-000000000000', leftover: false }, kind: 'busy', project: { name: 'demo', colour: paletteSlot('demo') }, work: '#42 · work', open: '/?open=01945f2c-0000-7000-8000-000000000000' },
     { key: '1', kind: 'free', text: 'free' },
-    { key: '2', kind: 'busy', project: { name: 'other', colour: paletteSlot('other') }, work: 'claiming · research', open: '/?open=01945f2c-0000-7000-8000-000000000002' },
+    { key: '2', holder: { child: 3, id: '01945f2c-0000-7000-8000-000000000002', leftover: false }, kind: 'busy', project: { name: 'other', colour: paletteSlot('other') }, work: 'claiming · research', open: '/?open=01945f2c-0000-7000-8000-000000000002' },
   ]);
+});
+
+test("a Slot card names its holder: the Child's number and id, or nothing when free", () => {
+  const live = withSlots(2, [busy(0), idle(1)], { children: [childOf(0, 'demo', 'work', 1)] });
+  assert.deepEqual(
+    statusOf(live).slots.items.map((item) => ('holder' in item ? item.holder : null)),
+    [{ child: 1, id: '01945f2c-0000-7000-8000-000000000000', leftover: false }, null],
+  );
+  const unread = withSlots(1, [busy(0, 'demo', { id: null })], { children: [childOf(0, 'demo', 'work', 1, { id: null })] });
+  const item = statusOf(unread).slots.items[0];
+  assert.deepEqual(item.kind === 'busy' ? item.holder : null, { child: 1, id: null, leftover: false });
+});
+
+test('a Slot card changes holder when its kind, or a known Child number or id, changes', () => {
+  const free = statusOf(withSlots(1, [idle(0)])).slots.items[0];
+  const child = (number: number, id: string | null, leftover = false) => {
+    const over = { child: number, id, leftover };
+    const live = withSlots(1, [busy(0, 'demo', over)], { children: [childOf(0, 'demo', 'work', 1, over)] });
+    return statusOf(live).slots.items[0];
+  };
+  const a = child(1, 'a');
+  assert.equal(holderChanged(free, a), true);
+  assert.equal(holderChanged(a, free), true);
+  // A handover before the new Child's id reads.
+  assert.equal(holderChanged(a, child(2, null)), true);
+  assert.equal(holderChanged(child(2, null), child(2, 'b')), false);
+  assert.equal(holderChanged(a, child(1, null)), false);
+  assert.equal(holderChanged(child(1, null), a), false);
+  // A new Katabatic's Child reusing the number.
+  assert.equal(holderChanged(a, child(1, 'b')), true);
+  assert.equal(holderChanged(a, a), false);
+  assert.equal(holderChanged(free, free), false);
+  // A leftover's handover to a new Katabatic's Child of the same number, before its id reads.
+  assert.equal(holderChanged(child(1, 'a', true), child(1, null)), true);
+  // A live Child turning leftover on a restart is the same Child.
+  assert.equal(holderChanged(a, child(1, 'a', true)), false);
 });
 
 // a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id, the_fixture_leftover_shows_its_issue_in_its_slot
