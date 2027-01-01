@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DecodeError } from './decode.ts';
-import { decodeHistory, historyView, mayLoadOlder, nextThrough } from './history.ts';
+import { decodeHistory, historyView, mayLoadOlder, nextThrough, olderLoaded } from './history.ts';
 import { paletteSlot } from './events-page.ts';
 import { parseQuery } from './query.ts';
 
@@ -384,4 +384,21 @@ test('a History view names the Child to load beneath only while an older page ma
   assert.equal(view([childRow()], NOW).loadBelow, null);
   assert.equal(view([childRow()], NOW, 'UTC', { older, capped: true, cap: 1000 }).loadBelow, null);
   assert.equal(view([], NOW, 'UTC', { older }).loadBelow, null);
+});
+
+const shownPage = (over: object = {}) => decodeHistory(pageOf([childRow()], { older: '01945f2c-0000-7000-8000-000000000005', ...over }));
+
+test('an older load says how many Children it added, and nothing when none and nothing more to say', () => {
+  assert.equal(olderLoaded(1, shownPage()), 'Loaded 1 older Child.');
+  assert.equal(olderLoaded(3, shownPage()), 'Loaded 3 older Children.');
+  assert.equal(olderLoaded(0, shownPage()), '');
+});
+
+test('an older load adds why no more will load: the cap first, else the end, else nothing', () => {
+  assert.equal(olderLoaded(2, shownPage({ capped: true, cap: 1000 })), 'Loaded 2 older Children. History shows at most 1000 Children at once.');
+  assert.equal(olderLoaded(0, shownPage({ capped: true, cap: 1000 })), 'History shows at most 1000 Children at once.');
+  assert.equal(olderLoaded(1, shownPage({ older: null })), 'Loaded 1 older Child. No older Child.');
+  assert.equal(olderLoaded(0, shownPage({ older: null })), 'No older Child.');
+  assert.equal(olderLoaded(0, shownPage(), true), 'No older Child.');
+  assert.equal(olderLoaded(1, shownPage({ capped: true, cap: 5, older: null }), true), 'Loaded 1 older Child. History shows at most 5 Children at once.');
 });

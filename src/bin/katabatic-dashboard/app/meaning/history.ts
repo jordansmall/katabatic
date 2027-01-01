@@ -264,7 +264,7 @@ export function historyView(page: History, query: PageQuery, now: number, zone?:
     filters: filtersOf(page, query),
     empty: placed.length === 0 ? emptyOf(page, query) : null,
     days: daysOf(placed, now, zone),
-    capped: page.capped ? `History shows at most ${page.cap} Children at once.` : null,
+    capped: page.capped ? cappedSentence(page) : null,
     noOlder: page.older === null && page.rows.some((row) => row.row === 'child') ? 'No older Child.' : null,
     loadBelow: mayLoadOlder(page) ? nextThrough(page) : null,
   };
@@ -281,4 +281,13 @@ export function nextThrough(older: History): string | null {
  */
 export function mayLoadOlder(page: History): boolean {
   return page.older !== null && !page.capped && nextThrough(page) !== null;
+}
+
+const cappedSentence = (page: History): string => `History shows at most ${page.cap} Children at once.`;
+
+/** What one older-History load did, for a polite announcement: how many Children it added, then why no more will load. */
+export function olderLoaded(added: number, page: History, exhausted = false): string {
+  const count = added === 0 ? null : `Loaded ${added} older ${added === 1 ? 'Child' : 'Children'}.`;
+  const end = page.capped ? cappedSentence(page) : page.older === null || exhausted ? 'No older Child.' : null;
+  return [count, end].filter((part) => part !== null).join(' ');
 }
