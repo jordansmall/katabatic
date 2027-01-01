@@ -23,8 +23,7 @@ import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
-import { foldClose } from './presentation/fold.ts';
-import { shadeOpen } from './presentation/shade.ts';
+import { foldClose, foldOpen } from './presentation/fold.ts';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -173,7 +172,7 @@ function draw(): void {
     const logs = root.querySelector<HTMLElement>(OPENED_LOGS);
     if (logs !== null) {
       opening = null;
-      void shadeOpen(logs);
+      void foldOpen(logs);
     }
   }
 }
