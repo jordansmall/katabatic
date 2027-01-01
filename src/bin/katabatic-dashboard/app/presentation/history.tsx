@@ -151,13 +151,6 @@ export function HistoryPanel({ page }: { page: LedgerPage | null }) {
           {history.view.empty !== null && <Empty empty={history.view.empty} />}
           <Days days={history.view.days} logs={page.open} />
           {history.view.capped !== null && <p data-capped="">{history.view.capped}</p>}
-          {history.view.older !== null && (
-            <p>
-              <a data-older="" href={history.view.older.href}>
-                {history.view.older.text}
-              </a>
-            </p>
-          )}
           {history.view.noOlder !== null && <p>{history.view.noOlder}</p>}
         </>
       )}
