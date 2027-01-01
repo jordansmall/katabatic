@@ -1820,6 +1820,111 @@ def test_an_opening_running_card_ends_at_its_resting_height_with_its_tabs_in_vie
     assert rested["tabsTop"] >= -0.5 and rested["tabsOpacity"] == 1, rested
 
 
+def test_opening_a_running_card_whose_short_log_has_long_wrapping_lines_grows_with_no_step_at_the_end(harness):
+    # The log stays under its 70vh cap, so its height is its text's, which wraps by the side padding it rests with.
+    lines = "".join(f"L{n}" + "x" * (94 + n) + "\n" for n in range(8))
+    root, _ = open_log_fixture(harness, "fold-open-wrapping", lines)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    page.evaluate(OPEN_FRAMES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("L7")
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.opened")
+
+    growing = [f for f in frames if f["grow"]]
+    assert len(growing) > 5, frames
+    rested = frames[-1]
+    assert not rested["grow"], rested
+    step = abs(rested["height"] - growing[-1]["height"])
+    assert step <= 1, (step, [f["height"] for f in frames])
+
+
+def test_opening_a_running_card_whose_short_log_needs_no_scrollbar_keeps_its_wrapping_to_the_end_with_the_scrollbar_shown(harness):
+    # 94 and 95 columns wrap beside a scrollbar's share of the width and not without it, so a log that keeps no scrollbar
+    # at rest must not grow as though it kept one.
+    lines = "".join("x" * (94 + n % 2) + "\n" for n in range(6))
+    root, _ = open_log_fixture(harness, "fold-open-no-scrollbar", lines)
+    url = harness.serve(root)
+    page = harness.page(width=800, scrollbars=True, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    page.evaluate(OPEN_FRAMES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("x" * 94)
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.opened")
+
+    overflows = page.evaluate("(() => { const p = document.querySelector('pre[data-log]'); return p.scrollHeight > p.clientHeight; })()")
+    assert not overflows, "the log overflows at rest, so it keeps a scrollbar"
+    growing = [f for f in frames if f["grow"]]
+    assert len(growing) > 5, frames
+    rested = frames[-1]
+    assert not rested["grow"], rested
+    step = abs(rested["height"] - growing[-1]["height"])
+    assert step <= 1, (step, [f["height"] for f in frames])
+
+
+OPEN_EDGES = """() => {
+  window.opening = [];
+  window.sampling = true;
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const sample = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const logs = panel?.querySelector('pre[data-log]');
+    const close = panel?.querySelector('a.close');
+    if (logs && close) {
+      const box = getComputedStyle(logs);
+      window.opening.push({
+        grow: panel.hasAttribute('data-grow'),
+        log: logs.getBoundingClientRect().right,
+        close: close.getBoundingClientRect().right,
+        overflowY: box.overflowY,
+        bar: logs.offsetWidth - logs.clientWidth - parseFloat(box.borderLeftWidth) - parseFloat(box.borderRightWidth),
+        overflows: logs.scrollHeight > logs.clientHeight,
+      });
+    }
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def test_opening_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_rest(harness):
+    root, _ = shade_fixture(harness, "fold-open-scrollbar")
+    url = harness.serve(root)
+    page = harness.page(width=800, scrollbars=True, reduced_motion=False)
+    page.goto(url + "/")
+    link = page.locator('section[data-part="running"] a[aria-label="Open Child log"]')
+    expect(link).to_be_visible()
+    page.evaluate(OPEN_EDGES)
+    link.click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+    page.wait_for_timeout(200)
+    frames = page.evaluate("window.sampling = false, window.opening")
+
+    rested = frames[-1]
+    growing = [f for f in frames if f["grow"]]
+    assert not rested["grow"] and rested["bar"] > 0 and rested["overflows"], rested
+    assert len(growing) > 5, frames
+    for key in ("log", "close"):
+        xs = [f[key] for f in frames]
+        assert max(xs) - min(xs) <= 0.1, (key, xs)
+    # Its scrollbar waits for the end of the grow, so the text box has the width it keeps beside the scrollbar.
+    assert all(f["overflowY"] == "hidden" and f["bar"] == 0 for f in growing), growing
+    assert rested["overflowY"] != "hidden", rested
+
+
 def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
     frames, closed = card_height_while_closing(harness, "fold-close", f"{SHADE_SECTION} a.close")
     assert_never_under_the_closed_card_nor_rising(frames, closed)
@@ -5437,6 +5542,9 @@ TESTS = [
     test_opening_a_running_card_never_dips_its_height_under_the_closed_card,
     test_opening_a_running_card_whose_logs_show_only_a_loading_line_never_dips_under_the_closed_card,
     test_an_opening_running_card_ends_at_its_resting_height_with_its_tabs_in_view_and_opaque,
+    test_opening_a_running_card_whose_short_log_has_long_wrapping_lines_grows_with_no_step_at_the_end,
+    test_opening_a_running_card_whose_short_log_needs_no_scrollbar_keeps_its_wrapping_to_the_end_with_the_scrollbar_shown,
+    test_opening_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_rest,
     test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
     test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
     test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips,
