@@ -8,6 +8,7 @@ import type { Explanation } from '../meaning/chrome.ts';
 import type { ChildLogs } from '../meaning/child.ts';
 import { holderChanged, type ProjectLine, type RunningCard, type SlotItem, type UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
+import { arrivals, arrive } from './arrival.ts';
 import { LogsPanel } from './child.tsx';
 import { ExternalLink } from './links.tsx';
 import type { RequestsView } from './projects.tsx';
@@ -317,7 +318,12 @@ function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: Co
   };
 }
 
-function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null }) {
+function Card({ card, requests, logs, fresh }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null; fresh: boolean }) {
+  const item = useRef<HTMLLIElement>(null);
+  // Only the draw that adds the card arrives it: `fresh` is read on mounting, and a later draw of it is an update.
+  useLayoutEffect(() => {
+    if (fresh && item.current !== null) arrive(item.current);
+  }, []);
   const abort = useAbort(card, requests);
   const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
@@ -338,7 +344,7 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
   // The open logs show what the peek would; `logs` and the old query last through the fold-up, so the peek returns after it.
   const opened = card.log?.shown === true && logs !== null;
   return (
-    <li data-colour={card.project.colour}>
+    <li ref={item} data-key={card.key ?? undefined} data-colour={card.project.colour}>
       {body}
       {card.peek !== null && !opened && <pre class="peek">{card.peek}</pre>}
       {abort.mark}
@@ -349,7 +355,14 @@ function Card({ card, requests, logs }: { card: RunningCard; requests: RequestsV
 }
 
 export function RunningPanel({ page, requests }: { page: LedgerPage | null; requests: RequestsView | null }) {
+  // The keys the last draw with a status held; `null` until then, so that a first draw, or the Ledger come to from another page, arrives nothing.
+  const drawn = useRef<ReadonlySet<string> | null>(null);
   const status = statusOf(page);
+  const keys = status?.running.cards.map((card, at) => card.key ?? `#${at}`) ?? [];
+  const fresh = arrivals(drawn.current, keys);
+  useLayoutEffect(() => {
+    if (status !== null) drawn.current = new Set(keys);
+  });
   if (status === null) return null;
   const { cards, empty, unavailable } = status.running;
   return (
@@ -361,7 +374,7 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
         <>
           <ul>
             {cards.map((card, at) => (
-              <Card key={card.key ?? `#${at}`} card={card} requests={requests} logs={page?.open ?? null} />
+              <Card key={keys[at]} card={card} requests={requests} logs={page?.open ?? null} fresh={fresh.has(keys[at])} />
             ))}
           </ul>
           {unavailable !== null && <Explained explanation={unavailable} />}
