@@ -514,9 +514,14 @@ def test_a_history_load_that_fails_is_tried_again_after_a_poll_period_not_at_onc
     history_section = page.locator('section[data-part="history"]')
     expect(history_section.locator("li")).to_have_count(3)
 
+    region = page.locator('[aria-live="polite"]')
     page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(500)
+    assert failed, "the first older ask was not refused"
+    expect(region).to_have_text("")
     expect(history_section.locator("li")).to_have_count(8, timeout=10_000)
     expect(history_section).to_contain_text("No older Child.")
+    expect(region).to_have_text("Loaded 2 older Children. No older Child.")
 
     before = [(at, ask) for at, ask in asks if "before=" in ask]
     assert before[0][1] == before[1][1], before
@@ -547,26 +552,73 @@ def test_the_end_of_history_says_no_older_child_and_asks_no_more(harness):
 
 
 def test_an_older_history_load_is_announced_politely_outside_the_app(harness):
-    for name, count, said in (
-        ("ledger-older-announce-one", 4, "Loaded 1 older Child. No older Child."),
-        ("ledger-older-announce-many", 6, "Loaded 3 older Children. No older Child."),
+    # (Children seeded, page size, rows on show after the first load, what is said). The last load is far enough from
+    # the end that the next one does not follow at once, so only the count is said.
+    for name, count, size, rows, said in (
+        ("ledger-older-announce-one", 4, 3, 4, "Loaded 1 older Child. No older Child."),
+        ("ledger-older-announce-many", 6, 3, 6, "Loaded 3 older Children. No older Child."),
+        ("ledger-older-announce-more", 60, 15, 30, "Loaded 15 older Children."),
     ):
         root = seeded_history_root(harness, name, count)
         url = harness.serve(root)
         page = harness.page(width=800)
         page.set_viewport_size({"width": 800, "height": 200})
-        page.goto(url + "/?size=3")
+        page.goto(url + f"/?size={size}")
         history_section = page.locator('section[data-part="history"]')
-        expect(history_section.locator("li")).to_have_count(3)
+        expect(history_section.locator("li")).to_have_count(size)
         region = page.locator('[aria-live="polite"]')
         expect(region).to_have_count(1)
         expect(region).to_have_text("")
         assert region.evaluate("el => el.parentElement === document.body && !el.closest('#app')")
 
         page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
-        expect(history_section.locator("li")).to_have_count(count)
+        expect(history_section.locator("li")).to_have_count(rows)
         expect(region).to_have_text(said)
         expect(region).to_have_class("visually-hidden")
+        page.wait_for_timeout(500)
+        expect(history_section.locator("li")).to_have_count(rows)
+        expect(region).to_have_text(said)
+
+
+def test_the_announcing_region_survives_a_live_update_and_a_move_between_pages(harness):
+    root = seeded_history_root(harness, "ledger-older-announce-survives", 40)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/?size=15")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(15)
+    region = page.locator('[aria-live="polite"]')
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("li")).to_have_count(30)
+    expect(region).to_have_text("Loaded 15 older Children.")
+    page.evaluate("document.querySelector('[aria-live=\"polite\"]').__same = true")
+
+    def the_same_region(where):
+        expect(region).to_have_count(1)
+        assert region.evaluate(
+            "el => el.__same === true && el.parentElement === document.body && !el.closest('#app')"
+        ), f"the region is not the same node on body after {where}"
+
+    root.insert_child(
+        id=child_id(41), number=41, project="demo", kind="issue", slot=0, state="ended",
+        started_at="2026-01-03T09:00:00Z", ended_at="2026-01-03T09:30:00Z", outcome="complete",
+    )
+    expect(history_section.locator("li")).to_have_count(31, timeout=10_000)
+    the_same_region("a live update")
+
+    page.locator("header nav").get_by_role("link", name="Projects", exact=True).click()
+    page.wait_for_url(url + "/projects")
+    the_same_region("moving to Projects")
+    page.go_back()
+    expect(page).to_have_url(re.compile(r"/\?size=15"))
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li").first).to_be_visible()
+    the_same_region("moving back to the Ledger")
+
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(region).to_have_text("Loaded 10 older Children. No older Child.")
+    the_same_region("a further load")
 
 
 def test_a_history_that_reaches_its_cap_says_so_and_asks_no_more(harness):
@@ -586,6 +638,8 @@ def test_a_history_that_reaches_its_cap_says_so_and_asks_no_more(harness):
         "History shows at most 1000 Children at once.", timeout=20_000
     )
     expect(history_section).not_to_contain_text("No older Child.")
+    # The first page already holds the cap, so nothing is added: the cap is all there is to say.
+    expect(page.locator('[aria-live="polite"]')).to_have_text("History shows at most 1000 Children at once.")
 
     settled = len(older_asks(asks))
     page.evaluate("scrollTo(0, 0)")
@@ -3932,6 +3986,7 @@ TESTS = [
     test_a_history_load_that_fails_is_tried_again_after_a_poll_period_not_at_once,
     test_the_end_of_history_says_no_older_child_and_asks_no_more,
     test_an_older_history_load_is_announced_politely_outside_the_app,
+    test_the_announcing_region_survives_a_live_update_and_a_move_between_pages,
     test_a_history_that_reaches_its_cap_says_so_and_asks_no_more,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
