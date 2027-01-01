@@ -49,6 +49,70 @@ function box(el: HTMLElement): { height: string; paddingBottom: string } {
   return { height: style.height, paddingBottom: style.paddingBottom };
 }
 
+// The one open or close in motion on the Ledger (only one Child is open at a time). A newer motion on the same logs
+// starts from where this one is, and only the motion still current may tidy up after itself.
+type Motion = {
+  kind: 'open' | 'close';
+  card: HTMLElement;
+  logs: HTMLElement;
+  /** `handover` once a close has drawn the logs down onto the peek and only the swap is left. */
+  phase: 'moving' | 'handover';
+  undone: boolean;
+  done: Promise<void>;
+};
+let motion: Motion | null = null;
+
+const ours = (a: Animation): boolean => !(a instanceof CSSTransition) && !(a instanceof CSSAnimation);
+const animationsOf = (card: HTMLElement): Animation[] => card.getAnimations({ subtree: true }).filter(ours);
+
+function unstyle(el: Element | null): void {
+  if (el === null) return;
+  el.getAttribute('style');
+  el.removeAttribute('style');
+}
+
+/** Leaves the card as the page draws it, with none of a motion's animations, classes or inline styles on it. */
+function settle(m: Motion): void {
+  for (const a of animationsOf(m.card)) a.cancel();
+  m.logs.classList.remove('proto-tail');
+  unstyle(m.logs);
+  m.logs.querySelectorAll('.tabs, pre[data-log], ol[data-readable]').forEach(unstyle);
+  unstyle(m.card.querySelector(':scope > pre.peek'));
+  m.card.style.position = '';
+  if (motion === m) motion = null;
+}
+
+/** Holds every animated value where it is this frame, as inline styles, and stops the animations: the next motion starts here. */
+function freeze(card: HTMLElement): void {
+  for (const a of animationsOf(card)) {
+    try {
+      a.commitStyles();
+    } catch {
+      // An element not rendered has nothing to hold.
+    }
+    a.cancel();
+  }
+}
+
+/**
+ * A click back to the Child a close is taking away: the close runs backwards from where it is, or, once the logs
+ * are already down on the peek, the logs open again from the peek.
+ */
+export function protoUndo(shadeOpen: (el: HTMLElement) => Promise<void>): void {
+  protoAfterDraw(); // a view transition waiting on a swap that will not come now
+  const m = motion;
+  if (m === null || m.kind !== 'close' || m.undone || !m.logs.isConnected) return;
+  if (m.phase === 'moving') {
+    m.undone = true;
+    for (const a of animationsOf(m.card)) a.reverse();
+    return;
+  }
+  const peek = m.card.querySelector<HTMLElement>(':scope > pre.peek');
+  settle(m);
+  if (peek !== null) peek.hidden = true;
+  protoOpen(m.logs, shadeOpen);
+}
+
 // Set by `protoClose` for D; the swap's draw resolves it, which lets the browser take the new picture.
 let afterDraw: (() => void) | null = null;
 export function protoAfterDraw(): void {
@@ -57,11 +121,43 @@ export function protoAfterDraw(): void {
 }
 
 /** The close motion of the chosen variant; resolves when the page may swap the logs for the peek. */
-export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement) => Promise<void>): Promise<void> {
+export function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement) => Promise<void>): Promise<void> {
+  if (motion !== null && !motion.logs.isConnected) motion = null;
+  // The same close asked for again (a newer move to the same place) waits on the one already running.
+  if (motion?.kind === 'close' && motion.logs === logs && !motion.undone) return motion.phase === 'handover' ? Promise.resolve() : motion.done;
   const v = variant();
   const card = logs.closest<HTMLElement>('section[data-part="running"] > ul > li');
-  if (v === '0' || reduced() || card === null) return shadeClose(logs);
+  if (v === '0' || v === 'D' || reduced() || card === null) return closeMotion(null, v, logs, card, shadeClose);
+  // An open still moving, or a close running backwards, is stopped where it is and closed from there.
+  if (motion !== null && motion.logs === logs) freeze(card);
+  const m: Motion = { kind: 'close', card, logs, phase: 'moving', undone: false, done: Promise.resolve() };
+  motion = m;
+  m.done = closeMotion(m, v, logs, card, shadeClose).then(
+    () => {
+      if (m.undone && motion === m) {
+        settle(m);
+        const peek = card.querySelector<HTMLElement>(':scope > pre.peek');
+        if (peek !== null) peek.hidden = true;
+      }
+    },
+    // Stopped by a newer motion, which has the card now.
+    () => {},
+  );
+  return m.done;
+}
+
+async function closeMotion(m: Motion | null, v: Variant, logs: HTMLElement, card: HTMLElement | null, shadeClose: (el: HTMLElement) => Promise<void>): Promise<void> {
+  if (m === null || card === null) {
+    if (v !== 'D' || card === null || reduced()) return shadeClose(logs);
+    return viewTransitionClose(logs, card, shadeClose);
+  }
   const from = box(logs);
+  // After each wait: a close undone has run backwards to the open logs, and the caller settles it.
+  const handover = (): boolean => {
+    if (m.undone) return false;
+    m.phase = 'handover';
+    return true;
+  };
 
   if (v === 'A') {
     const shown = showPeek(card);
@@ -69,7 +165,9 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
     logs.style.overflow = 'hidden';
     const grow = shown && run(shown.peek, [{ height: '0px', paddingBottom: '0px', opacity: 0 }, { height: px(shown.height - 12), opacity: 1 }], 220);
     await Promise.all([out.finished, grow?.finished]);
+    if (!handover()) return;
     grow?.cancel();
+    unstyle(shown?.peek ?? null);
     return;
   }
 
@@ -84,10 +182,11 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
     logs.style.overflow = 'hidden';
     const shrink = run(logs, [{ ...from, opacity: 1 }, { height: px(Math.max(0, target - 12)), paddingBottom: '12px', opacity: 0 }], 220);
     await shrink.finished;
+    if (!handover()) return;
     logs.style.display = 'none';
     if (peek !== null) {
       peek.hidden = false;
-      run(peek, [{ opacity: 0 }, { opacity: 1 }], 160).finished.then((a) => a.cancel());
+      run(peek, [{ opacity: 0 }, { opacity: 1 }], 160).finished.then((a) => a.cancel(), () => {});
     }
     return;
   }
@@ -159,6 +258,7 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
     };
     pinning();
     await Promise.all([shrink.finished, textIn?.finished, tabsOut?.finished]);
+    if (!handover()) return;
     pin();
     if (peek !== null) {
       card.style.position = 'relative';
@@ -188,7 +288,10 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
     return;
   }
 
-  // D: the browser's own morph, over the card and everything below it that moves when it shrinks.
+}
+
+/** D: the browser's own morph, over the card and everything below it that moves when it shrinks. */
+async function viewTransitionClose(logs: HTMLElement, card: HTMLElement, shadeClose: (el: HTMLElement) => Promise<void>): Promise<void> {
   if (!('startViewTransition' in document)) return shadeClose(logs);
   const named: HTMLElement[] = [];
   const name = (el: Element | null, n: string): void => {
@@ -205,7 +308,7 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
       captured();
       return swapped;
     });
-    void transition.finished.finally(() => named.forEach((el) => (el.style.viewTransitionName = '')));
+    transition.finished.finally(() => named.forEach((el) => (el.style.viewTransitionName = ''))).catch(() => {});
   });
 }
 
@@ -229,7 +332,8 @@ function scrollbarWidth(): number {
 function follow(logs: HTMLElement, animation: Animation, frames: (height: string) => Keyframe[], measure = (): string => wanted(logs)): void {
   const growth = new MutationObserver(() => (animation.effect as KeyframeEffect).setKeyframes(frames(measure())));
   growth.observe(logs, { childList: true, characterData: true, subtree: true });
-  void animation.finished.finally(() => growth.disconnect());
+  // A cancelled animation rejects: a newer motion took over, and there is nothing to report.
+  animation.finished.finally(() => growth.disconnect()).catch(() => {});
 }
 
 /** The open motion of the chosen variant, once the logs are on the page; today's draw-down is passed in. */
@@ -240,23 +344,31 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
     void shadeOpen(logs);
     return;
   }
+  const m: Motion = { kind: 'open', card, logs, phase: 'moving', undone: false, done: Promise.resolve() };
+  motion = m;
+  openMotion(v, logs, card);
+  // Tidied once every part has run, and only if no newer motion has taken the card meanwhile.
+  m.done = Promise.all(animationsOf(card).map((a) => a.finished)).then(
+    () => {
+      if (motion !== m) return;
+      settle(m);
+      const peek = card.querySelector<HTMLElement>(':scope > pre.peek');
+      if (peek !== null) peek.hidden = true;
+    },
+    () => {},
+  );
+}
+
+function openMotion(v: Variant, logs: HTMLElement, card: HTMLElement): void {
   const peek = card.querySelector<HTMLElement>(':scope > pre.peek');
   logs.style.overflow = 'hidden';
-  const release = (a: Animation): void => {
-    a.cancel();
-    logs.style.overflow = '';
-  };
 
   if (v === 'A') {
     const shown = peek && showPeek(card);
-    if (shown) run(shown.peek, [{ height: px(shown.height - 12), opacity: 1 }, { height: '0px', paddingBottom: '0px', opacity: 0 }], 220).finished.then((a) => {
-      shown.peek.hidden = true;
-      a.cancel();
-    });
+    if (shown) run(shown.peek, [{ height: px(shown.height - 12), opacity: 1 }, { height: '0px', paddingBottom: '0px', opacity: 0 }], 220);
     const frames = (height: string): Keyframe[] => [{ height: '0px', paddingBottom: '0px', opacity: 0 }, { height, paddingBottom: '12px', opacity: 1 }];
     const grow = run(logs, frames(wanted(logs)), 220);
     follow(logs, grow, frames);
-    void grow.finished.then(release);
     return;
   }
 
@@ -273,13 +385,12 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
     const floor = (): string => px(Math.max(parseFloat(from), spanOf(logs)));
     const grow = run(logs, frames(floor()), 220);
     follow(logs, grow, frames, floor);
-    void grow.finished.then(release);
     return;
   }
   const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
   logs.classList.add('proto-tail');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
-  if (tabs) void run(tabs, [{ opacity: 0 }, { opacity: 1 }], 160, 'ease-out', 140).finished.then((a) => a.cancel());
+  if (tabs) void run(tabs, [{ opacity: 0 }, { opacity: 1 }], 160, 'ease-out', 140);
   // The reverse of the close: the logs' text starts on the peek's text box and grows out to the log view's own, with
   // the section's sides still, and the scrollbar held back until the log view is whole.
   const ps = peek === null ? null : getComputedStyle(peek);
@@ -310,10 +421,6 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
     };
     // The scrollbar's width is kept in the padding, so the text box is already the one it rests in beside the scrollbar.
     textIn = run(scroller, [start, { paddingRight: px(parseFloat(natural.paddingRight) + bar) }], 260, 'cubic-bezier(0.3, 0, 0.2, 1)');
-    void textIn.finished.then((a) => {
-      a.cancel();
-      scroller.style.overflowY = '';
-    });
   }
   const target = (): string => {
     const grown = textIn !== null && textIn.playState !== 'finished' && scroller !== null ? restVertical - vertical(scroller) : 0;
@@ -332,10 +439,6 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
     if (grow.playState === 'running') requestAnimationFrame(pin);
   };
   pin();
-  void grow.finished.then((a) => {
-    logs.classList.remove('proto-tail');
-    release(a);
-  });
 }
 
 function go(key: Variant): void {

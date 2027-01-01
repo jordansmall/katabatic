@@ -24,7 +24,7 @@ import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
 import { shadeClose, shadeOpen } from './presentation/shade.ts';
-import { protoAfterDraw, protoClose, protoOpen } from './presentation/prototype-peek-fold.tsx';
+import { protoAfterDraw, protoClose, protoOpen, protoUndo } from './presentation/prototype-peek-fold.tsx';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -330,8 +330,23 @@ function waitOver(): void {
 
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
 // the history to; `null` is Back or Forward, which have already moved it.
-async function moveTo(path: PagePath, search: string, href: string | null, revealing = false): Promise<void> {
+// PROTOTYPE: the Ledger address the latest click is bound for, until it is shown.
+let pending: string | null = null;
+
+async function moveTo(path: PagePath, search: string, href: string | null, revealing = false, undoes = true): Promise<void> {
+  // PROTOTYPE: the card's links are drawn from what is shown, so while a move to open or close a Child is still on its
+  // way (fetching, or drawing the logs up) a click on the same toggle names that same place again. It undoes the move
+  // instead, so each click turns the Child the other way; a second Close is the same close and does nothing.
+  if (href !== null && path === '/' && shownPath === '/' && pending === search && differsOnlyInOpenChild(parseQuery(shownSearch), parseQuery(search))) {
+    if (!undoes) return;
+    moves++;
+    pending = null;
+    waitOver();
+    protoUndo(shadeOpen);
+    return;
+  }
   const mine = ++moves;
+  pending = href !== null && path === '/' ? search : null;
   revealPending = false;
   waitStarted();
   // From one tab of a Child's logs to another is the same page: what is known of it is held before it is asked for.
@@ -341,6 +356,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   // A navigation put aside by a newer one leaves the wait to it.
   if (mine === moves) waitOver();
   if (arrival === null) return;
+  if (mine !== moves) return; // PROTOTYPE: undone, or put aside by a newer move that never asked the router
   // A list that could not be read is the browser's to try as an ordinary load; a Child that is not there is the app's to say.
   if (arrival.list.kind === 'refused' && !(childId(arrival.path) !== null && arrival.list.why === 'not-found')) {
     if (href === null) location.reload();
@@ -392,6 +408,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
     shownKey = keyOf(history.state);
   }
   shownSearch = search;
+  pending = null;
   if (arrival.path !== shownPath) {
     requests?.leave();
     pauses?.leave();
@@ -455,7 +472,7 @@ root?.addEventListener('click', (event) => {
   const link = movingLink(event.target);
   if (link === null) return;
   event.preventDefault();
-  void moveTo(link.path, link.search, `${link.path}${link.search}`, link.anchor.closest('[data-part="slots"]') !== null);
+  void moveTo(link.path, link.search, `${link.path}${link.search}`, link.anchor.closest('[data-part="slots"]') !== null, !link.anchor.matches('a.close'));
 });
 
 addEventListener('popstate', () => {
