@@ -144,11 +144,8 @@ export function EventsPanel({ feed }: { feed: Feed }) {
             <section aria-labelledby="events-heading" data-part="events">
               <h2 id="events-heading">Events</h2>
               <Days days={feed.view.days} />
-              {feed.view.older !== null && (
-                <p>
-                  <Anchor link={feed.view.older} />
-                </p>
-              )}
+              {feed.view.capped !== null && <p data-capped="">{feed.view.capped}</p>}
+              {feed.view.noOlder !== null && <p>{feed.view.noOlder}</p>}
             </section>
           </>
         ))}
