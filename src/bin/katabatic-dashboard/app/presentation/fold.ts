@@ -20,21 +20,29 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   const peek = card?.closest('section[data-part="running"]') ? card.querySelector<HTMLElement>(':scope > pre.peek') : null;
   if (peek === null) return shadeOpen(logs);
 
-  const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
+  // A tab or view switch under the grow replaces the log view, so the grow looks it up again, not holds it.
+  const scrollerOf = (): HTMLElement | null => logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
+  const scroller = scrollerOf();
   const tabs = logs.querySelector<HTMLElement>('.tabs');
   const parts = [logs, scroller, tabs].filter((el): el is HTMLElement => el !== null);
   const pin = (): void => {
-    if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
-  };
-  const vertical = (el: HTMLElement): number => {
-    const style = getComputedStyle(el);
-    return parseFloat(style.paddingTop) + parseFloat(style.paddingBottom) + parseFloat(style.borderTopWidth) + parseFloat(style.borderBottomWidth);
+    const current = scrollerOf();
+    if (current !== null) current.scrollTop = current.scrollHeight;
   };
 
   const { height: peekHeight, padding: peekPadding, muted } = measurePeek(peek);
   const panel = getComputedStyle(logs);
   const panelSides = { left: parseFloat(panel.paddingLeft), right: parseFloat(panel.paddingRight) };
-  const restVertical = scroller === null ? 0 : vertical(scroller);
+  // The scrollbar the log view will keep, forced on to be measured: it may not overflow yet, its text still to come.
+  let bar = 0;
+  let restRight = 0;
+  if (scroller !== null) {
+    scroller.style.overflowY = 'scroll';
+    const box = getComputedStyle(scroller);
+    bar = scroller.offsetWidth - scroller.clientWidth - parseFloat(box.borderLeftWidth) - parseFloat(box.borderRightWidth);
+    restRight = parseFloat(box.paddingRight);
+    scroller.style.overflowY = 'hidden';
+  }
   const from = Math.max(0, peekHeight - peekPadding.bottom);
 
   const starts: Array<[HTMLElement, Record<string, string>]> = [
@@ -57,7 +65,8 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   }
   const tidy = (): void => {
     logs.removeAttribute('data-grow');
-    for (const el of parts) unstyle(el);
+    // `target` pads whichever view is current, which a tab switch under the grow may have brought in.
+    for (const el of [...parts, scrollerOf()]) if (el !== null) unstyle(el);
   };
 
   // The start is laid out with transitions off, so it is drawn from, not to.
@@ -74,12 +83,45 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
     return shadeOpen(logs);
   }
 
-  // Where the log view will rest, not where it is: its own padding and border grow during the open with no change to
-  // its text, so they count at their final size. Never under the start, as the logs can mount with only a loading line.
+  // The log view's height at rest, as a hidden copy of it laid out with its resting padding and border: they grow during
+  // the open, and with them the text box its lines wrap in, so the live view's own height is not its resting one.
+  // It rests with a scrollbar only if it overflows, and then its text box is the narrower one. The copy's own mutations
+  // are dropped from `growth`, so measuring does not wake it.
+  const restHeight = (live: HTMLElement): { height: number; scrollbar: boolean } => {
+    const copy = live.cloneNode(true) as HTMLElement;
+    unstyle(copy);
+    Object.assign(copy.style, {
+      position: 'absolute',
+      visibility: 'hidden',
+      transition: 'none',
+      overflowY: 'hidden',
+    });
+    logs.append(copy);
+    const layOut = (right: number): number => {
+      copy.style.paddingRight = px(right);
+      // Its width is the live view's border box, whatever the box sizing, as the 70vh cap follows the sizing too.
+      const box = getComputedStyle(copy);
+      const sides = parseFloat(box.paddingLeft) + right + parseFloat(box.borderLeftWidth) + parseFloat(box.borderRightWidth);
+      copy.style.width = px(live.getBoundingClientRect().width - (box.boxSizing === 'border-box' ? 0 : sides));
+      return copy.getBoundingClientRect().height;
+    };
+    let height = layOut(restRight + bar);
+    const scrollbar = copy.scrollHeight > copy.clientHeight;
+    if (!scrollbar) height = layOut(restRight);
+    copy.remove();
+    growth.takeRecords();
+    return { height, scrollbar };
+  };
+  // Where the Panel will rest, not where it is. Never under the start, as the logs can mount with only a loading line.
   const target = (): number => {
     const rects = Array.from(logs.children, (child) => child.getBoundingClientRect());
     const span = rects.length === 0 ? 0 : Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
-    return Math.max(from, span + (scroller === null ? 0 : restVertical - vertical(scroller)));
+    const live = scrollerOf();
+    if (live === null) return Math.max(from, span);
+    const rest = restHeight(live);
+    // Hidden overflow takes no width, so the padding holds the scrollbar's share, if it will keep one, and no line re-wraps.
+    live.style.paddingRight = px(restRight + (rest.scrollbar ? bar : 0));
+    return Math.max(from, span - live.getBoundingClientRect().height + rest.height);
   };
   // Text arriving under the grow moves the target.
   const growth = new MutationObserver(() => {
