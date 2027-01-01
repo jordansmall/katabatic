@@ -701,15 +701,18 @@ section[data-part=\"running\"] pre.peek { max-height: 4.5em; margin: 0;
   -webkit-mask-image: linear-gradient(#0000, #000 55%); mask-image: linear-gradient(#0000, #000 55%); }
 /* The peek's own display beats the browser's hidden style, so hidden needs its say here. */
 section[data-part=\"running\"] pre.peek[hidden] { display: none; }
-/* An open Running card's Panel closing onto its peek (fold.ts): a bottom-anchored column, so the shrinking top
-   clips the oldest lines first. The mask is twice the Panel's height, so its position carries the peek's top fade:
-   at `0 100%` the visible half is opaque, at `0 0` it covers the box as the peek's own gradient does. */
+/* An open Running card's Panel closing onto its peek (fold.ts), or opening out of it (data-grow): a bottom-anchored
+   column, so the moving top clips the oldest lines first. The mask is twice the Panel's height, so its position
+   carries the peek's top fade: at `0 100%` the visible half is opaque, at `0 0` it covers the box as the peek's own
+   gradient does. */
+section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow],
 section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] {
   display: flex; flex-direction: column; justify-content: flex-end; overflow: hidden;
   -webkit-mask-image: linear-gradient(#0000, #000 27.5%); mask-image: linear-gradient(#0000, #000 27.5%);
   -webkit-mask-size: 100% 200%; mask-size: 100% 200%;
   -webkit-mask-repeat: no-repeat; mask-repeat: no-repeat;
   -webkit-mask-position: 0 100%; mask-position: 0 100%; }
+section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] > *,
 section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] > * { flex-shrink: 0; }
 /* The Readable tab's entries colour themselves by kind; while folding they all take the peek's muted look. */
 section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] > li[data-kind] {
@@ -726,6 +729,18 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] > li[data-kind] {
     transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] .tabs { transition: opacity 0.12s ease-in; }
+  /* The open reverses the fold's motion; the tabs come in late, once the Panel has room for them. */
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] {
+    transition: height 0.26s cubic-bezier(0.3, 0, 0.2, 1), padding-bottom 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      color 0.26s cubic-bezier(0.3, 0, 0.2, 1), mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      -webkit-mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] pre[data-log],
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] ol[data-readable] {
+    transition: padding 0.26s cubic-bezier(0.3, 0, 0.2, 1), border-width 0.26s cubic-bezier(0.3, 0, 0.2, 1),
+      border-color 0.26s cubic-bezier(0.3, 0, 0.2, 1), background-color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] ol[data-readable] > li[data-kind] {
+    transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+  section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow] .tabs { transition: opacity 0.16s ease-out 0.14s; }
   /* The crossfade of the Panel (above) and the peek, where their last lines differ. */
   section[data-part=\"running\"] pre.peek[data-fold] { transition: opacity 0.12s linear; }
 }
@@ -1341,6 +1356,49 @@ mod tests {
             2,
             "the Panel's and the peek's fade"
         );
+    }
+
+    #[test]
+    fn the_grow_from_the_peek_lays_out_always_and_takes_its_durations_only_under_the_motion_check()
+    {
+        let grow = "section[data-part=\"running\"] section[data-part=\"open-child\"][data-grow]";
+        let layout = rule_at(&format!("{grow},\n"));
+        for wanted in [
+            "justify-content: flex-end",
+            "overflow: hidden",
+            "mask-size: 100% 200%",
+            "mask-position: 0 100%",
+        ] {
+            assert!(layout.contains(wanted), "{wanted}: {layout}");
+        }
+        assert!(!layout.contains("transition"), "{layout}");
+        assert!(
+            STYLE.contains(&format!("{grow} > *,\n")),
+            "children keep their height"
+        );
+
+        let motion = "@media (prefers-reduced-motion: no-preference) {";
+        let curve = "0.26s cubic-bezier(0.3, 0, 0.2, 1)";
+        let mut timed = 0;
+        for (at, _) in STYLE.match_indices(curve) {
+            let block = STYLE[..at].rfind('{').expect("a rule around it");
+            let start = STYLE[..block].rfind(['{', '}']).map_or(0, |i| i + 1);
+            if STYLE[start..block].contains("[data-grow]") {
+                let opened = STYLE[..at].rfind(motion).expect("a motion check before");
+                assert!(
+                    !STYLE[opened..at].contains("\n}\n"),
+                    "outside the motion check"
+                );
+                timed += 1;
+            }
+        }
+        // Height, padding, colour and mask on the Panel; padding, border width and colour, and background on the log
+        // view; then the colour of the Readable entries.
+        assert_eq!(timed, 10);
+        let tabs = STYLE
+            .find("[data-grow] .tabs { transition: opacity 0.16s ease-out 0.14s; }")
+            .expect("the tabs' late fade");
+        assert!(STYLE[..tabs].rfind(motion) > STYLE[..tabs].rfind("\n}\n"));
     }
 
     #[test]
