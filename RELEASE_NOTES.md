@@ -8,6 +8,46 @@ commit-level record, see [`CHANGELOG.md`](CHANGELOG.md).
 A bullet tagged **⚠ Breaking** is a change that may need something changed on
 your end, depending on how you use Katabatic. It won't affect everyone.
 
+## 0.5.0 — 2027-01-01
+
+The Dashboard is now an app that runs in your browser, drawing every page
+from a JSON API instead of having the server render it.
+
+No breaking changes.
+
+- **The Dashboard is an app.** The Ledger, Projects, Events and Child pages
+  are all drawn in the browser from an API under `/api/v0`. Following a
+  link, filtering Events, or going Back and Forward no longer reloads the
+  page. Events pages are fetched as soon as you point at a link, and a thin
+  bar shows only when a change takes longer than a moment. Picking a Look or
+  theme applies at once, and the browser remembers it, so new tabs open in
+  it too. The actions (Abort, Check for work now, Pause, Resume, Try again)
+  work as before.
+- **Lighter polling.** An open page asks only whether anything changed, and
+  an unchanged answer comes back with no body, which helps over slow links
+  and SSH tunnels. The API is described at `/api/v0/openapi.json`, but it's
+  for the Dashboard's own use and may change in any release, so don't build
+  on it yet.
+- **Pages pick up an upgrade on their own.** When Katabatic is upgraded
+  under an open tab, the page notices, keeps its last figures on show, and
+  reloads at a safe moment: your next click, when the tab is hidden, or
+  after five idle seconds. It never reloads while you're typing or have the
+  Look menu open.
+- **More of a Child on the Ledger.** A busy Slot card now opens its Child
+  right on the Ledger, logs and all, instead of going to a separate page,
+  and the Ledger keeps its scroll position as the Child opens. A Child's
+  page links its issue, PR and CI run. Recover Children that waited on CI
+  now show the PR they waited on, including ones recorded before you
+  upgrade (unless their events have already aged out).
+- **Scroll for older Events.** The Events page loads older events as you
+  scroll, the way History does, and both drop their Older link. Each says
+  so when nothing older is left.
+- **Tidier times.** A run's length reads the same everywhere (45s, 12m,
+  1h 05m), and a running Child's elapsed time no longer shows fractions of
+  a second. The header drops "Status written N ago", since Katabatic writes
+  its status only when something happens, so a quiet, healthy Katabatic
+  looked stale.
+
 ## 0.4.2 — 2026-12-29
 
 Run Katabatic on a Mac, Hold Projects for credentials less often, and see on
