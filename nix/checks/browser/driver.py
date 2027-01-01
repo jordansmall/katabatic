@@ -679,7 +679,7 @@ def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledge
     assert line["y"] + line["height"] <= peeked["y"] + 1, (line, peeked)
 
 
-def test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up(harness):
+def test_an_open_running_card_hides_its_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up(harness):
     root = harness.state_root("ledger-peek-while-open")
     busy, running = {}, []
     for slot in (0, 1):
@@ -705,16 +705,23 @@ def test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_pee
     first.locator('a[aria-label="Open Child log"]').click()
     expect(first.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("peeked 1")
     settled(page, STYLE_GONE)
-    expect(first.locator("pre.peek")).to_have_count(0)
+    expect(first.locator("pre.peek")).to_have_count(1)
+    expect(first.locator("pre.peek")).to_be_hidden()
+    expect(first.locator("pre.peek")).to_have_attribute("hidden", "")
+    # Hidden, the peek is out of the accessibility tree, so the lines are read once: in the logs.
+    assert first.aria_snapshot().count("peeked 1") == 1, first.aria_snapshot()
     expect(second.locator("pre.peek")).to_contain_text("peeked 2")
+    expect(second.locator("pre.peek")).to_be_visible()
 
     # Switching: the second card loses its peek as the first card gets its back.
     second.locator('a[aria-label="Open Child log"]').click()
     expect(second.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("peeked 2")
     expect(first.locator('section[data-part="open-child"]')).to_have_count(0)
     settled(page, STYLE_GONE)
-    expect(second.locator("pre.peek")).to_have_count(0)
+    expect(second.locator("pre.peek")).to_have_count(1)
+    expect(second.locator("pre.peek")).to_be_hidden()
     expect(first.locator("pre.peek")).to_contain_text("peeked 1")
+    expect(first.locator("pre.peek")).to_be_visible()
 
     # Closing: the peek waits for the logs to fold up, so at no frame are both drawn.
     page.evaluate(
@@ -724,10 +731,11 @@ def test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_pee
       const card = document.querySelectorAll('section[data-part="running"] li[data-colour]')[1];
       const sample = () => {
         const logs = card.querySelector('section[data-part="open-child"]');
+        const peek = card.querySelector('pre.peek');
         window.samples.push({
           logs: logs !== null,
           folding: logs !== null && logs.hasAttribute('style'),
-          peek: card.querySelector('pre.peek') !== null,
+          peek: peek !== null && getComputedStyle(peek).display !== 'none',
         });
         if (window.sampling) requestAnimationFrame(sample);
       };
@@ -736,6 +744,7 @@ def test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_pee
     )
     second.locator('section[data-part="open-child"] a.close').click()
     expect(second.locator('section[data-part="open-child"]')).to_have_count(0)
+    expect(second.locator("pre.peek")).to_be_visible()
     expect(second.locator("pre.peek")).to_contain_text("peeked 2")
     page.wait_for_timeout(200)
     frames = page.evaluate("window.sampling = false, window.samples")
@@ -4428,7 +4437,7 @@ TESTS = [
     test_the_announcing_region_survives_a_live_update_and_a_move_between_pages,
     test_a_history_that_reaches_its_cap_says_so_and_asks_no_more,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
-    test_an_open_running_card_shows_no_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up,
+    test_an_open_running_card_hides_its_peek_while_its_logs_are_shown_and_the_peek_returns_after_they_fold_up,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
     test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed,
     test_escape_and_cancel_shut_the_abort_dialog_and_return_focus_to_abort,
