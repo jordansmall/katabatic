@@ -1,12 +1,14 @@
 // The Live view and the page's list as the page last knew them, kept up to date by asking the API.
 // Nothing here knows Preact; a subscriber is told of each change and reads the snapshot.
 
+import type { EventsPage } from '../meaning/events.ts';
+import { mayLoadOlder as mayLoadOlderEvents, nextThrough as nextThroughEvent, olderLoaded as olderEventsLoaded } from '../meaning/events-page.ts';
 import { mayLoadOlder, nextThrough, olderLoaded, type History } from '../meaning/history.ts';
 import { openedChild } from '../meaning/ledger.ts';
 import type { Live } from '../meaning/live.ts';
 import { rawQuery, type PageQuery } from '../meaning/query.ts';
 import { loadChild, type ChildAnswer } from './child.ts';
-import { loadEvents, type FeedAnswer } from './feed.ts';
+import { feedUrl, loadEvents, type FeedAnswer } from './feed.ts';
 import { realFetch, type Fetch } from './fetch.ts';
 import { historyUrl, loadHistory, type HistoryAnswer } from './history.ts';
 import { loadLive } from './live.ts';
@@ -54,14 +56,36 @@ export type PollerDeps = {
   wantsHistory?: boolean;
   /** History's first answer, if the page was served with it. */
   history?: HistoryAnswer | null;
-  /** Told of the address History is of once older Children are loaded into it, for the page to put in its own. */
+  /** Told of the address the list on show (History, or the Events feed) is of once older rows are loaded into it, for the page to put in its own. */
   deepened?: (next: PageQuery) => void;
-  /** Told, in words, what an older-History load did, for the page to announce politely; never of a load that failed. */
+  /** Told, in words, what an older-rows load did, for the page to announce politely; never of a load that failed. */
   loadedOlder?: (said: string) => void;
   get?: Fetch;
   /** The clock, in milliseconds; the Child is asked for again on its interval by it. */
   now?: () => number;
 };
+
+/** What loading older rows is done with for each page that has them. */
+type Deeper<P> = {
+  wants: () => boolean;
+  /** Changes whenever an answer is delivered for the page, so an ask made before is told apart. */
+  generation: () => number;
+  shown: () => P | null;
+  /** The address the page on show is asked for at. */
+  address: () => string;
+  load: (ask: PageQuery) => Promise<Loaded<P>>;
+  adopt: (answer: Loaded<P> & { kind: 'page' }) => void;
+  older: (page: P) => string | null;
+  mayLoad: (page: P) => boolean;
+  through: (page: P) => string | null;
+  /** The ids of the rows, `null` for one with none. */
+  ids: (page: P) => Array<string | null>;
+  said: (added: number, page: P, exhausted?: boolean) => string;
+};
+type Loaded<P> =
+  | { kind: 'page'; page: P; etag: string | null; build: string | null }
+  | { kind: 'unavailable'; build: string | null }
+  | { kind: 'refused'; why: 'unreadable' | 'failed'; build: string | null };
 
 const PERIOD_MS = 1000;
 // Live carries no version of a Child's logs, which the Child's own version covers by their on-disk state, so
@@ -87,6 +111,8 @@ export function createPoller(deps: PollerDeps) {
   let wantsHistory = deps.wantsHistory === true;
   // Bumped whenever an answer is delivered for the Ledger, so one asked before it is told apart from one of the page now on show.
   let historyAsk = 0;
+  // The same for the Events page.
+  let listAsk = 0;
   // The same for the Child page, which is also told apart by which Child it is of.
   let childAsk = 0;
   // The address the list on show is of; the list is asked for at this one.
@@ -113,12 +139,12 @@ export function createPoller(deps: PollerDeps) {
   // History's own ETag is the version Live's `versions.history` names, whatever the query; `sameForHistory` is `sameFor` for it.
   let historyVersion: string | null = deps.history?.kind === 'page' ? deps.history.etag : null;
   let sameForHistory: string | null = null;
-  // Whether a load of older Children is queued or out: one at a time.
+  // Whether a load of older rows is queued or out: one at a time.
   let olderOut = false;
   // When a load failed, left for the first poll tick a period or more after to ask for again; `null` when none waits.
   let olderFailedAt: number | null = null;
-  // The cursor whose page named no Child to load through: asking at it again would only give the same.
-  let olderEmpty: string | null = null;
+  // The cursor, at the address it was asked at, whose page named no row to load through: asking at both again would only give the same.
+  let olderEmpty: { address: string; cursor: string } | null = null;
   let chain: Promise<void> = Promise.resolve();
   let wait: unknown = null;
   let started = false;
@@ -197,7 +223,7 @@ export function createPoller(deps: PollerDeps) {
         olderFailedAt = null;
         olderOut = true;
         try {
-          await deepen();
+          await deepenShown();
         } finally {
           olderOut = false;
         }
@@ -310,22 +336,54 @@ export function createPoller(deps: PollerDeps) {
     announce();
   }
 
+  const deeperHistory: Deeper<History> = {
+    wants: () => wantsHistory,
+    generation: () => historyAsk,
+    shown: () => (snapshot.history?.kind === 'page' ? snapshot.history.page : null),
+    address: () => historyUrl(query),
+    load: (ask) => loadHistory(ask, undefined, get),
+    adopt: showHistory,
+    older: (page) => page.older,
+    mayLoad: mayLoadOlder,
+    through: nextThrough,
+    ids: (page) => page.rows.flatMap((row) => (row.row === 'child' ? [row.id] : [])),
+    said: olderLoaded,
+  };
+
+  const deeperEvents: Deeper<EventsPage> = {
+    wants: () => wantsList,
+    generation: () => listAsk,
+    shown: () => (snapshot.list?.kind === 'page' ? snapshot.list.page : null),
+    address: () => feedUrl(query),
+    load: (ask) => loadEvents(ask, undefined, get),
+    adopt: show,
+    older: (page) => page.older,
+    mayLoad: mayLoadOlderEvents,
+    through: nextThroughEvent,
+    ids: (page) => page.events.map((entry) => entry.id),
+    said: olderEventsLoaded,
+  };
+
+  /** Loads older rows into the page on show, whichever has them. */
+  const deepenShown = (): Promise<void> => (wantsHistory ? deepen(deeperHistory) : deepen(deeperEvents));
+
   /**
-   * Loads the next older page of History: asks for it at `before=older` only to learn its last Child, then for every row down
-   * to that Child at `through=`, which replaces what is on show. Neither ask carries an ETag, or the server would answer
+   * Loads the next older page: asks for it at `before=older` only to learn its last row, then for every row down
+   * to that one at `through=`, which replaces what is on show. Neither ask carries an ETag, or the server would answer
    * "same" and the page would keep the shorter one.
    */
-  async function deepen(): Promise<void> {
-    const shown = snapshot.history;
-    if (updated || !wantsHistory || shown?.kind !== 'page' || !mayLoadOlder(shown.page) || shown.page.older === olderEmpty) return;
-    const asked = historyAsk;
-    const asking = historyUrl(query);
+  async function deepen<P>(side: Deeper<P>): Promise<void> {
+    const page = side.shown();
+    if (updated || !side.wants() || page === null || !side.mayLoad(page) || (olderEmpty?.cursor === side.older(page) && olderEmpty.address === side.address())) return;
+    const cursor = side.older(page) as string;
+    const asked = side.generation();
+    const asking = side.address();
     let moved = false;
-    const hear = async (ask: PageQuery): Promise<(HistoryAnswer & { kind: 'page' }) | null> => {
-      const answer = await loadHistory(ask, undefined, get);
+    const hear = async (ask: PageQuery): Promise<(Loaded<P> & { kind: 'page' }) | null> => {
+      const answer = await side.load(ask);
       if (outdated(answer.build, answer.kind === 'refused' && answer.why === 'unreadable')) return null;
       // The page moved to another address, or another page, meanwhile: this answer is of the one it left.
-      if (!wantsHistory || asked !== historyAsk) {
+      if (!side.wants() || asked !== side.generation()) {
         moved = true;
         return null;
       }
@@ -338,17 +396,17 @@ export function createPoller(deps: PollerDeps) {
       }
       return null;
     };
-    // A move that left History's address as it was (another Child opened) drops the answer but not the need: the marker
+    // A move that left the address as it was (another Child opened) drops the answer but not the need: the marker
     // reports only a change of intersection, so nothing else would ask again.
     const again = async (): Promise<void> => {
-      if (moved && wantsHistory && historyUrl(query) === asking) await deepen();
+      if (moved && side.wants() && side.address() === asking) await deepen(side);
     };
-    const older = await hear(rawQuery(query.without('through').with('before', shown.page.older)));
+    const older = await hear(rawQuery(query.without('through').with('before', cursor)));
     if (older === null) return again();
-    const last = nextThrough(older.page);
+    const last = side.through(older.page);
     if (last === null) {
-      olderEmpty = shown.page.older;
-      deps.loadedOlder?.(olderLoaded(0, shown.page, true));
+      olderEmpty = { address: asking, cursor };
+      deps.loadedOlder?.(side.said(0, page, true));
       return;
     }
     // A `before=` from an old bookmark stays: the server reads it with `through`, running down to it from that cursor.
@@ -357,26 +415,23 @@ export function createPoller(deps: PollerDeps) {
     if (answer === null) return again();
     // `through` leaves the open Child as it was, so what is adopted is only the address and the deeper page.
     query = next;
-    const added = newChildren(snapshot.history, answer.page.rows);
-    showHistory(answer);
+    const added = newRows(side.ids(side.shown() ?? page), side.ids(answer.page));
+    side.adopt(answer);
     if (deps.loadedOlder) {
-      const said = olderLoaded(added, answer.page);
+      const said = side.said(added, answer.page);
       if (said !== '') deps.loadedOlder(said);
     }
     deps.deepened?.(next);
   }
 
   /**
-   * How many Children of `rows` are older than those on show, by id; those with none cannot be told apart, so only a surplus counts.
-   * Counted below the last shown Child that `rows` also holds: the page runs from the newest Child, so one that finished since
+   * How many of the `adopted` rows are older than those `shown`, by id; those with none cannot be told apart, so only a surplus counts.
+   * Counted below the last shown row that `adopted` also holds: the page runs from the newest row, so one that arrived since
    * the last poll sits above it and is not older. Taken against the snapshot at adoption, so a refresh that landed meanwhile is not counted twice.
-   * With no such Child all of `rows` counts; a load asks from the shown page's own last Child, so `rows` holds one.
+   * With no such row all of `adopted` counts; a load asks from the shown page's own last row, so `adopted` holds one.
    */
-  function newChildren(shown: HistoryAnswer | null, rows: History['rows']): number {
-    const children = (from: History['rows']): Array<string | null> => from.flatMap((row) => (row.row === 'child' ? [row.id] : []));
-    const adopted = children(rows);
+  function newRows(all: Array<string | null>, adopted: Array<string | null>): number {
     const named = new Set<string | null>(adopted.filter((id) => id !== null));
-    const all = children(shown?.kind === 'page' ? shown.page.rows : []);
     let anchor = all.length - 1;
     while (anchor >= 0 && !named.has(all[anchor] ?? null)) anchor--;
     const onShow = all.slice(anchor + 1);
@@ -427,6 +482,8 @@ export function createPoller(deps: PollerDeps) {
   }
 
   function show(answer: FeedAnswer & { build?: string | null }): void {
+    listAsk++;
+    olderFailedAt = null;
     if (outdated(answer.build ?? null, answer.kind === 'refused' && answer.why === 'unreadable')) {
       announce();
       return;
@@ -545,13 +602,13 @@ export function createPoller(deps: PollerDeps) {
     },
     /** The version of the events the Child on show was last known current at, which a page left is held for. */
     childSeenAt: (): string | null => childAt,
-    /** Loads the next older page of History into the one on show, if there is one to load. */
+    /** Loads the next older page of whichever list is on show (History or Events) into it, if there is one to load. */
     loadOlder(): void {
       if (olderOut || olderFailedAt !== null) return;
       olderOut = true;
       void enqueue(async () => {
         try {
-          await deepen();
+          await deepenShown();
         } finally {
           olderOut = false;
         }

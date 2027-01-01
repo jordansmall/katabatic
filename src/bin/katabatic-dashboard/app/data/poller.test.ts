@@ -1179,3 +1179,162 @@ test('a Child with no id already on show is not counted as added when the deeper
   await context.poller.idle();
   assert.deepEqual(said, ['Loaded 1 older Child.']);
 });
+
+const EVENTS_OLDER = '01945f2c-0000-7000-8000-0000000000a1';
+const LAST_EVENT = '01945f2c-0000-7000-8000-000000000001';
+const seededEvents = (etag: string, over: Record<string, unknown> = {}): FeedAnswer => ({
+  kind: 'page',
+  page: decodeEventsPage({ ...fixture('events'), older: EVENTS_OLDER, ...over }),
+  etag,
+});
+const eventsUrl = (query: string): string => `/api/v0/events?${query}`;
+
+test('loading older Events asks for the page before the older cursor, then for everything through its last event, with no ETag', async () => {
+  const deepened: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), deepened: (next) => deepened.push(next.segments.join('&')) });
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(context.server.requests, [
+    { url: eventsUrl(`before=${EVENTS_OLDER}`), ifNoneMatch: undefined },
+    { url: eventsUrl(`through=${LAST_EVENT}`), ifNoneMatch: undefined },
+  ]);
+  assert.deepEqual(deepened, [`through=${LAST_EVENT}`]);
+  assert.equal((context.poller.snapshot().list as { etag: string }).etag, '"list-1"');
+  assert.equal(context.notified.length, 1);
+});
+
+const eventAt = (id: string) => ({ ...fixture('events').events[0], id });
+
+test('a load of older Events asked for while one is out asks for nothing more', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"') });
+  context.poller.loadOlder();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.equal(context.server.requests.length, 2);
+});
+
+test('a load of older Events that failed is silent, is not asked again at once, and is asked again at the next poll a period on', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => said.push(text) });
+  context.poller.start();
+  context.server.down = true;
+  context.poller.loadOlder();
+  await context.poller.idle();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [eventsUrl(`before=${EVENTS_OLDER}`)]);
+  assert.deepEqual(said, []);
+
+  context.clock.now = 500;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(1), ['/api/v0/live']);
+
+  context.server.down = false;
+  context.clock.now = 1000;
+  await tick(context);
+  assert.deepEqual(urls(context.server).slice(2), ['/api/v0/live', eventsUrl(`before=${EVENTS_OLDER}`), eventsUrl(`through=${LAST_EVENT}`)]);
+  assert.equal(context.poller.snapshot().current, true);
+});
+
+test('at the end of Events, or at its cap, nothing is asked for', async () => {
+  for (const ended of [{ older: null }, { capped: true }]) {
+    const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"', ended) });
+    context.poller.loadOlder();
+    await context.poller.idle();
+    assert.deepEqual(context.server.requests, []);
+  }
+});
+
+test('a load of older Events says how many it added, then why no more will load, and is silent when it added nothing', async () => {
+  const said: string[] = [];
+  const events = fixture('events').events;
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => said.push(text) });
+  context.server.bodies[eventsUrl(`through=${LAST_EVENT}`)] = { ...fixture('events'), events: [...events, eventAt('older-1')], older: 'older-1' };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(said, ['Loaded 1 older event.']);
+
+  const ended: string[] = [];
+  const last = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => ended.push(text) });
+  last.server.bodies[eventsUrl(`through=${LAST_EVENT}`)] = { ...fixture('events'), events: [...events, eventAt('older-1'), eventAt('older-2')], older: null };
+  last.poller.loadOlder();
+  await last.poller.idle();
+  assert.deepEqual(ended, ['Loaded 2 older events. No older events.']);
+
+  const capped: string[] = [];
+  const full = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => capped.push(text) });
+  full.server.bodies[eventsUrl(`through=${LAST_EVENT}`)] = { ...fixture('events'), events: [...events, eventAt('older-1')], older: 'older-1', capped: true };
+  full.poller.loadOlder();
+  await full.poller.idle();
+  assert.deepEqual(capped, ['Loaded 1 older event. Events shows at most 1000 events at once.']);
+
+  const none: string[] = [];
+  const nothing = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => none.push(text) });
+  nothing.server.bodies[eventsUrl(`through=${LAST_EVENT}`)] = { ...fixture('events'), older: 'still-older' };
+  nothing.poller.loadOlder();
+  await nothing.poller.idle();
+  assert.deepEqual(none, []);
+});
+
+test('an older Events page with no event to go through says there is no older event, once, and is not asked for again', async () => {
+  const said: string[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), loadedOlder: (text) => said.push(text) });
+  context.server.bodies[eventsUrl(`before=${EVENTS_OLDER}`)] = { ...fixture('events'), events: [], older: EVENTS_OLDER };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [eventsUrl(`before=${EVENTS_OLDER}`)]);
+  assert.deepEqual(said, ['No older events.']);
+});
+
+test('a cursor found to name no event under one Events address is asked for again under another', async () => {
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"') });
+  context.server.bodies[eventsUrl(`before=${EVENTS_OLDER}`)] = { ...fixture('events'), events: [], older: EVENTS_OLDER };
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.deepEqual(urls(context.server), [eventsUrl(`before=${EVENTS_OLDER}`)]);
+
+  context.poller.navigate(parseQuery('?project=demo'), seededEvents('"list-2"'));
+  context.poller.loadOlder();
+  await context.poller.idle();
+  const asked = urls(context.server).slice(1);
+  assert.ok(asked.length > 0 && asked[0].includes('project=demo'), `asked again under the new address, got ${JSON.stringify(asked)}`);
+});
+
+test('the poll of Events at a deeper address asks at it, naming the version held, so the loaded events stay', async () => {
+  const events = fixture('events').events;
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"') });
+  context.server.bodies[eventsUrl(`through=${LAST_EVENT}`)] = { ...fixture('events'), events: [...events, eventAt('older-1')], older: 'older-1' };
+  context.poller.start();
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.equal((context.poller.snapshot().list as { page: { events: unknown[] } }).page.events.length, events.length + 1);
+
+  context.server.listVersion = 2;
+  await tick(context);
+  assert.deepEqual(context.server.requests.slice(2), [
+    { url: '/api/v0/live', ifNoneMatch: undefined },
+    { url: eventsUrl(`through=${LAST_EVENT}`), ifNoneMatch: '"list-1"' },
+  ]);
+});
+
+test('a load of older Events still out when the page moved on is dropped', async () => {
+  let release = (): void => {};
+  const held = new Promise<void>((resolve) => (release = resolve));
+  const slow = (get: Fetch): Fetch =>
+    (async (url, init) => {
+      if (url.startsWith('/api/v0/events')) await held;
+      return get(url, init);
+    }) as Fetch;
+  const deepened: PageQuery[] = [];
+  const context = setup({ live: decodeLive(fixture('live')), list: seededEvents('"list-1"'), through: slow, deepened: (next) => deepened.push(next) });
+  context.poller.loadOlder();
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  const moved = seededEvents('"list-1"', { older: null });
+  context.poller.navigate(parseQuery('?project=demo'), moved);
+  release();
+  await context.poller.idle();
+  assert.deepEqual(deepened, []);
+  assert.equal(context.poller.snapshot().list, moved);
+});
