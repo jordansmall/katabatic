@@ -5292,6 +5292,104 @@ def test_running_cards_drawn_after_the_status_was_missing_neither_leave_nor_arri
     assert not any(c["key"] == "demo-2" for f in after for c in f)
 
 
+def sample_ledger(page):
+    """Records, on every frame from before the page's own scripts run, the running cards and the History
+    headings and rows in `window.__ledger`, so that the two panels can be compared frame by frame."""
+    page.add_init_script(
+        """
+        window.__ledger = [];
+        const measure = (el) => {
+            const box = el.getBoundingClientRect();
+            return {
+                key: el.dataset.key, tag: el.localName, top: box.top, height: box.height, text: el.textContent,
+                opacity: parseFloat(getComputedStyle(el).opacity),
+            };
+        };
+        const sample = () => {
+            window.__ledger.push({
+                running: [...document.querySelectorAll('section[data-part="running"] > ul > li')].map(measure),
+                history: [...document.querySelectorAll('section[data-part="history"] > h3, section[data-part="history"] > ul > li')].map(measure),
+            });
+            requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+        """
+    )
+
+
+def ledger_frames(page):
+    return page.evaluate("window.__ledger")
+
+
+def in_one_live_round(page, write):
+    """Runs `write` while the page's next Live ask is held. A Child's end is two writes, the Events database's and
+    status.json's, and a refresh that read between them would end its History row and its Running card a second apart."""
+    held = []
+    page.route("**/api/v0/live", lambda route: held.append(route))
+    wait_for_held(page, held, 1)
+    write()
+    for route in held:
+        route.continue_()
+    page.unroute("**/api/v0/live")
+
+
+def test_a_child_that_finishes_in_a_live_refresh_fades_in_and_opens_its_history_row_as_its_running_card_leaves(harness):
+    root = harness.state_root("history-arrives")
+    seeded_history(root, 3)
+    running_children(root, (1, 2))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+    expect(page.locator('section[data-part="running"] > ul > li')).to_have_count(2)
+
+    # demo-2 ends after every seeded Child, on the same day, so its row is the new first one.
+    def finish():
+        root.end_child("demo-2", state="ended", ended_at="2026-01-01T10:30:00Z", outcome="complete")
+        root.write_status(size=4, busy={0: ("demo", 1)}, children=[{"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"}])
+
+    in_one_live_round(page, finish)
+    expect(rows).to_have_count(4, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    mine = ledger_run(frames, "demo-2")
+    assert_arrives(mine)
+    heights = [c["height"] for _, c in mine]
+
+    # The row below is carried down by the arriving row's whole height, frame by frame and without a step.
+    below, heading = child_id(3), next(c["key"] for c in mine[-1][0]["history"] if c["tag"] == "h3")
+    base = None
+    steps = []
+    for frame, row in mine:
+        moved = ledger_item(frame["history"], below)["top"] - ledger_item(frame["history"], heading)["top"]
+        base = moved if base is None else base
+        steps.append(moved - base)
+        assert abs((moved - base) - (row["height"] - heights[0])) <= 1, (moved - base, row["height"])
+    total = steps[-1]
+    assert total > 20, total
+    assert max(b - a for a, b in zip(steps, steps[1:])) < 0.5 * total, steps
+
+    # Over the same frames the Child's Running card fades out and closes.
+    cards = [(f, ledger_item(f["running"], "demo-2")) for f in frames if ledger_item(f["running"], "demo-2") is not None]
+    assert any(c["opacity"] < 1 for _, c in cards), [c["opacity"] for _, c in cards]
+    assert any(
+        (c := ledger_item(f["running"], "demo-2")) is not None and c["opacity"] < 1 and ledger_item(f["history"], "demo-2") is not None
+        and ledger_item(f["history"], "demo-2")["opacity"] < 1
+        for f in frames
+    )
+    # The page does not jump: no frame moves the History heading by more than half the card that leaves.
+    whole = cards[0][1]["height"]
+    tops = [ledger_item(f["history"], heading)["top"] for f in frames if ledger_item(f["history"], heading) is not None]
+    assert max(abs(b - a) for a, b in zip(tops, tops[1:])) < 0.5 * whole, tops
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == [("demo-2", "fade-in"), ("demo-2", "row-open")], seen
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -5454,6 +5552,7 @@ TESTS = [
     test_a_running_card_whose_child_finishes_while_its_logs_are_open_goes_at_once_and_its_logs_move_to_history,
     test_a_child_that_comes_back_while_its_card_leaves_arrives_as_a_new_card,
     test_running_cards_drawn_after_the_status_was_missing_neither_leave_nor_arrive,
+    test_a_child_that_finishes_in_a_live_refresh_fades_in_and_opens_its_history_row_as_its_running_card_leaves,
     test_running_cards_drawn_on_load_and_on_coming_back_from_events_do_not_fade_or_slide,
     test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_slide,
 ]
