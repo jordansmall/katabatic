@@ -4228,6 +4228,13 @@ instance to read what happened after a crash.
   is not linked. A cell wraps its text rather than
   cutting it off, at every width, and on a page narrower than 40rem each row
   stacks its cells one to a line.
+  History's rows fade and slide in and out as Children finish and events
+  arrive, about 200 milliseconds in and 350 out, the rows below moving to
+  make or close the room; a day's heading comes with its first row and goes
+  with its last, and the sentence saying History has none yet gives way to
+  the first row and waits for the last to go. A page load, a move to the
+  Ledger, a filter move, an older load, a row whose logs are open, and
+  reduced motion add and remove rows in one draw, with nothing to wait for.
   History shows 100 Children by default; `size=<n>` asks for more, held to
   1,000, and a `size` that is malformed, zero or absent means 100. History
   draws no `Older` link. An invisible marker after the last row starts a load
