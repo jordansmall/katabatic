@@ -3972,7 +3972,12 @@ instance to read what happened after a crash.
   one size, wide enough for the widest card's text, and shows its whole
   text: the strip wraps onto more rows in Slot order, and on a page too
   narrow for a card the text wraps inside the cards, which grow taller
-  together. Below that, on one line, is every Project with one word for its
+  together. A Slot card fades in and out as Children take and leave Slots:
+  when a Live refresh changes who holds a Slot, the old card fades out over the
+  new one as that fades in, in place over 150 milliseconds, and the strip does
+  not move. A card whose work line only changes updates in place, and the
+  page's first draw, a return to the Ledger and reduced motion draw no fade.
+  Below that, on one line, is every Project with one word for its
   state, the first that holds of
   `disabled`, `asleep`, `Paused` (followed by `until <time>`, the pause's end,
   shown as the Projects page shows times), `Held`, `Backing off`,
@@ -5283,7 +5288,10 @@ between refreshes shows without a reload, that focus on a link survives a
 timed refresh, that a refresh leaves unchanged cards and rows alone while their
 siblings change, that a Child starting or finishing inserts or removes only its
 own Running card, that a Slot taken and freed replaces only its own card, that
-a Running card whose log changes does not fade, that a Running card's link
+a Slot card crossfades in place as a Child takes or leaves its Slot while a
+change of work alone does not fade it, that nothing fades on the first draw or
+on a return to the Ledger, that with reduced motion a Slot card swaps at once,
+that a Running card whose log changes does not fade, that a Running card's link
 covers its line and not its peek, that an open Running card shows no peek
 until its logs have drawn up again, that History loads older Children as the
 reader scrolls, that a
