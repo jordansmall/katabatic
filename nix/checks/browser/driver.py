@@ -8,6 +8,7 @@ naming the fixture description.
 import fcntl
 import json
 import os
+import random
 import re
 import select
 import shutil
@@ -2665,6 +2666,272 @@ def test_taking_back_a_close_that_took_over_a_growing_open_ends_growing_on_with_
         assert f["logsOver"] is None or f["logsOver"] <= 0.5, f
     expect(section).to_have_count(1)
     assert_card_rests_open(page, errors, opened)
+
+
+SLOW_FIFTH = """() => {
+  // Every fold, grow, tabs and peek duration at five times its own in the page's style.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(`
+    section[data-fold], section[data-fold] pre[data-log], section[data-fold] ol[data-readable], section[data-fold] li[data-kind],
+    section[data-grow], section[data-grow] pre[data-log], section[data-grow] ol[data-readable], section[data-grow] li[data-kind]
+    { transition-duration: 1.3s !important; }
+    section[data-fold] .tabs, pre.peek[data-fold] { transition-duration: 0.6s !important; }
+    section[data-grow] .tabs { transition-duration: 0.8s !important; transition-delay: 0.7s !important; }`);
+  document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+}"""
+
+BURST_SAMPLER = """() => {
+  window.sampling = true;
+  window.frames = [];
+  if (!window.navigations) {
+    window.navigations = [];
+    for (const kind of ['pushState', 'replaceState']) {
+      const real = history[kind].bind(history);
+      history[kind] = (state, title, url) => {
+        if (url !== undefined && url !== null) window.navigations.push([kind, String(url)]);
+        return real(state, title, url);
+      };
+    }
+  }
+  const card = document.querySelector('section[data-part="running"] li[data-colour]');
+  const peek = card.querySelector(':scope > pre.peek');
+  const sample = () => {
+    const logs = card.querySelector('section[data-part="open-child"] pre[data-log]');
+    const bar = document.querySelector('.progress');
+    const box = (el) => el.getBoundingClientRect();
+    window.frames.push({
+      height: box(card).height,
+      logsOver: logs ? box(logs).bottom - box(card).bottom : null,
+      peekShown: !peek.hidden && getComputedStyle(peek).display !== 'none',
+      bar: bar !== null && box(bar).height > 0,
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+CLICK_RUN_LINE = """async (gaps) => {
+  for (let i = 0; i <= gaps.length; i++) {
+    document.querySelector('section[data-part="running"] a[aria-label$="Child log"]').click();
+    if (i < gaps.length) await new Promise((done) => setTimeout(done, gaps[i]));
+  }
+}"""
+
+RUN_LINE_BURSTS = [(2, [40]), (3, [150, 150]), (4, None), (5, None), (6, None), (7, None), (8, [150] * 7), (9, [40] * 8)]
+
+
+def motion_is_over(page, open_after):
+    """Waits for the card to be drawn open or closed and still, then a little longer to see it stay so."""
+    settled(
+        page,
+        f"""(() => {{
+          const logs = document.querySelector('section[data-part="open-child"] pre[data-log]');
+          const shown = {str(open_after).lower()} ? logs !== null && logs.textContent.includes('line 39') : logs === null;
+          return shown && document.querySelectorAll('[data-fold], [data-grow]').length === 0 && document.getAnimations().length === 0;
+        }})()""",
+        seconds=12,
+    )
+    page.wait_for_timeout(300)
+
+
+def assert_logs_stayed_inside_the_card(page, where):
+    frames = page.evaluate("window.frames")
+    over = [f for f in frames if f["logsOver"] is not None and f["logsOver"] > 0.5]
+    assert over == [], (where, over)
+    assert not any(f["bar"] for f in frames), where
+
+
+def assert_each_entry_is_one_committed_move(page, url, entries, where):
+    """Only opens and closes that were drawn were pushed, one after the other from the closed card, none rewritten."""
+    navigations = page.evaluate("window.navigations")
+    addresses = [address for _, address in navigations]
+    assert all(kind == "pushState" for kind, _ in navigations), (where, navigations)
+    assert addresses == ["/?open=demo-1" if i % 2 == 0 else "/" for i in range(len(addresses))], (where, addresses)
+    assert page.evaluate("history.length") - entries == len(addresses), (where, entries, addresses)
+    assert page.url == url + (addresses[-1] if addresses else "/"), (where, page.url, addresses)
+
+
+def run_line_bursts(harness, name, slow):
+    root, _ = shade_fixture(harness, name)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    peek = page.locator('section[data-part="running"] pre.peek')
+    page.goto(url + "/?open=demo-1")
+    expect(page.locator(SHADE_SECTION + " pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+    opened = card.evaluate("el => el.getBoundingClientRect().height")
+    page.goto(url + "/")
+    expect(peek).to_be_visible()
+    closed = card.evaluate("el => el.getBoundingClientRect().height")
+    assert closed + 40 < opened, (closed, opened)
+    rng = random.Random(717 + slow)
+    for count, gaps in RUN_LINE_BURSTS:
+        gaps = gaps or [rng.randint(40, 150) for _ in range(count - 1)]
+        where = (count, gaps)
+        page.goto(url + "/")
+        expect(peek).to_be_visible()
+        if slow:
+            page.evaluate(SLOW_FIFTH)
+        entries = page.evaluate("history.length")
+        page.evaluate(BURST_SAMPLER)
+        page.evaluate(CLICK_RUN_LINE, gaps)
+        motion_is_over(page, count % 2 == 1)
+        assert_logs_stayed_inside_the_card(page, where)
+        assert_each_entry_is_one_committed_move(page, url, entries, where)
+        if count % 2 == 1:
+            assert_card_rests_open(page, errors, opened)
+        else:
+            assert_card_rests_closed(page, errors, closed)
+
+        # One more click turns the Child the other way.
+        page.evaluate(BURST_SAMPLER)
+        page.locator('section[data-part="running"] a[aria-label$="Child log"]').click()
+        motion_is_over(page, count % 2 == 0)
+        assert_logs_stayed_inside_the_card(page, where)
+        assert_each_entry_is_one_committed_move(page, url, entries, where)
+        if count % 2 == 0:
+            assert_card_rests_open(page, errors, opened)
+        else:
+            assert_card_rests_closed(page, errors, closed)
+        assert not progress_bar_is_shown(page), where
+        assert errors == [], (where, errors)
+
+
+def test_a_burst_of_clicks_on_a_running_cards_run_line_leaves_it_open_or_closed_by_parity_and_one_more_turns_it(harness):
+    run_line_bursts(harness, "burst-normal", slow=0)
+
+
+def test_a_burst_of_clicks_on_a_running_cards_run_line_at_a_fifth_of_the_speed_leaves_it_open_or_closed_by_parity(harness):
+    run_line_bursts(harness, "burst-slow", slow=1)
+
+
+def test_a_double_click_on_the_close_link_leaves_the_child_closed(harness):
+    root, _ = shade_fixture(harness, "burst-close-twice")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    card = page.locator('section[data-part="running"] li[data-colour]')
+    close = f"{SHADE_SECTION} a.close"
+    for how in ("dblclick", "40ms", "40ms at a fifth of the speed"):
+        page.goto(url + "/?open=demo-1")
+        expect(page.locator(SHADE_SECTION + " pre[data-log]")).to_contain_text("line 39")
+        settled(page, STYLE_GONE)
+        entries = page.evaluate("history.length")
+        if how.endswith("speed"):
+            page.evaluate(SLOW_FIFTH)
+        page.evaluate(BURST_SAMPLER)
+        if how == "dblclick":
+            page.locator(close).dblclick()
+        else:
+            page.evaluate(
+                """async () => {
+                  const close = document.querySelector('section[data-part="open-child"] a.close');
+                  close.click();
+                  await new Promise((done) => setTimeout(done, 40));
+                  close.click();
+                }"""
+            )
+        motion_is_over(page, False)
+        assert_logs_stayed_inside_the_card(page, how)
+        closed = card.evaluate("el => el.getBoundingClientRect().height")
+        assert page.url == url + "/", (how, page.url)
+        assert page.evaluate("history.length") - entries == 1, how
+        assert_card_rests_closed(page, errors, closed)
+        assert not progress_bar_is_shown(page), how
+
+
+def test_a_double_click_on_a_history_rows_close_toggle_leaves_the_child_closed(harness):
+    # Only a Running card's toggle undoes a move; a History row's repeated click leaves its close to run.
+    root = finished_child_fixture(harness, "history-close-twice", log_text="finished line\n")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    page.goto(url + f"/?open={child_id(2)}")
+    row = 'section[data-part="history"] li.open'
+    expect(page.locator(row + " pre[data-log]")).to_contain_text("finished line")
+    settled(page, STYLE_GONE)
+    # Held, the close is still pending when the second click lands, however fast the page would draw it.
+    held = []
+    asked = re.compile(r"/api/v0/history(\?.*)?$")
+    page.route(asked, lambda route: held.append(route))
+    page.evaluate(
+        """async () => {
+          const toggle = document.querySelector('section[data-part="history"] a[aria-label="Close Child log"]');
+          toggle.click();
+          await new Promise((done) => setTimeout(done, 100));
+          toggle.click();
+        }"""
+    )
+    wait_for_held(page, held, 1)
+    for route in held:
+        route.continue_()
+    page.unroute(asked)
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+    expect(page.locator(row)).to_have_count(0)
+    assert page.url == url + "/", page.url
+    assert errors == [], errors
+
+
+def test_a_double_click_on_a_tab_link_inside_the_open_panel_ends_on_the_new_tab(harness):
+    root, _ = pass_log_fixture(harness, "tab-twice")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    errors = []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+    held = []
+    asked = re.compile(r"/api/v0/history(\?.*)?$")
+    page.goto(url + "/?open=demo-1")
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+    page.route(asked, lambda route: held.append(route))
+    page.evaluate(
+        """async () => {
+          const tab = [...document.querySelectorAll('section[data-part="open-child"] a')].find((a) => a.textContent.includes('Pass log 1'));
+          tab.click();
+          await new Promise((done) => setTimeout(done, 100));
+          tab.click();
+        }"""
+    )
+    wait_for_held(page, held, 1)
+    for route in held:
+        route.continue_()
+    page.unroute(asked)
+    expect(section.locator("pre[data-log]")).to_contain_text("pass 39")
+    assert "tab=" in page.url, page.url
+    assert errors == [], errors
+
+
+def test_a_toggle_click_after_a_fragment_move_cancelled_its_open_opens_the_child_and_is_not_read_as_an_undo(harness):
+    root, _ = shade_fixture(harness, "undo-after-fragment")
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url + "/")
+    held = []
+    asked = re.compile(r"/api/v0/history(\?.*)?$")
+    page.route(asked, lambda route: held.append(route))
+    toggle = page.locator('section[data-part="running"] a[aria-label$="Child log"]')
+
+    toggle.click()
+    wait_for_held(page, held, 1)
+    # A popstate to the page on show cancels the open's fetch and must forget its address.
+    page.evaluate("location.hash = 'x'")
+    for route in held:
+        route.continue_()
+    page.unroute(asked)
+    page.wait_for_timeout(300)
+    expect(page.locator('section[data-part="open-child"]')).to_have_count(0)
+
+    toggle.click()
+    expect(page.locator(SHADE_SECTION + " pre[data-log]")).to_contain_text("line 39")
+    assert errors == [], errors
 
 
 def test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek(harness):
@@ -6796,6 +7063,12 @@ TESTS = [
     test_closing_again_after_taking_a_close_back_restarts_it_from_where_the_reversal_has_got_to,
     test_the_same_close_asked_for_again_waits_on_the_one_under_way_and_does_not_restart_it,
     test_taking_back_a_close_that_took_over_a_growing_open_ends_growing_on_with_no_jump,
+    test_a_burst_of_clicks_on_a_running_cards_run_line_leaves_it_open_or_closed_by_parity_and_one_more_turns_it,
+    test_a_burst_of_clicks_on_a_running_cards_run_line_at_a_fifth_of_the_speed_leaves_it_open_or_closed_by_parity,
+    test_a_double_click_on_the_close_link_leaves_the_child_closed,
+    test_a_double_click_on_a_history_rows_close_toggle_leaves_the_child_closed,
+    test_a_double_click_on_a_tab_link_inside_the_open_panel_ends_on_the_new_tab,
+    test_a_toggle_click_after_a_fragment_move_cancelled_its_open_opens_the_child_and_is_not_read_as_an_undo,
 ]
 
 
