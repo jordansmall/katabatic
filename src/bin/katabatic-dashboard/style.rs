@@ -506,7 +506,7 @@ section[data-part=\"history\"] > p:first-of-type a { color: inherit;
   text-decoration: none; }
 section[data-part=\"history\"] > p:first-of-type a[href=\"/events\"] {
   color: var(--muted); }
-section[data-part=\"history\"] h3 { margin: 1.5rem 0 0.25rem; color: var(--muted);
+section[data-part=\"history\"] h3 { --heading-margin: 1.5rem 0 0.25rem; margin: var(--heading-margin); color: var(--muted);
   font-size: 0.75rem; font-weight: 600; }
 section[data-part=\"history\"] > ul { display: block; }
 section[data-part=\"history\"] > ul > li { border-bottom: 1px solid var(--hairline); color: var(--text); }
@@ -752,6 +752,33 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   }
   section[data-part=\"running\"] > ul > li[data-fade=\"out\"] { overflow: hidden;
     animation: fade-out 0.15s ease-in forwards, card-close 0.2s ease-out 0.15s forwards; }
+  /* History's rows and day headings open and close the same way. The row is content-box with no padding, so its
+     height is all there is to grow; its hairline is drawn at 1px even at zero height, so its margin takes it back. */
+  @keyframes row-open {
+    from { height: 0; margin-bottom: -1px; }
+    to { height: var(--card-height); margin-bottom: 0; }
+  }
+  @keyframes row-close {
+    from { height: var(--card-height); margin-bottom: 0; }
+    to { height: 0; margin-bottom: -1px; }
+  }
+  /* A day's heading arrives with its first row, margins included, so the earlier days slide down as one. */
+  @keyframes heading-open {
+    from { height: 0; margin: 0 0 0; }
+    to { height: var(--card-height); margin: var(--heading-margin); }
+  }
+  @keyframes heading-close {
+    from { height: var(--card-height); margin: var(--heading-margin); }
+    to { height: 0; margin: 0 0 0; }
+  }
+  section[data-part=\"history\"] > ul > li[data-fade=\"in\"] { overflow: hidden;
+    animation: fade-in 0.15s ease-out, row-open 0.2s ease-out; }
+  section[data-part=\"history\"] h3[data-fade=\"in\"] { overflow: hidden;
+    animation: fade-in 0.15s ease-out, heading-open 0.2s ease-out; }
+  section[data-part=\"history\"] > ul > li[data-fade=\"out\"] { overflow: hidden;
+    animation: fade-out 0.15s ease-in forwards, row-close 0.2s ease-out 0.15s forwards; }
+  section[data-part=\"history\"] h3[data-fade=\"out\"] { overflow: hidden;
+    animation: fade-out 0.15s ease-in forwards, heading-close 0.2s ease-out 0.15s forwards; }
   @keyframes progress-pulse { from { opacity: 0.3; } }
   .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
@@ -826,6 +853,58 @@ mod tests {
                 found.contains(&selector.as_str()),
                 "no animation on {selector}"
             );
+        }
+    }
+
+    #[test]
+    fn history_rows_and_day_headings_open_and_close_under_the_motion_check() {
+        let motion = STYLE
+            .rfind("@media (prefers-reduced-motion: no-preference) {\n  @keyframes fade-in")
+            .expect("the fade block");
+        let block = &STYLE[motion..];
+        let rule = |head: &str| {
+            let start = block.find(head).unwrap_or_else(|| panic!("{head}"));
+            // A keyframes rule holds two blocks, so it ends at its own closing brace.
+            let end = if head.starts_with("@keyframes") {
+                "\n  }"
+            } else {
+                "}"
+            };
+            block[start..].split(end).next().unwrap()
+        };
+        for (part, open, close) in [
+            ("> ul > li", "row-open", "row-close"),
+            ("h3", "heading-open", "heading-close"),
+        ] {
+            let selector = format!("section[data-part=\"history\"] {part}[data-fade=");
+            let arrive = rule(&format!("{selector}\"in\"]"));
+            assert!(arrive.contains("overflow: hidden"), "{arrive}");
+            assert!(
+                arrive.contains(&format!(
+                    "animation: fade-in 0.15s ease-out, {open} 0.2s ease-out;"
+                )),
+                "{arrive}"
+            );
+            let leave = rule(&format!("{selector}\"out\"]"));
+            assert!(leave.contains("overflow: hidden"), "{leave}");
+            assert!(
+                leave.contains(&format!(
+                    "animation: fade-out 0.15s ease-in forwards, {close} 0.2s ease-out 0.15s forwards;"
+                )),
+                "{leave}"
+            );
+            for name in [open, close] {
+                let frames = rule(&format!("@keyframes {name} {{"));
+                assert!(frames.contains("var(--card-height)"), "{frames}");
+                assert!(frames.contains("height: 0"), "{frames}");
+            }
+        }
+        // The row's hairline draws at 1px even at zero height, so its margin takes it back.
+        assert!(rule("@keyframes row-open {").contains("margin-bottom: -1px"));
+        assert!(rule("@keyframes row-close {").contains("margin-bottom: -1px"));
+        // The heading's margins close with its height.
+        for name in ["heading-open", "heading-close"] {
+            assert!(rule(&format!("@keyframes {name} {{")).contains("margin: 0 0 0"));
         }
     }
 
