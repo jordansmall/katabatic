@@ -76,20 +76,38 @@ function Facts({ view, all = false }: { view: ChildView; all?: boolean }) {
 
 // ---- A: inline, leading the open shade ----
 
-/** What A puts at the top of the open section, above the log tabs. */
-export function InlineLead({ view, id }: { view: ChildView | null; id: string | null }) {
+/** A History row already says these, besides the Project, Kind and Issue. */
+const ROW_SAYS = new Set([...SAID, 'Duration', 'Pull request']);
+const empty = (fact: ChildFact): boolean => fact.text === 'none' || fact.text === 'unknown';
+
+/**
+ * What A puts at the top of the open section, above the log tabs. A running card's line already says all a running
+ * Child has (Outcome, Note, Why, Ended and PR only come with its end), so it gets the link alone.
+ */
+export function InlineLead({ view, id, running = false }: { view: ChildView | null; id: string | null; running?: boolean }) {
   if (view === null) return null;
+  const facts = running ? [] : view.facts.filter((fact) => !ROW_SAYS.has(fact.label) && !empty(fact));
+  const link =
+    id === null ? null : (
+      <a href={childPageHref(id)} class="proto-full">
+        Child page →
+      </a>
+    );
+  if (running) return <div class="proto-inline proto-inline-bare">{link}</div>;
   return (
     <div class="proto-inline">
       <div class="proto-inline-head">
         <span>{view.title}</span>
-        {id !== null && (
-          <a href={childPageHref(id)} class="proto-full">
-            Child page →
-          </a>
-        )}
+        {link}
       </div>
-      <Facts view={view} />
+      <dl class="proto-facts">
+        {facts.map((fact) => (
+          <div key={fact.label}>
+            <dt>{fact.label}</dt>
+            <FactValue fact={fact} />
+          </div>
+        ))}
+      </dl>
       {view.imageBuilds !== null && <ImageBuildsPanel page={{ kind: 'view', view }} />}
     </div>
   );

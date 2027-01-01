@@ -285,7 +285,7 @@ function Card({ card, requests, logs, page }: { card: RunningCard; requests: Req
       {abort.mark}
       {abort.dialog}
       {card.log?.shown === true && logs !== null && variant() !== 'B' && (
-        <LogsPanel logs={logs} lead={variant() === 'A' ? <InlineLead view={page?.openView ?? null} id={page?.openId ?? null} /> : undefined} />
+        <LogsPanel logs={logs} lead={variant() === 'A' ? <InlineLead view={page?.openView ?? null} id={page?.openId ?? null} running /> : undefined} />
       )}
     </li>
   );

@@ -722,6 +722,7 @@ section[data-part=\"running\"] > ul > li.proto-selected { box-shadow: 0 0 0 2px 
 .proto-inline-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem;
   margin-bottom: 0.5rem; font-size: 0.8125rem; font-weight: 600; }
 .proto-full { font-size: 0.8125rem; font-weight: 400; white-space: nowrap; }
+.proto-inline-bare { display: flex; justify-content: flex-end; padding: 0.5rem 0 0; margin: 0; border: 0; }
 .proto-inline section h2, .proto-drawer > section:not([data-part]) h2, .proto-hover section h2 {
   margin: 0 0 0.25rem; color: var(--muted); font-size: 0.6875rem; font-weight: 400;
   letter-spacing: 0.06em; text-transform: uppercase; }
