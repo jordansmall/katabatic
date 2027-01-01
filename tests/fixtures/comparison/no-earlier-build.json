@@ -4,7 +4,7 @@
   "katabatic": {
     "spindriftVersion": {
       "old": null,
-      "new": "0.40.2"
+      "new": "0.40.3"
     },
     "revision": {
       "old": null,
@@ -217,7 +217,7 @@
       },
       "consumerSpindriftVersion": {
         "old": null,
-        "new": "0.40.1"
+        "new": "0.40.2"
       },
       "host": [
         {
@@ -873,7 +873,7 @@
       },
       "consumerSpindriftVersion": {
         "old": null,
-        "new": "0.40.1"
+        "new": "0.40.2"
       },
       "host": [
         {
@@ -1551,7 +1551,7 @@
       },
       "consumerSpindriftVersion": {
         "old": null,
-        "new": "0.40.1"
+        "new": "0.40.2"
       },
       "host": [
         {

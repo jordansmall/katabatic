@@ -976,7 +976,7 @@ impl Build {
             "katabatic": program,
             "projects": { self.project: {
                 "awakeWindow": [],
-                "consumerSpindriftVersion": "0.40.1",
+                "consumerSpindriftVersion": "0.40.2",
                 "cap": null,
                 "credentials": if needs_credential { rules.iter().map(|any_of| json!({ "anyOf": any_of })).collect() } else { vec![] },
                 "driver": "claude",
@@ -995,11 +995,11 @@ impl Build {
                 "runtime": "bwrap",
                 "runtimeProgram": program,
                 "settings": {},
-                "spindriftVersion": "0.40.1",
+                "spindriftVersion": "0.40.2",
                 "weight": 1,
             }},
             "revision": self.revision,
-            "spindriftVersion": "0.40.1",
+            "spindriftVersion": "0.40.2",
         });
         for (name, shares_scope, acct, tracker) in [
             (
@@ -3617,7 +3617,7 @@ fn child_started_carries_the_projects_pin_and_version_and_the_configurations_rev
         started["pin"], "0123456789abcdef0123456789abcdef01234567",
         "{started:?}"
     );
-    assert_eq!(started["spindriftVersion"], "0.40.1", "{started:?}");
+    assert_eq!(started["spindriftVersion"], "0.40.2", "{started:?}");
     assert_eq!(started["configurationRevision"], revision, "{started:?}");
     assert_eq!(started["modelAccount"], "team-a", "{started:?}");
     assert!(
@@ -5624,7 +5624,7 @@ fn the_status_file_shows_a_running_child_and_its_busy_slot_and_none_once_the_run
     });
     assert_eq!(status["schema"], 1, "{status}");
     assert_eq!(
-        status["katabatic"]["spindriftVersion"], "0.40.1",
+        status["katabatic"]["spindriftVersion"], "0.40.2",
         "{status}"
     );
     assert_eq!(status["katabatic"]["configurationRevision"], revision);
@@ -5637,7 +5637,7 @@ fn the_status_file_shows_a_running_child_and_its_busy_slot_and_none_once_the_run
         child["pin"], "0123456789abcdef0123456789abcdef01234567",
         "{status}"
     );
-    assert_eq!(child["spindriftVersion"], "0.40.1", "{status}");
+    assert_eq!(child["spindriftVersion"], "0.40.2", "{status}");
     assert_eq!(child["configurationRevision"], revision, "{status}");
     let busy: Vec<&Value> = status["pool"]["slots"]
         .as_array()
@@ -5653,7 +5653,7 @@ fn the_status_file_shows_a_running_child_and_its_busy_slot_and_none_once_the_run
     assert_eq!(demo["name"], "demo", "{status}");
     assert_eq!(demo["enabled"], true, "{status}");
     assert_eq!(demo["running"], 1, "{status}");
-    assert_eq!(demo["spindriftVersion"], "0.40.1", "{status}");
+    assert_eq!(demo["spindriftVersion"], "0.40.2", "{status}");
 
     run.release();
     run.signal_program("TERM");
