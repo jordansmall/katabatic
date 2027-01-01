@@ -8,7 +8,7 @@ import type { Explanation } from '../meaning/chrome.ts';
 import type { ChildLogs } from '../meaning/child.ts';
 import { holderChanged, type ProjectLine, type RunningCard, type SlotItem, type UsageBar } from '../meaning/ledger.ts';
 import type { LedgerPage } from '../view.ts';
-import { arrivals, arrive } from './arrival.ts';
+import { arrivals, arrive, type Held, hold, leave } from './arrival.ts';
 import { LogsPanel } from './child.tsx';
 import { ExternalLink } from './links.tsx';
 import type { RequestsView } from './projects.tsx';
@@ -318,11 +318,20 @@ function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: Co
   };
 }
 
-function Card({ card, requests, logs, fresh }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null; fresh: boolean }) {
+function Card({ card, requests, logs, fresh, leaving, onGone }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null; fresh: boolean; leaving: boolean; onGone: () => void }) {
   const item = useRef<HTMLLIElement>(null);
-  // Only the draw that adds the card arrives it: `fresh` is read on mounting, and a later draw of it is an update.
+  // Only the draw that adds the card arrives it, and only the one that keeps it leaving starts the leave: both are read on mounting, and a later draw of the card is an update.
   useLayoutEffect(() => {
-    if (fresh && item.current !== null) arrive(item.current);
+    if (item.current === null) return;
+    if (!leaving) {
+      if (fresh) arrive(item.current);
+      return;
+    }
+    let kept = true;
+    void leave(item.current).then(() => kept && onGone());
+    return () => {
+      kept = false;
+    };
   }, []);
   const abort = useAbort(card, requests);
   const line = <RunLine card={card} abort={abort.glyph} />;
@@ -345,7 +354,7 @@ function Card({ card, requests, logs, fresh }: { card: RunningCard; requests: Re
   // read twice. `logs` and the old query last through the fold-up, so it shows again after it.
   const opened = card.log?.shown === true && logs !== null;
   return (
-    <li ref={item} data-key={card.key ?? undefined} data-colour={card.project.colour}>
+    <li ref={item} data-key={card.key ?? undefined} data-colour={card.project.colour} inert={leaving} aria-hidden={leaving ? 'true' : undefined}>
       {body}
       {card.peek !== null && <pre class="peek" hidden={opened}>{card.peek}</pre>}
       {opened && <LogsPanel logs={logs} />}
@@ -356,16 +365,36 @@ function Card({ card, requests, logs, fresh }: { card: RunningCard; requests: Re
 }
 
 export function RunningPanel({ page, requests }: { page: LedgerPage | null; requests: RequestsView | null }) {
-  // The keys the last draw with a status held; `null` until then, so that a first draw, or the Ledger come to from another page, arrives nothing.
+  // The keys the last draw with a status held. `null` until a draw with a status, and again while the status
+  // is missing, so that a first draw, a Ledger come to from another page, or a section back from a gap
+  // arrives nothing.
   const drawn = useRef<ReadonlySet<string> | null>(null);
+  // The cards the last such draw put in the list, those leaving among them, which stay until their motion is over.
+  const shown = useRef<Held<RunningCard>[]>([]);
+  const [, redraw] = useState(0);
   const status = statusOf(page);
   const keys = status?.running.cards.map((card, at) => card.key ?? `#${at}`) ?? [];
   const fresh = arrivals(drawn.current, keys);
+  const logs = page?.open ?? null;
+  const motion = !matchMedia('(prefers-reduced-motion: reduce)').matches;
+  const held =
+    status === null || status.running.empty !== null
+      ? []
+      : hold(
+          shown.current,
+          status.running.cards.map((card, at) => ({ key: keys[at], card, opened: card.log?.shown === true && logs !== null })),
+          motion,
+        );
   useLayoutEffect(() => {
-    if (status !== null) drawn.current = new Set(keys);
+    drawn.current = status === null ? null : new Set(keys);
+    shown.current = held;
   });
   if (status === null) return null;
-  const { cards, empty, unavailable } = status.running;
+  const { empty, unavailable } = status.running;
+  const gone = (id: string): void => {
+    shown.current = shown.current.filter((h) => h.id !== id);
+    redraw((n) => n + 1);
+  };
   return (
     <section aria-labelledby="running-heading" data-part="running">
       <h2 id="running-heading">Running</h2>
@@ -374,8 +403,8 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
       ) : (
         <>
           <ul>
-            {cards.map((card, at) => (
-              <Card key={keys[at]} card={card} requests={requests} logs={page?.open ?? null} fresh={fresh.has(keys[at])} />
+            {held.map((h) => (
+              <Card key={h.id} card={h.card} requests={requests} logs={logs} fresh={fresh.has(h.key)} leaving={h.leaving} onGone={() => gone(h.id)} />
             ))}
           </ul>
           {unavailable !== null && <Explained explanation={unavailable} />}
@@ -384,4 +413,3 @@ export function RunningPanel({ page, requests }: { page: LedgerPage | null; requ
     </section>
   );
 }
-

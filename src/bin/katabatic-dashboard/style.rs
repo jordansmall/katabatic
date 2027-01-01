@@ -744,6 +744,13 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   }
   section[data-part=\"running\"] > ul > li[data-fade=\"in\"] { overflow: hidden;
     animation: fade-in 0.15s ease-out, card-open 0.2s ease-out; }
+  /* A leaving card fades where it is, and only then closes its height, border and gap, so the cards below move up once. */
+  @keyframes card-close {
+    from { height: var(--card-height); border-width: 1px; margin-bottom: 0; }
+    to { height: 0; border-width: 0; margin-bottom: calc(-1 * var(--card-gap)); }
+  }
+  section[data-part=\"running\"] > ul > li[data-fade=\"out\"] { overflow: hidden;
+    animation: fade-out 0.15s ease-in forwards, card-close 0.2s ease-out 0.15s forwards; }
   @keyframes progress-pulse { from { opacity: 0.3; } }
   .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
