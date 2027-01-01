@@ -14,8 +14,8 @@ const answering = (status: number, body: unknown): Fetch => async () => ({ statu
 test('the feed asks for the page own parameters and for nothing else', () => {
   assert.equal(feedUrl(parseQuery('')), '/api/v0/events');
   assert.equal(
-    feedUrl(parseQuery('?look=nord&theme=dark&tz=60&project=a&kind=b&routine=1&before=x&size=5&live=off')),
-    '/api/v0/events?project=a&kind=b&routine=1&before=x&size=5',
+    feedUrl(parseQuery('?look=nord&theme=dark&tz=60&project=a&kind=b&routine=1&before=x&through=y&size=5&live=off')),
+    '/api/v0/events?project=a&kind=b&routine=1&before=x&through=y&size=5',
   );
   // As received: nothing is decoded or re-encoded on the way.
   assert.equal(feedUrl(parseQuery('?project=%zz&size')), '/api/v0/events?project=%zz&size');
