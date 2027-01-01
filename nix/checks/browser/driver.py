@@ -5712,11 +5712,13 @@ def sample_ledger(page):
             const box = el.getBoundingClientRect();
             return {
                 key: el.dataset.key, tag: el.localName, top: box.top, height: box.height, text: el.textContent,
-                opacity: parseFloat(getComputedStyle(el).opacity),
+                opacity: parseFloat(getComputedStyle(el).opacity), inert: el.inert,
+                logs: el.querySelector('section[data-part="open-child"] pre[data-log]')?.textContent ?? null,
             };
         };
         const sample = () => {
             window.__ledger.push({
+                sentences: [...document.querySelectorAll('section[data-part="history"] > p')].map((p) => p.textContent),
                 running: [...document.querySelectorAll('section[data-part="running"] > ul > li')].map(measure),
                 history: [...document.querySelectorAll('section[data-part="history"] > h3, section[data-part="history"] > ul > li')].map(measure),
             });
@@ -5799,6 +5801,298 @@ def test_a_child_that_finishes_in_a_live_refresh_fades_in_and_opens_its_history_
     seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
     assert seen == [("demo-2", "fade-in"), ("demo-2", "row-open")], seen
 
+
+def ledger_item(items, key):
+    return next((c for c in items if c["key"] == key), None)
+
+
+def ledger_run(frames, key):
+    """The frames, each with the History item `key` as drawn in it, that hold that item."""
+    return [(f, c) for f in frames if (c := ledger_item(f["history"], key)) is not None]
+
+
+def assert_arrives(mine):
+    """A History item's run of frames from its arrival: it fades in and opens, neither going back."""
+    assert len(mine) >= 5, f"{len(mine)} frames with the arriving item"
+    opacities = [c["opacity"] for _, c in mine]
+    heights = [c["height"] for _, c in mine]
+    assert opacities[0] < 0.5 and opacities[-1] == 1, opacities
+    assert opacities == sorted(opacities) and any(0 < o < 1 for o in opacities), opacities
+    assert heights[0] < 0.4 * heights[-1] and heights == sorted(heights), heights
+
+
+def assert_leaves(mine):
+    """A History item's run of frames until it is removed: it fades where it is at the height it had, its text
+    unchanged, and only then does its height close."""
+    assert len(mine) >= 10, f"{len(mine)} frames with the leaving item"
+    opacities = [c["opacity"] for _, c in mine]
+    heights = [c["height"] for _, c in mine]
+    assert opacities[0] == 1 and opacities[-1] == 0, opacities
+    assert opacities == sorted(opacities, reverse=True) and any(0 < o < 1 for o in opacities), opacities
+    assert heights == sorted(heights, reverse=True) and heights[-1] < 0.1 * heights[0], heights
+    assert all(h == heights[0] for h, o in zip(heights, opacities) if o > 0.05), heights
+    assert any(0 < h < heights[0] for h in heights), heights
+    assert len({c["text"] for _, c in mine}) == 1, {c["text"] for _, c in mine}
+
+
+def carried_by(mine, below):
+    """How far `below`, an item under the one whose frames are `mine`, is from where it was in the first of them, frame by frame."""
+    start = ledger_item(mine[0][0]["history"], below)["top"]
+    return [ledger_item(frame["history"], below)["top"] - start for frame, _ in mine]
+
+
+def assert_moves_smoothly(steps, away):
+    """`steps` go the way `away` says (+1 down, -1 up) in the end, never back, and no frame takes half of all of it."""
+    total = abs(steps[-1])
+    assert total > 20, steps
+    assert all(away * (b - a) >= -0.5 for a, b in zip(steps, steps[1:])), steps
+    assert max(abs(b - a) for a, b in zip(steps, steps[1:])) < 0.5 * total, steps
+
+
+def assert_removal_is_not_a_step(frames, mine, below):
+    """The first frame without the item holds `below` where the last frame with it did, give or take the last step."""
+    key = mine[-1][1]["key"]
+    gone = next(f for f in frames[frames.index(mine[-1][0]) + 1 :] if ledger_item(f["history"], key) is None)
+    last = abs(ledger_item(mine[-1][0]["history"], below)["top"] - ledger_item(mine[-2][0]["history"], below)["top"])
+    step = abs(ledger_item(gone["history"], below)["top"] - ledger_item(mine[-1][0]["history"], below)["top"])
+    assert step <= max(1, last) + 0.5, (step, last)
+
+
+def ended_child(root, number, day, **columns):
+    """An ended Child numbered `number` that began at 01:00 UTC on `day` (a date) and ended half an hour on."""
+    root.insert_child(
+        id=child_id(number), number=number, project="demo", kind="issue", slot=0, state="ended",
+        started_at=f"{day}T01:00:00Z", ended_at=f"{day}T01:30:00Z", outcome="complete", **columns,
+    )
+
+
+def headings_in(frame):
+    return [c["key"] for c in frame["history"] if c["tag"] == "h3"]
+
+
+def test_a_row_arriving_as_the_first_of_a_new_day_brings_its_heading_in_and_the_earlier_days_slide_down_together(harness):
+    root = harness.state_root("history-new-day")
+    seeded_history(root, 3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+
+    ended_child(root, 4, "2026-01-03")
+    expect(rows).to_have_count(4, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    new_day, earlier = headings_in(frames[-1])
+    new_row, earlier_row = child_id(4), child_id(3)
+    assert_arrives(ledger_run(frames, new_row))
+    assert_arrives(ledger_run(frames, new_day))
+
+    # The heading and the row come in over the same frames, and the earlier day, heading and rows together, goes down with both.
+    mine = ledger_run(frames, new_row)
+    both = [ledger_item(f["history"], new_day) for f, _ in mine]
+    assert both[0]["opacity"] < 0.5 and both[0]["height"] < 0.4 * both[-1]["height"], both
+    heading_down = carried_by(mine, earlier)
+    assert_moves_smoothly(heading_down, 1)
+    assert [round(b - a, 1) for a, b in zip(heading_down, carried_by(mine, earlier_row))] == [0] * len(mine), (
+        heading_down, carried_by(mine, earlier_row),
+    )
+    # It goes down by the whole of the heading's and the row's new space.
+    assert heading_down[-1] > both[-1]["height"] + mine[-1][1]["height"], (heading_down[-1], both[-1], mine[-1][1])
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == sorted([(new_day, "fade-in"), (new_day, "heading-open"), (new_row, "fade-in"), (new_row, "row-open")]), seen
+
+
+def delete_child(root, id):
+    root.events.execute("DELETE FROM children WHERE id = ?", (id,))
+
+
+def test_a_row_a_refresh_drops_fades_out_and_then_closes_with_no_step_when_it_is_removed(harness):
+    root = harness.state_root("history-row-leaves")
+    seeded_history(root, 3)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(3)
+
+    # The middle row goes: the Child's record is removed from the Events database.
+    delete_child(root, child_id(2))
+    expect(rows).to_have_count(2, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    leaving, above, below = child_id(2), child_id(3), child_id(1)
+    mine = ledger_run(frames, leaving)
+    assert_leaves(mine)
+    # The row below is carried up by the row's whole space, the one above stays, and the frame that removes it moves nothing.
+    steps = carried_by(mine, below)
+    assert_moves_smoothly(steps, -1)
+    assert -steps[-1] > 0.9 * mine[0][1]["height"], (steps[-1], mine[0][1])
+    assert carried_by(mine, above) == [0] * len(mine)
+    assert_removal_is_not_a_step(frames, mine, below)
+    assert headings_in(frames[-1]) == headings_in(mine[0][0]) and len(headings_in(frames[-1])) == 1
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == [(leaving, "fade-out"), (leaving, "row-close")], seen
+
+
+def test_a_day_a_refresh_leaves_empty_loses_its_heading_as_its_last_row_leaves(harness):
+    root = harness.state_root("history-day-leaves")
+    seeded_history(root, 3)
+    ended_child(root, 4, "2026-01-03")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(4)
+
+    delete_child(root, child_id(4))
+    expect(rows).to_have_count(3, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    earlier = headings_in(frames[-1])[0]
+    day = next(k for k in headings_in(ledger_run(frames, child_id(4))[0][0]) if k != earlier)
+    leaving = child_id(4)
+    assert_leaves(ledger_run(frames, leaving))
+    assert_leaves(ledger_run(frames, day))
+    # The earlier day, its heading and rows together, is carried up by the heading's space and the row's, smoothly.
+    mine = ledger_run(frames, leaving)
+    steps = carried_by(mine, earlier)
+    assert_moves_smoothly(steps, -1)
+    assert [round(a - b, 1) for a, b in zip(steps, carried_by(mine, child_id(3)))] == [0] * len(mine)
+    first = ledger_run(frames, day)[0][1]
+    assert -steps[-1] > first["height"] + mine[0][1]["height"], (steps[-1], first, mine[0][1])
+    assert_removal_is_not_a_step(frames, mine, earlier)
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == sorted([(day, "fade-out"), (day, "heading-close"), (leaving, "fade-out"), (leaving, "row-close")]), seen
+
+
+def test_a_leaving_history_row_and_day_heading_take_no_clicks_and_are_hidden_from_assistive_technology(harness):
+    root = linked_history(harness, "history-leave-inert", 3)
+    ended_child(root, 4, "2026-01-03", child_log=str(root.write_log("finished-4.log", "line of 4\n")))
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    page.goto(url + "/")
+    history = page.locator('section[data-part="history"]')
+    rows = history.locator("> ul > li")
+    expect(rows).to_have_count(4)
+    expect(history.get_by_role("heading", level=3)).to_have_count(2)
+    # A leave takes 350 ms; slowed, there is time to try the row.
+    page.evaluate(
+        """() => {
+            const sheet = new CSSStyleSheet();
+            sheet.replaceSync('section[data-part="history"] [data-fade="out"] { animation-duration: 4s !important; }');
+            document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];
+        }"""
+    )
+    before = page.url
+    delete_child(root, child_id(4))
+    leaving = history.locator('li[data-fade="out"]')
+    expect(leaving).to_have_count(1, timeout=10_000)
+    day = history.locator('h3[data-fade="out"]')
+    expect(day).to_have_count(1)
+
+    for item in (leaving, day):
+        expect(item).to_have_attribute("inert", "")
+        expect(item).to_have_attribute("aria-hidden", "true")
+    assert leaving.get_by_role("link").count() == 0
+    assert history.get_by_role("heading", level=3).count() == 1
+    assert history.get_by_role("link", name=re.compile("4")).count() == 0
+    for target in (leaving.locator("a[data-open]"), leaving):
+        box = target.bounding_box()
+        page.mouse.click(box["x"] + box["width"] / 2, box["y"] + box["height"] / 2)
+    page.wait_for_timeout(300)
+    assert page.url == before, page.url
+    assert page.locator('section[data-part="open-child"]').count() == 0
+
+    expect(rows).to_have_count(3, timeout=15_000)
+    expect(history.locator("h3")).to_have_count(1)
+
+
+def test_the_first_row_at_all_replaces_the_none_yet_sentence_as_its_row_and_day_arrive(harness):
+    root = harness.state_root("history-first-row")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/")
+    sentence = page.locator('section[data-part="history"] > p', has_text="No Child has finished yet.")
+    expect(sentence).to_have_count(1)
+
+    ended_child(root, 1, "2026-01-03")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(1, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    said = [bool(any("No Child has finished yet." in s for s in f["sentences"])) for f in frames]
+    shown = [bool(f["history"]) for f in frames]
+    assert any(said) and any(shown)
+    # The sentence goes in the draw the row and its day come in, so that no frame holds both or neither between.
+    last = max(i for i, s in enumerate(said) if s)
+    assert not any(said[i] and shown[i] for i in range(len(frames))), "both at once"
+    assert shown[last + 1] and all(shown[last + 1 :]), (last, shown[last - 1 :])
+    assert_arrives(ledger_run(frames, child_id(1)))
+    day = headings_in(frames[-1])[0]
+    assert_arrives(ledger_run(frames, day))
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "history")
+    assert seen == sorted([(day, "fade-in"), (day, "heading-open"), (child_id(1), "fade-in"), (child_id(1), "row-open")]), seen
+
+
+def test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_with_its_logs_open(harness):
+    root = harness.state_root("history-open-arrives")
+    seeded_history(root, 2)
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=9, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    running = {"slot": 0, "project": "demo", "child": 9, "started": "2026-01-02T01:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 9)}, children=[running])
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False, timezone_id="UTC")
+    sample_ledger(page)
+    record_fades(page)
+    page.goto(url + "/?open=demo-1")
+    expect(page.locator('section[data-part="running"] pre[data-log]')).to_contain_text("first line")
+    rows = page.locator('section[data-part="history"] > ul > li')
+    expect(rows).to_have_count(2)
+
+    def finish():
+        root.end_child("demo-1", state="ended", ended_at="2026-01-02T03:30:00Z", outcome="complete")
+        root.write_status(size=2)
+
+    in_one_live_round(page, finish)
+    expect(rows).to_have_count(3, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = ledger_frames(page)
+    mine = ledger_run(frames, "demo-1")
+    assert len(mine) >= 5
+    # From its first frame it is whole: full, with its logs panel drawn, and neither opening nor fading. The log's own text
+    # lands a frame on, as it does wherever a panel is opened, and is the only thing that adds to the row's height.
+    assert {c["opacity"] for _, c in mine} == {1}, [c["opacity"] for _, c in mine]
+    assert mine[0][1]["logs"] is not None and "first line" in mine[-1][1]["logs"], (mine[0][1]["logs"], mine[-1][1]["logs"])
+    heights = [c["height"] for _, c in mine]
+    assert heights == sorted(heights) and len(set(heights)) <= 2, heights
+    # The day's heading, new with the row, comes at once too.
+    day = headings_in(mine[0][0])[0]
+    assert {(c["opacity"], c["height"]) for _, c in ledger_run(frames, day)} == {(1, ledger_run(frames, day)[0][1]["height"])}
+
+    assert [f for f in fades(page) if f["part"] == "history"] == []
+    expect(rows.first.locator('section[data-part="open-child"] pre[data-log]')).to_contain_text("first line")
 
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
@@ -5976,6 +6270,12 @@ TESTS = [
     test_a_child_that_finishes_in_a_live_refresh_fades_in_and_opens_its_history_row_as_its_running_card_leaves,
     test_running_cards_drawn_on_load_and_on_coming_back_from_events_do_not_fade_or_slide,
     test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_slide,
+    test_a_row_arriving_as_the_first_of_a_new_day_brings_its_heading_in_and_the_earlier_days_slide_down_together,
+    test_a_row_a_refresh_drops_fades_out_and_then_closes_with_no_step_when_it_is_removed,
+    test_a_day_a_refresh_leaves_empty_loses_its_heading_as_its_last_row_leaves,
+    test_a_leaving_history_row_and_day_heading_take_no_clicks_and_are_hidden_from_assistive_technology,
+    test_the_first_row_at_all_replaces_the_none_yet_sentence_as_its_row_and_day_arrive,
+    test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_with_its_logs_open,
 ]
 
 
