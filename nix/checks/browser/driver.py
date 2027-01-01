@@ -159,8 +159,10 @@ class StateRoot:
 
 
 class Harness:
-    def __init__(self, browser, program, scratch):
+    def __init__(self, browser, program, scratch, launch=None):
         self.browser = browser
+        self.launch = launch
+        self.extra_browsers = []
         self.program = program
         self.scratch = Path(scratch)
         self.processes = []
@@ -214,10 +216,15 @@ class Harness:
         """Starts the Dashboard with the Project actions on; `/` is the app's, as with them off."""
         return self.serve(state_root, self.applied_build(state_root))
 
-    def page(self, width, reduced_motion=True, timezone_id=None):
+    def page(self, width, reduced_motion=True, timezone_id=None, scrollbars=False):
         """A page in a fresh context. It stays visible, as the Ledger pauses refreshes while hidden.
-        `timezone_id` is the browser's time zone, an IANA name; the machine's when absent."""
-        context = self.browser.new_context(
+        `timezone_id` is the browser's time zone, an IANA name; the machine's when absent. Playwright hides the
+        scrollbars by default; with `scrollbars` the page is in a browser of its own that shows them."""
+        browser = self.browser
+        if scrollbars:
+            browser = self.launch(ignore_default_args=["--hide-scrollbars"])
+            self.extra_browsers.append(browser)
+        context = browser.new_context(
             viewport={"width": width, "height": 700},
             reduced_motion="reduce" if reduced_motion else "no-preference",
             timezone_id=timezone_id,
@@ -229,6 +236,8 @@ class Harness:
         # Each context keeps its renderer processes; left open, the run runs out of processes once the suite grows.
         for context in self.contexts:
             context.close()
+        for browser in self.extra_browsers:
+            browser.close()
         for process in self.processes:
             process.terminate()
             process.wait()
@@ -778,12 +787,12 @@ def test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries
 CHILD = "01968a3c-0000-7000-8000-000000000001"
 
 
-def abortable_running_child(harness, name):
+def abortable_running_child(harness, name, text="first line\n"):
     """A Running card whose Abort is offered: actions on, and the State root's lock held, as Katabatic
     holds it. Returns (root, log, url, lock); the lock lasts as long as `lock` is open."""
     root = harness.state_root(name)
     description = harness.applied_build(root)
-    log = root.write_log("demo-1.log", "first line\n")
+    log = root.write_log("demo-1.log", text)
     root.insert_child(
         id=CHILD, number=1, project="demo", kind="issue", slot=0, state="running",
         started_at="2026-01-02T01:00:00Z", child_log=str(log),
@@ -1651,9 +1660,16 @@ FRAME_HEIGHTS = """() => {
   window.sampling = true;
   const card = document.querySelector('section[data-part="running"] li[data-colour]');
   const sample = () => {
+    const panel = card.querySelector('section[data-part="open-child"]');
+    const peek = card.querySelector(':scope > pre.peek');
+    const drawn = (el) => el === null ? null : { display: getComputedStyle(el).display, opacity: Number(getComputedStyle(el).opacity) };
     window.frames.push({
       height: card.getBoundingClientRect().height,
-      logs: card.querySelector('section[data-part="open-child"]') !== null,
+      bottom: card.getBoundingClientRect().bottom,
+      mark: card.querySelector(':scope > .request-mark')?.getBoundingClientRect().top ?? null,
+      logs: panel !== null,
+      panel: drawn(panel),
+      peek: drawn(peek),
     });
     if (window.sampling) requestAnimationFrame(sample);
   };
@@ -1661,18 +1677,39 @@ FRAME_HEIGHTS = """() => {
 }"""
 
 
-def card_height_while_closing(harness, name, closer):
-    """Opens the shade fixture's Child, closes it with `closer`, and returns the card's height at every frame of the
-    close with the closed card's own height, measured after."""
-    root, _ = shade_fixture(harness, name)
+def pass_log_fixture(harness, name):
+    """The shade fixture's running Child with a second tab, a Pass log whose lines are not the Child log's."""
+    root = harness.state_root(name)
+    log = root.write_log("demo-1.log", "".join(f"line {n}\n" for n in range(40)))
+    other = root.write_log("demo-1-pass-1.log", "".join(f"pass {n}\n" for n in range(40)))
+    running_child(root, child_log=str(log), pass_logs=json.dumps([str(other)]))
+    running = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    return root, log
+
+
+def open_fixture(harness, name, other_tab=False, reduced_motion=False):
+    """Opens the shade fixture's Child and returns the page and its settled Panel. With `other_tab` the Pass log is
+    the tab shown, whose last lines are not the peek's."""
+    root, _ = pass_log_fixture(harness, name) if other_tab else shade_fixture(harness, name)
     url = harness.serve(root)
-    page = harness.page(width=800, reduced_motion=False)
+    page = harness.page(width=800, reduced_motion=reduced_motion)
     page.goto(url + "/")
     page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
     section = page.locator(SHADE_SECTION)
     expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    if other_tab:
+        section.get_by_role("link", name="Pass log 1").click()
+        expect(section.locator("pre[data-log]")).to_contain_text("pass 39")
     settled(page, STYLE_GONE)
+    return page, section
 
+
+def card_height_while_closing(harness, name, closer, other_tab=False, reduced_motion=False):
+    """Opens the shade fixture's Child, closes it with `closer`, and returns the card's height at every frame of the
+    close with the closed card's own height, measured after. With `other_tab` the Pass log is the tab shown at the
+    close, whose last lines are not the peek's."""
+    page, section = open_fixture(harness, name, other_tab, reduced_motion)
     page.evaluate(FRAME_HEIGHTS)
     page.locator(closer).click()
     expect(section).to_have_count(0)
@@ -1700,6 +1737,284 @@ def test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_he
         harness, "fold-toggle", 'section[data-part="running"] a[aria-label="Close Child log"]'
     )
     assert_never_under_the_closed_card_nor_rising(frames, closed)
+
+
+def drawn_together(frame):
+    """Whether the frame has both the Panel and the peek on show."""
+    return all(f and f["display"] != "none" for f in (frame["panel"], frame["peek"]))
+
+
+def test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips(harness):
+    frames, closed = card_height_while_closing(
+        harness, "fold-crossfade", f"{SHADE_SECTION} a.close", other_tab=True
+    )
+    assert_never_under_the_closed_card_nor_rising(frames, closed)
+    mid = [f for f in frames if drawn_together(f) and 0 < f["panel"]["opacity"] < 1 and 0 < f["peek"]["opacity"] < 1]
+    assert len(mid) >= 2, [(f["panel"], f["peek"]) for f in frames if f["panel"]]
+    # Linear over 120ms: the two opacities move together, as one fades out while the other fades in.
+    assert all(abs(f["panel"]["opacity"] + f["peek"]["opacity"] - 1) < 0.2 for f in mid), mid
+    assert frames[-1]["peek"]["opacity"] == 1, frames[-1]
+
+
+def open_and_close_sampled(harness, name, sampler, closer=None, marked=False, **page_options):
+    """Opens the shade fixture's Child on a page, runs the JS `sampler` function, closes with `closer` (the Close
+    link by default), and returns the page once the logs are gone and the peek is back. With `marked` the Child can
+    be aborted, and the card carries the mark of an abort that could not be asked when it is closed."""
+    if marked:
+        root, _, url, lock = abortable_running_child(harness, name, "".join(f"line {n}\n" for n in range(40)))
+        lock.close()
+    else:
+        root, _ = shade_fixture(harness, name)
+        url = harness.serve(root)
+    page = harness.page(width=800, **page_options)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    if marked:
+        card = page.locator('section[data-part="running"] li')
+        card.get_by_role("button", name="Abort", exact=True).click()
+        card.get_by_role("button", name="Abort this Child").click()
+        expect(card.get_by_role("status")).to_have_text(re.compile("Could not ask Katabatic to abort"))
+    settled(page, STYLE_GONE)
+    page.evaluate(sampler)
+    page.locator(closer or f"{SHADE_SECTION} a.close").click()
+    expect(section).to_have_count(0)
+    expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
+    page.wait_for_timeout(200)
+    return page
+
+
+EDGES = """() => {
+  window.edges = [];
+  window.sampling = true;
+  const log = document.querySelector('section[data-part="open-child"] pre[data-log]');
+  const box = getComputedStyle(log);
+  window.scrollbar = log.offsetWidth - log.clientWidth - parseFloat(box.borderLeftWidth) - parseFloat(box.borderRightWidth);
+  window.overflows = log.scrollHeight > log.clientHeight;
+  window.textWidth = () => log.clientWidth - parseFloat(getComputedStyle(log).paddingLeft) - parseFloat(getComputedStyle(log).paddingRight);
+  window.textWidths = [window.textWidth()];
+  // The close is set up in one task: the text box it leaves the log view with is the one it started with.
+  new MutationObserver(() => window.textWidths.push(window.textWidth()))
+    .observe(log.closest('section'), { attributes: true, attributeFilter: ['data-fold'] });
+  const sample = () => {
+    const panel = document.querySelector('section[data-part="open-child"]');
+    const logs = panel?.querySelector('pre[data-log]');
+    const close = panel?.querySelector('a.close');
+    if (logs && close) {
+      window.edges.push({ log: logs.getBoundingClientRect().right, close: close.getBoundingClientRect().right });
+    }
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def test_closing_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_were(harness):
+    page = open_and_close_sampled(harness, "fold-scrollbar", EDGES, scrollbars=True, reduced_motion=False)
+    edges = page.evaluate("window.sampling = false, window.edges")
+    bar = page.evaluate("window.scrollbar")
+    assert bar > 0 and page.evaluate("window.overflows"), f"no scrollbar to hide: {bar}"
+    assert len(edges) > 5, edges
+    print(f"scrollbar {bar}px; {len(edges)} frames; right edges {min(e['log'] for e in edges)}..{max(e['log'] for e in edges)}")
+    for key in ("log", "close"):
+        xs = [e[key] for e in edges]
+        assert max(xs) - min(xs) <= 0.1, (key, xs)
+    assert all(abs(e["log"] - e["close"]) <= abs(edges[0]["log"] - edges[0]["close"]) + 0.1 for e in edges), edges
+    # Its scrollbar goes as the close starts, its width given to the padding: no line wraps anew.
+    before, after = page.evaluate("window.textWidths")[:2]
+    assert abs(before - after) <= 0.1, (before, after)
+
+
+# Runs just before the Panel is taken off the page, when the handover is over, and leaves what it found in
+# `window.handover`: the lines of the log view and of the peek, with `shown` for whether both were on show.
+HANDOVER = """() => {
+  window.handover = null;
+  const lines = (el, within) => {
+    const range = document.createRange();
+    range.selectNodeContents(el);
+    const rects = [...range.getClientRects()]
+      .filter((r) => r.width > 0 && r.top >= within.top - 0.5 && r.bottom <= within.bottom + 0.5)
+      .sort((a, b) => a.bottom - b.bottom);
+    const found = [];
+    for (const r of rects) {
+      const last = found[found.length - 1];
+      if (last && Math.abs(last.bottom - r.bottom) < 0.3) last.left = Math.min(last.left, r.left);
+      else found.push({ left: r.left, bottom: r.bottom });
+    }
+    return found;
+  };
+  // The Panel's style is its own to set `display` on; a stand-in for it sees that one write, before it lands.
+  const panel = document.querySelector('section[data-part="open-child"]');
+  const style = panel.style;
+  Object.defineProperty(panel, 'style', {
+    get: () => new Proxy(style, {
+      get: (target, key) => (typeof target[key] === 'function' ? target[key].bind(target) : target[key]),
+      set(target, key, value) {
+        if (key === 'display' && value === 'none' && window.handover === null) {
+          const peek = document.querySelector('section[data-part="running"] pre.peek');
+          const within = peek.getBoundingClientRect();
+          window.handover = {
+            shown: getComputedStyle(peek).display !== 'none',
+            log: lines(panel.querySelector('pre[data-log]'), within),
+            peek: lines(peek, within),
+          };
+        }
+        target[key] = value;
+        return true;
+      },
+    }),
+  });
+}"""
+
+
+def assert_lines_aligned_at_the_handover(found):
+    assert found is not None and found["shown"], found
+    log, peek = found["log"][::-1], found["peek"][::-1]
+    assert len(peek) >= 3 and len(log) >= len(peek), found
+    deltas = [(abs(a["left"] - b["left"]), abs(a["bottom"] - b["bottom"])) for a, b in zip(log, peek)]
+    print(f"handover: {len(peek)} lines, left/bottom deltas {deltas}")
+    assert all(left <= 0.1 and bottom <= 0.1 for left, bottom in deltas), (deltas, found)
+
+
+def test_at_the_handover_the_log_views_last_lines_sit_where_the_peeks_do_and_the_swap_is_the_same_instant(harness):
+    page = open_and_close_sampled(
+        harness, "fold-handover", f"() => {{ ({HANDOVER})(); ({FRAME_HEIGHTS})(); }}", reduced_motion=False
+    )
+    frames = page.evaluate("window.sampling = false, window.frames")
+    assert_lines_aligned_at_the_handover(page.evaluate("window.handover"))
+    # The last lines read the same, so the Panel goes in the draw the peek comes: no frame has both, or neither.
+    assert not any(drawn_together(f) for f in frames), frames
+    assert all(f["panel"] is not None or f["peek"]["display"] != "none" for f in frames if f["peek"]), frames
+    assert any(f["panel"] for f in frames) and frames[-1]["panel"] is None, frames
+
+
+def test_closing_a_card_with_a_request_mark_folds_the_logs_into_the_peeks_place_and_the_mark_never_jumps(harness):
+    # The mark sits under the peek and the Panel both, so the Panel lands on the peek's text, not a mark's height below it.
+    page = open_and_close_sampled(
+        harness, "fold-marked", f"() => {{ ({HANDOVER})(); ({FRAME_HEIGHTS})(); }}", marked=True, reduced_motion=False
+    )
+    frames = page.evaluate("window.sampling = false, window.frames")
+    assert_lines_aligned_at_the_handover(page.evaluate("window.handover"))
+    closed = page.locator('section[data-part="running"] li[data-colour]').evaluate("el => el.getBoundingClientRect().height")
+    assert_never_under_the_closed_card_nor_rising(frames, closed)
+    # The mark only ever moves with the card's bottom edge, so it never jumps, up or down.
+    gaps = [f["bottom"] - f["mark"] for f in frames]
+    assert all(abs(g - gaps[0]) < 0.1 for g in gaps), gaps
+
+
+def test_with_reduced_motion_a_running_card_swaps_its_logs_for_its_peek_in_one_draw(harness):
+    frames, closed = card_height_while_closing(
+        harness, "fold-reduced", f"{SHADE_SECTION} a.close", other_tab=True, reduced_motion=True
+    )
+    with_peek = [f for f in frames if f["peek"]]
+    assert frames[0]["logs"] and not frames[-1]["logs"], frames
+    assert not any(drawn_together(f) for f in with_peek), with_peek
+    neither = [f for f in with_peek if f["peek"]["display"] == "none" and not (f["panel"] and f["panel"]["display"] != "none")]
+    assert not neither, neither
+    assert all(abs(f["height"] - closed) < 0.5 or f["logs"] for f in frames), [f["height"] for f in frames]
+
+
+def close_during_a_fold(harness, name, second, other_tab=False, before_second=None):
+    """Opens the shade fixture's Child, clicks its Close link, and 80ms later, inside the fold, clicks `second`. With
+    `other_tab` the Pass log is the tab shown, whose last lines are not the peek's. `before_second` is called with the
+    page just before the second click."""
+    page, section = open_fixture(harness, name, other_tab)
+    page.locator(f"{SHADE_SECTION} a.close").click()
+    page.wait_for_timeout(80)
+    assert page.evaluate("document.querySelector('section[data-part=\"open-child\"]').hasAttribute('data-fold')")
+    if before_second:
+        before_second(page)
+    page.evaluate(f"document.querySelector('{second}').click()")
+    return page, section
+
+
+def test_a_second_close_inside_the_fold_leaves_the_card_closed_with_its_peek_shown(harness):
+    closers = (f"{SHADE_SECTION} a.close", 'section[data-part="running"] a[aria-label="Close Child log"]')
+    for number, second in enumerate(closers):
+        page, section = close_during_a_fold(harness, f"fold-twice-{number}", second)
+        expect(section).to_have_count(0)
+        # Past the first fold's end, where it is undone as overtaken.
+        page.wait_for_timeout(600)
+        expect(section).to_have_count(0)
+        peek = page.locator('section[data-part="running"] li[data-colour] pre.peek')
+        expect(peek).to_be_visible()
+        assert peek.evaluate("el => !el.hidden && !el.hasAttribute('style') && !el.hasAttribute('data-fold')")
+        page.close()
+
+
+PEEK_OPACITY_SAMPLER = """() => {
+  window.sampling = true;
+  window.frames = [];
+  const peek = document.querySelector('section[data-part="running"] li[data-colour] pre.peek');
+  const sample = () => {
+    window.frames.push({
+      panel: !!document.querySelector('section[data-part="open-child"]'),
+      opacity: Number(getComputedStyle(peek).opacity),
+      hidden: peek.hidden || getComputedStyle(peek).display === 'none',
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek(harness):
+    closers = (f"{SHADE_SECTION} a.close", 'section[data-part="running"] a[aria-label="Close Child log"]')
+    for number, second in enumerate(closers):
+        page, section = close_during_a_fold(
+            harness, f"fold-twice-tab-{number}", second, other_tab=True,
+            before_second=lambda page: page.evaluate(PEEK_OPACITY_SAMPLER),
+        )
+        expect(section).to_have_count(0)
+        # Past the first fold's end, where its handover would crossfade the peek on a card already drawn closed.
+        page.wait_for_timeout(800)
+        frames = page.evaluate("window.sampling = false, window.frames")
+        after = [f for f in frames if not f["panel"]]
+        assert len(after) > 20, frames
+        assert all(f["opacity"] == 1 and not f["hidden"] for f in after), [f for f in after if f["opacity"] != 1 or f["hidden"]]
+        peek = page.locator('section[data-part="running"] li[data-colour] pre.peek')
+        assert peek.evaluate("el => !el.hidden && !el.hasAttribute('style') && !el.hasAttribute('data-fold')")
+        page.close()
+
+
+def test_a_move_whose_answer_comes_after_the_fold_ends_finds_the_card_open_again_and_draws_from_there(harness):
+    root, _ = shade_fixture(harness, "fold-overtaken")
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
+    section = page.locator(SHADE_SECTION)
+    expect(section.locator("pre[data-log]")).to_contain_text("line 39")
+    settled(page, STYLE_GONE)
+
+    page.locator(f"{SHADE_SECTION} a.close").click()
+    page.wait_for_timeout(80)
+    held = []
+    page.route(re.compile(r"/api/v0/history\?.*failed=1"), lambda route: held.append(route))
+    # A move that closes the card and whose answer is not yet held, so it is awaited past the end of the fold: the
+    # filter's link keeps the open Child, so it is given an address without it.
+    page.evaluate(
+        """() => {
+      const link = [...document.querySelectorAll('a')].find((a) => a.textContent === 'failures only');
+      link.setAttribute('href', '/?failed=1');
+      link.click();
+    }"""
+    )
+    wait_for_held(page, held, 1)
+    # The first fold ends overtaken and is undone: the card is open again, whole, its peek still hidden.
+    page.wait_for_timeout(600)
+    expect(section).to_have_count(1)
+    assert section.evaluate("el => !el.hasAttribute('style') && !el.hasAttribute('data-fold')")
+    expect(section).to_be_visible()
+    peek = page.locator('section[data-part="running"] li[data-colour] pre.peek')
+    expect(peek).to_be_hidden()
+
+    for route in held:
+        route.continue_()
+    expect(section).to_have_count(0)
+    expect(peek).to_be_visible()
+    expect(page).to_have_url(url + "/?failed=1")
 
 
 def test_leaving_the_ledger_with_a_child_open_runs_no_transition(harness):
@@ -4547,6 +4862,14 @@ TESTS = [
     test_closing_a_running_card_with_no_peek_draws_its_logs_up_to_nothing,
     test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card,
     test_closing_an_open_running_card_with_its_run_line_toggle_never_dips_its_height_under_the_closed_card,
+    test_closing_with_a_tab_whose_last_lines_differ_from_the_peek_crossfades_the_two_and_the_card_never_dips,
+    test_closing_with_the_scrollbar_shown_keeps_the_log_views_right_edge_and_the_close_link_where_they_were,
+    test_at_the_handover_the_log_views_last_lines_sit_where_the_peeks_do_and_the_swap_is_the_same_instant,
+    test_closing_a_card_with_a_request_mark_folds_the_logs_into_the_peeks_place_and_the_mark_never_jumps,
+    test_a_second_close_inside_the_fold_leaves_the_card_closed_with_its_peek_shown,
+    test_a_second_close_inside_a_fold_from_another_tab_never_fades_the_shown_peek,
+    test_a_move_whose_answer_comes_after_the_fold_ends_finds_the_card_open_again_and_draws_from_there,
+    test_with_reduced_motion_a_running_card_swaps_its_logs_for_its_peek_in_one_draw,
     test_leaving_the_ledger_with_a_child_open_runs_no_transition,
     test_a_refresh_with_the_ledgers_child_still_open_runs_no_transition,
     test_loading_the_ledger_with_a_child_open_runs_no_transition,
@@ -4649,9 +4972,12 @@ def main():
     failed = 0
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as scratch:
         # The nixpkgs browsers hold the full Chromium, not the separate headless shell Playwright picks by default.
-        browser = playwright.chromium.launch(channel="chromium")
+        def launch(**options):
+            return playwright.chromium.launch(channel="chromium", **options)
+
+        browser = launch()
         for number, test in enumerate(TESTS):
-            harness = Harness(browser, program, Path(scratch) / str(number))
+            harness = Harness(browser, program, Path(scratch) / str(number), launch)
             harness.scratch.mkdir()
             try:
                 test(harness)
