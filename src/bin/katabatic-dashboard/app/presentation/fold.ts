@@ -7,30 +7,40 @@ const px = (n: number): string => `${n}px`;
 /**
  * The one open or close in motion on a card. A newer motion on the same logs takes it over, and only the motion that
  * is still `owner` tidies up. A close `moving` can be run backwards by `reverseClose`; once its logs have landed on
- * the peek it is in `handover`.
+ * the peek it is in `handover`. A close's `result` is what `foldClose` resolved it with, for a repeat of the close to
+ * wait on.
  */
 interface Motion {
   kind: 'open' | 'close';
   logs: HTMLElement;
   phase: 'moving' | 'handover';
   undone: boolean;
+  result?: Promise<() => void>;
   // Starts a moving close backwards in place, and settles when the card is back as it was before the close.
   reverse?: () => Promise<void>;
+  // Ends the crossfade of a close in its handover early.
+  interrupt?: () => void;
 }
 let owner: Motion | null = null;
 
 /**
  * Runs the close in motion backwards from where it is, so the card grows back to open with no jump, and the close
- * resolves undone once it gets there. `false` when no close is moving (none, or already over the peek), which leaves
- * the card to the undo the close returned.
+ * resolves undone once it gets there. Does nothing when no close is moving (none, or already over the peek), which
+ * leaves the card to the undo the close returned. A close whose logs have landed on the peek and are crossfading with
+ * it is ended there: the close tidies up and the logs open again from the peek.
  */
-export function reverseClose(): boolean {
+export function reverseClose(): void {
   const motion = owner;
-  if (motion?.kind !== 'close' || motion.phase !== 'moving' || motion.undone || !motion.logs.isConnected) return false;
-  if (motion.reverse === undefined) return false;
+  if (motion?.kind !== 'close' || motion.undone || !motion.logs.isConnected) return;
+  if (motion.phase === 'handover') {
+    if (motion.interrupt === undefined) return;
+    motion.undone = true;
+    motion.interrupt();
+    return;
+  }
+  if (motion.reverse === undefined) return;
   motion.undone = true;
   void motion.reverse();
-  return true;
 }
 
 const lastThree = (text: string): string => text.trimEnd().split('\n').slice(-3).map((line) => line.trimEnd()).join('\n');
@@ -43,8 +53,10 @@ export const sameLastLines = (logs: string, peek: string): boolean => lastThree(
  * with the log view's text on the peek's text box, and grows to where the log view rests. The starts are set here with
  * transitions off and then removed, so the stylesheet's `[data-grow]` transitions draw the way to the resting styles.
  * A card with no peek, and reduced motion, open as `shadeOpen` does.
+ * With `resume`, the values to start from are those it names, as the card is not at its peek: a close taken back that
+ * had taken over an open under way ends there, and the open goes on from it.
  */
-export async function foldOpen(logs: HTMLElement): Promise<void> {
+export async function foldOpen(logs: HTMLElement, resume?: Array<[HTMLElement, string, string]>): Promise<void> {
   const card = logs.parentElement;
   const peek = card?.closest('section[data-part="running"]') ? card.querySelector<HTMLElement>(':scope > pre.peek') : null;
   if (peek === null) return shadeOpen(logs);
@@ -78,7 +90,9 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
     restRight = parseFloat(box.paddingRight);
     scroller.style.overflowY = 'hidden';
   }
-  const from = Math.max(0, peekHeight - peekPadding.bottom);
+
+  const resumeHeight = resume?.find(([el, name]) => el === logs && name === 'height')?.[2];
+  const from = resumeHeight === undefined ? Math.max(0, peekHeight - peekPadding.bottom) : parseFloat(resumeHeight);
 
   const starts: Array<[HTMLElement, Record<string, string>]> = [
     [logs, { 'padding-bottom': px(peekPadding.bottom), color: muted, 'mask-position': '0 0', '-webkit-mask-position': '0 0' }],
@@ -98,6 +112,15 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
         'background-color': 'transparent',
       },
     ]);
+  }
+  if (resume !== undefined) {
+    starts.length = 0;
+    // The height is set as every open's is, at `from`, and is not removed with the rest: auto is nothing to draw from.
+    for (const [el, name, value] of resume.filter(([, name]) => name !== 'height')) {
+      const found = starts.find(([held]) => held === el);
+      if (found) found[1][name] = value;
+      else starts.push([el, { [name]: value }]);
+    }
   }
   const tidy = (): void => {
     if (owner === mine) owner = null;
@@ -254,7 +277,18 @@ function measurePeek(peek: HTMLElement): { height: number; padding: { left: numb
  * The Panel keeps its sides: only its height and bottom padding move, and the log view's own padding carries its text
  * onto the peek's text box. Every duration is the stylesheet's, read from the computed style of `[data-fold]`.
  */
-export async function foldClose(logs: HTMLElement): Promise<() => void> {
+export function foldClose(logs: HTMLElement): Promise<() => void> {
+  const running = logs.hasAttribute('data-fold') && owner?.kind === 'close' && owner.logs === logs ? owner : null;
+  // The same close asked for again is not folded a second time: it waits on the one under way. One that was taken
+  // back and is still turning round is closed again from where it has got to.
+  if (running?.result !== undefined && !running.undone) return running.result.then(() => noop);
+  const before = owner;
+  const result = close(logs, running !== null);
+  if (owner !== before && owner?.kind === 'close' && owner.logs === logs) owner.result = result;
+  return result;
+}
+
+async function close(logs: HTMLElement, restarting: boolean): Promise<() => void> {
   const card = logs.parentElement;
   const peek = card?.closest('section[data-part="running"]') ? card.querySelector<HTMLElement>(':scope > pre.peek') : null;
   if (card === null || peek === null) {
@@ -262,10 +296,10 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     return noop;
   }
   const growing = logs.hasAttribute('data-grow');
-  // A close already under way is not folded a second time; an inline style also marks a Panel still drawing open
-  // by `shadeOpen`, which is swapped undrawn, as shadeClose does. One drawing open by `foldOpen` is frozen where it is.
-  if (logs.hasAttribute('data-fold') || (!growing && logs.hasAttribute('style'))) return noop;
-  if (growing) freeze(logs);
+  // An inline style also marks a Panel still drawing open by `shadeOpen`, which is swapped undrawn, as shadeClose does.
+  // One drawing open by `foldOpen` is frozen where it is.
+  if (!restarting && (logs.hasAttribute('data-fold') || (!growing && logs.hasAttribute('style')))) return noop;
+  if (growing || restarting) freeze(logs);
   const me: Motion = { kind: 'close', logs, phase: 'moving', undone: false };
   owner = me;
 
@@ -354,6 +388,7 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   let reversal: Promise<void> | undefined;
   me.reverse = () => {
     // Each value is set back to where it started, so the transitions it replaces turn round from where they are.
+    // Not CSSTransition.reverse()+commitStyles, which left the end value inline and snapped a frame.
     for (const [el, name, value] of starts) el.style.setProperty(name, value);
     reversal = transitionsEnd(logs, seconds);
     return reversal;
@@ -366,12 +401,16 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   follow();
   await waited;
   // Taken back: the height's turning round ended this wait, the rest of the motion is still on its way back.
-  if (me.undone) await reversal;
+  if (owner === me && me.undone) await reversal;
   cancelAnimationFrame(frame);
   // A newer move already swapped the logs out and drew the card closed: nothing is left to hand over.
   if (!logs.isConnected) return undo;
+  // Closed again from where this one was turning round: that close tidies up.
+  if (owner !== me) return noop;
   if (me.undone) {
     undo();
+    // Back where it started, which was not the open's rest: the open goes on from there, not jumping to its end.
+    if (growing || restarting) void foldOpen(logs, starts);
     return noop;
   }
   me.phase = 'handover';
@@ -387,7 +426,19 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   logs.style.top = px(top);
   // Where the last lines read the same the pixels already match, and the logs go at once. Otherwise the two are
   // crossfaded, the card held relative until the logs are gone. The swap that removes them follows.
-  if (!sameLastLines(scroller?.textContent ?? logs.textContent ?? '', peek.textContent ?? '')) await crossfade(logs, peek);
+  if (!sameLastLines(scroller?.textContent ?? logs.textContent ?? '', peek.textContent ?? '')) {
+    const stopped = new Promise<void>((resolve) => {
+      me.interrupt = resolve;
+    });
+    await crossfade(logs, peek, stopped);
+    me.interrupt = undefined;
+    // Taken back over the peek: tidied as if never closed, and the logs open again from the peek.
+    if (me.undone) {
+      undo();
+      void foldOpen(logs);
+      return noop;
+    }
+  }
   logs.style.display = 'none';
   peek.removeAttribute('data-fold');
   unstyle(peek);
@@ -416,14 +467,14 @@ function transitioned(el: HTMLElement, property: string, seconds: number, early?
 }
 
 /** Fades the Panel out over the peek, which fades in under it, for the stylesheet's duration of the peek's fade. */
-async function crossfade(logs: HTMLElement, peek: HTMLElement): Promise<void> {
+async function crossfade(logs: HTMLElement, peek: HTMLElement, stopped: Promise<void>): Promise<void> {
   // Out of the transition's reach while it is set to nothing, or the peek would fade out before it fades in.
   peek.style.opacity = '0';
   void peek.offsetHeight;
   peek.setAttribute('data-fold', '');
   const seconds = parseFloat(getComputedStyle(peek).transitionDuration);
   if (!(seconds > 0)) return;
-  const faded = transitioned(peek, 'opacity', seconds);
+  const faded = transitioned(peek, 'opacity', seconds, stopped);
   // Both start from what they show now, so the transitions have a before to run from.
   void peek.offsetHeight;
   peek.style.opacity = '1';
@@ -452,4 +503,9 @@ function freeze(logs: HTMLElement): void {
   for (const [el, name, value] of held) el.style.setProperty(name, value);
   void logs.offsetHeight;
   for (const el of els) el.style.transition = '';
+  // The cancelled transitions tell of it on the next frame, when the close's own wait is listening: those events are
+  // not the close's, and are dropped, up to the frame's animation callbacks.
+  const stale = (event: Event): void => event.stopImmediatePropagation();
+  logs.addEventListener('transitioncancel', stale, true);
+  requestAnimationFrame(() => logs.removeEventListener('transitioncancel', stale, true));
 }
