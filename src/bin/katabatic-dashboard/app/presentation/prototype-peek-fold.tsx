@@ -113,13 +113,34 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
     const tabs = logs.querySelector<HTMLElement>('.tabs');
     const tabsOut = tabs && run(tabs, [{ opacity: 1 }, { opacity: 0 }], 120, 'ease-in');
     const easing = 'cubic-bezier(0.3, 0, 0.2, 1)';
-    // The section and the peek are both full-width in the card, so with the section's sides at zero the scroller's
-    // padding alone puts its text where the peek's is; its bottom ends at the section's bottom padding, as the peek's does.
+    // The section keeps its sides, so the log view's right edge (and the Close link) never moves; the log view's own
+    // padding takes its text onto the peek's box, and its bottom ends at the section's bottom padding, as the peek's does.
+    const sideways = getComputedStyle(logs);
+    const sides = { left: parseFloat(sideways.paddingLeft), right: parseFloat(sideways.paddingRight) };
+    if (scroller !== null) {
+      // The peek has no scrollbar: it goes as the close starts, its width given to the padding so no line re-wraps.
+      const s = getComputedStyle(scroller);
+      const bar = scroller.offsetWidth - scroller.clientWidth - parseFloat(s.borderLeftWidth) - parseFloat(s.borderRightWidth);
+      scroller.style.overflowY = 'hidden';
+      scroller.style.paddingRight = px(parseFloat(s.paddingRight) + bar);
+      pin();
+    }
     const textIn =
       scroller &&
       run(
         scroller,
-        [{}, { paddingTop: '0px', paddingBottom: '0px', paddingLeft: px(peekPad.left), paddingRight: px(peekPad.right), borderWidth: '0px', borderColor: 'transparent', backgroundColor: 'transparent' }],
+        [
+          {},
+          {
+            paddingTop: '0px',
+            paddingBottom: '0px',
+            paddingLeft: px(Math.max(0, peekPad.left - sides.left)),
+            paddingRight: px(Math.max(0, peekPad.right - sides.right)),
+            borderWidth: '0px',
+            borderColor: 'transparent',
+            backgroundColor: 'transparent',
+          },
+        ],
         260,
         easing,
       );
@@ -127,7 +148,7 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
       logs,
       [
         { ...from, color: 'var(--text)', maskPosition: '0 100%' },
-        { height: px(Math.max(0, target - peekPad.bottom)), paddingBottom: px(peekPad.bottom), paddingLeft: '0px', paddingRight: '0px', color: 'var(--muted)', maskPosition: '0 0' },
+        { height: px(Math.max(0, target - peekPad.bottom)), paddingBottom: px(peekPad.bottom), color: 'var(--muted)', maskPosition: '0 0' },
       ],
       260,
       easing,
@@ -189,14 +210,24 @@ export async function protoClose(logs: HTMLElement, shadeClose: (el: HTMLElement
 }
 
 /** The height the logs' content wants, whatever the section's own animated height: their children's span. */
-function wanted(logs: HTMLElement): string {
+function spanOf(logs: HTMLElement): number {
   const rects = Array.from(logs.children, (child) => child.getBoundingClientRect());
-  return rects.length === 0 ? '0px' : px(Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top)));
+  return rects.length === 0 ? 0 : Math.max(...rects.map((r) => r.bottom)) - Math.min(...rects.map((r) => r.top));
+}
+const wanted = (logs: HTMLElement): string => px(spanOf(logs));
+
+function scrollbarWidth(): number {
+  const probe = document.createElement('div');
+  probe.style.cssText = 'position:absolute;visibility:hidden;overflow:scroll;width:100px;height:100px';
+  document.body.append(probe);
+  const width = probe.offsetWidth - probe.clientWidth;
+  probe.remove();
+  return width;
 }
 
 /** Moves the animation's end to the logs' content as their text loads under it, as today's shade's `follow` does. */
-function follow(logs: HTMLElement, animation: Animation, frames: (height: string) => Keyframe[]): void {
-  const growth = new MutationObserver(() => (animation.effect as KeyframeEffect).setKeyframes(frames(wanted(logs))));
+function follow(logs: HTMLElement, animation: Animation, frames: (height: string) => Keyframe[], measure = (): string => wanted(logs)): void {
+  const growth = new MutationObserver(() => (animation.effect as KeyframeEffect).setKeyframes(frames(measure())));
   growth.observe(logs, { childList: true, characterData: true, subtree: true });
   void animation.finished.finally(() => growth.disconnect());
 }
@@ -239,8 +270,9 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
   const from = px(Math.max(0, start - 12));
   if (v === 'B') {
     const frames = (height: string): Keyframe[] => [{ height: from, paddingBottom: '12px', opacity: 0 }, { height, paddingBottom: '12px', opacity: 1 }];
-    const grow = run(logs, frames(wanted(logs)), 220);
-    follow(logs, grow, frames);
+    const floor = (): string => px(Math.max(parseFloat(from), spanOf(logs)));
+    const grow = run(logs, frames(floor()), 220);
+    follow(logs, grow, frames, floor);
     void grow.finished.then(release);
     return;
   }
@@ -248,16 +280,52 @@ export function protoOpen(logs: HTMLElement, shadeOpen: (el: HTMLElement) => Pro
   logs.classList.add('proto-tail');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
   if (tabs) void run(tabs, [{ opacity: 0 }, { opacity: 1 }], 160, 'ease-out', 140).finished.then((a) => a.cancel());
-  // The reverse of the close: the logs' text starts on the peek's text box and grows out to the log view's own.
+  // The reverse of the close: the logs' text starts on the peek's text box and grows out to the log view's own, with
+  // the section's sides still, and the scrollbar held back until the log view is whole.
   const ps = peek === null ? null : getComputedStyle(peek);
-  if (scroller !== null && ps !== null)
-    void run(scroller, [{ paddingTop: '0px', paddingBottom: '0px', paddingLeft: ps.paddingLeft, paddingRight: ps.paddingRight, borderWidth: '0px', borderColor: 'transparent', backgroundColor: 'transparent' }, {}], 260, 'cubic-bezier(0.3, 0, 0.2, 1)').finished.then((a) => a.cancel());
+  const ls = getComputedStyle(logs);
+  const sides = { left: parseFloat(ls.paddingLeft), right: parseFloat(ls.paddingRight) };
+  const fromHeight = parseFloat(from);
+  // The log view's own top and bottom (padding and border) grow too, which no text change reports; the target counts
+  // them at their final size, so the grow ends exactly where the log view will rest and the tabs are never cut off.
+  const vertical = (el: HTMLElement): number => {
+    const s = getComputedStyle(el);
+    return parseFloat(s.paddingTop) + parseFloat(s.paddingBottom) + parseFloat(s.borderTopWidth) + parseFloat(s.borderBottomWidth);
+  };
+  let restVertical = 0;
+  let textIn: Animation | null = null;
+  if (scroller !== null && ps !== null) {
+    const natural = getComputedStyle(scroller);
+    restVertical = vertical(scroller);
+    const bar = scrollbarWidth();
+    scroller.style.overflowY = 'hidden';
+    const start = {
+      paddingTop: '0px',
+      paddingBottom: '0px',
+      paddingLeft: px(Math.max(0, parseFloat(ps.paddingLeft) - sides.left)),
+      paddingRight: px(Math.max(0, parseFloat(ps.paddingRight) - sides.right)),
+      borderWidth: '0px',
+      borderColor: 'transparent',
+      backgroundColor: 'transparent',
+    };
+    // The scrollbar's width is kept in the padding, so the text box is already the one it rests in beside the scrollbar.
+    textIn = run(scroller, [start, { paddingRight: px(parseFloat(natural.paddingRight) + bar) }], 260, 'cubic-bezier(0.3, 0, 0.2, 1)');
+    void textIn.finished.then((a) => {
+      a.cancel();
+      scroller.style.overflowY = '';
+    });
+  }
+  const target = (): string => {
+    const grown = textIn !== null && textIn.playState !== 'finished' && scroller !== null ? restVertical - vertical(scroller) : 0;
+    // Never below where it starts: the logs can mount with only a loading line, before their text comes.
+    return px(Math.max(fromHeight, spanOf(logs) + grown));
+  };
   const frames = (height: string): Keyframe[] => [
-    { height: from, paddingBottom: ps?.paddingBottom ?? '12px', paddingLeft: '0px', paddingRight: '0px', color: 'var(--muted)', maskPosition: '0 0' },
-    { height, paddingBottom: '12px', paddingLeft: '16px', paddingRight: '16px', color: 'var(--text)', maskPosition: '0 100%' },
+    { height: from, paddingBottom: ps?.paddingBottom ?? '12px', color: 'var(--muted)', maskPosition: '0 0' },
+    { height, paddingBottom: '12px', color: 'var(--text)', maskPosition: '0 100%' },
   ];
-  const grow = run(logs, frames(wanted(logs)), 260, 'cubic-bezier(0.3, 0, 0.2, 1)');
-  follow(logs, grow, frames);
+  const grow = run(logs, frames(target()), 260, 'cubic-bezier(0.3, 0, 0.2, 1)');
+  follow(logs, grow, frames, target);
   const pin = (): void => {
     const s = scroller ?? logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
     if (s !== null) s.scrollTop = s.scrollHeight;
