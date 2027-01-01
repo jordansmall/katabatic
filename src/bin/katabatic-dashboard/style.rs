@@ -717,7 +717,7 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] {
     transition: height 0.26s cubic-bezier(0.3, 0, 0.2, 1), padding-bottom 0.26s cubic-bezier(0.3, 0, 0.2, 1),
       color 0.26s cubic-bezier(0.3, 0, 0.2, 1), mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1),
-      -webkit-mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
+      -webkit-mask-position 0.26s cubic-bezier(0.3, 0, 0.2, 1), opacity 0.12s linear; }
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] pre[data-log],
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] {
     transition: padding 0.26s cubic-bezier(0.3, 0, 0.2, 1), border-width 0.26s cubic-bezier(0.3, 0, 0.2, 1),
@@ -725,6 +725,8 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[data-readable] > li[data-kind] {
     transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }
   section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] .tabs { transition: opacity 0.12s ease-in; }
+  /* The crossfade of the Panel (above) and the peek, where their last lines differ. */
+  section[data-part=\"running\"] pre.peek[data-fold] { transition: opacity 0.12s linear; }
 }
 .progress { position: fixed; top: 0; left: 0; right: 0; z-index: 3; height: 3px;
   background: var(--text); pointer-events: none; }
@@ -1313,6 +1315,16 @@ mod tests {
             "{entry} {{\n    transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }}"
         )));
         assert!(STYLE.contains("[data-fold] .tabs { transition: opacity 0.12s ease-in; }"));
+        // The crossfade of the Panel and the peek: linear, under the same motion check.
+        let crossfade = STYLE
+            .find("pre.peek[data-fold] { transition: opacity 0.12s linear; }")
+            .expect("the peek's fade");
+        assert!(STYLE[..crossfade].rfind(motion) > STYLE[..crossfade].rfind("\n}\n"));
+        assert_eq!(
+            STYLE.matches("opacity 0.12s linear").count(),
+            2,
+            "the Panel's and the peek's fade"
+        );
     }
 
     #[test]
