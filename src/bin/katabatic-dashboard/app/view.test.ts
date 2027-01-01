@@ -22,7 +22,7 @@ const query = parseQuery('');
 const inForce = { look: 'ledger', theme: 'auto' } as const;
 
 test('a page that knows no list yet says it is loading, under the header the Live view gives', () => {
-  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: null, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, inForce, 'ledger');
   assert.deepEqual(view.feed, { kind: 'sentence', text: 'Loading events.' });
   assert.equal(view.current, true);
@@ -31,7 +31,7 @@ test('a page that knows no list yet says it is loading, under the header the Liv
 });
 
 test('a page that cannot reach the server keeps what it knew and says it is not current', () => {
-  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, projects: null, child: null, history: null, current: false, updated: false };
+  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, projects: null, child: null, history: null, historyGeneration: 0, current: false, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, inForce, 'ledger');
   assert.equal(view.current, false);
   assert.equal(view.notice, 'Not current: the Dashboard cannot be reached, so this is what was last known.');
@@ -39,13 +39,13 @@ test('a page that cannot reach the server keeps what it knew and says it is not 
 });
 
 test('a list the server refused is a sentence or an explanation, in place of the feed', () => {
-  const view = (list: Snapshot['list']) => pageView({ live: null, list, projects: null, child: null, history: null, current: true, updated: false }, query, 0, inForce, 'ledger').feed;
+  const view = (list: Snapshot['list']) => pageView({ live: null, list, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false }, query, 0, inForce, 'ledger').feed;
   assert.deepEqual(view({ kind: 'refused', why: 'failed' }), { kind: 'sentence', text: 'The events are not shown: the Dashboard did not answer.' });
   assert.equal(view({ kind: 'unavailable', why: 'missing' }).kind, 'explanation');
 });
 
 test('a page on an old build says it is updated, in place of not current, and keeps what it knew', () => {
-  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, projects: null, child: null, history: null, current: false, updated: true };
+  const snapshot: Snapshot = { live, list: { kind: 'page', page, etag: '"1"' }, projects: null, child: null, history: null, historyGeneration: 0, current: false, updated: true };
   const view = pageView(snapshot, query, 1_700_000_000, inForce, 'ledger');
   assert.equal(view.updated, true);
   assert.equal(view.notice, updated);
@@ -54,14 +54,14 @@ test('a page on an old build says it is updated, in place of not current, and ke
 });
 
 test('an updated page that never had a list does not say it is loading', () => {
-  const snapshot: Snapshot = { live: null, list: null, projects: null, child: null, history: null, current: true, updated: true };
+  const snapshot: Snapshot = { live: null, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: true };
   const view = pageView(snapshot, query, 0, inForce, 'ledger');
   assert.equal(view.notice, updated);
   assert.deepEqual(view.feed, { kind: 'sentence', text: eventsRefused('unreadable') });
 });
 
 test('a page at an address with no page marks no nav entry current and keeps the Look links at that address', () => {
-  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: null, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, inForce, 'ledger', '/no/such/page');
   assert.deepEqual(
     view.header.nav.map((link) => link.current),
@@ -73,7 +73,7 @@ test('a page at an address with no page marks no nav entry current and keeps the
 const more = decodeProjects(fixture('projects'));
 
 test('the Projects page draws a card for each Project in the Live view, with the Projects nav entry current', () => {
-  const snapshot: Snapshot = { live, list: null, projects: { kind: 'page', more, etag: '"1"' }, child: null, history: null, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: { kind: 'page', more, etag: '"1"' }, child: null, history: null, historyGeneration: 0, current: true, updated: false };
   const view = pageView(snapshot, query, 1_700_000_000, inForce, 'ledger', '/projects');
   assert.equal(view.projects?.kind, 'view');
   assert.deepEqual(
@@ -84,9 +84,9 @@ test('the Projects page draws a card for each Project in the Live view, with the
 });
 
 test('the Projects page without a Live view says it is loading; one whose facts failed still draws the cards', () => {
-  const none: Snapshot = { live: null, list: null, projects: null, child: null, history: null, current: true, updated: false };
+  const none: Snapshot = { live: null, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false };
   assert.deepEqual(pageView(none, query, 0, inForce, 'ledger', '/projects').projects, { kind: 'sentence', text: projectsLoading });
-  const failed: Snapshot = { live, list: null, projects: { kind: 'refused', why: 'failed' }, child: null, history: null, current: false, updated: false };
+  const failed: Snapshot = { live, list: null, projects: { kind: 'refused', why: 'failed' }, child: null, history: null, historyGeneration: 0, current: false, updated: false };
   assert.equal(pageView(failed, query, 0, inForce, 'ledger', '/projects').projects?.kind, 'view');
   assert.equal(pageView(failed, query, 0, inForce, 'ledger', '/projects').current, false);
 });
@@ -94,7 +94,7 @@ test('the Projects page without a Live view says it is loading; one whose facts 
 const child = decodeChild(fixture('child.running'));
 
 test('a Child page draws the Child it is of, under a header with no nav entry current, and is titled by it', () => {
-  const snapshot: Snapshot = { live, list: null, projects: null, child: { kind: 'page', child, etag: '"1"' }, history: null, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: null, child: { kind: 'page', child, etag: '"1"' }, history: null, historyGeneration: 0, current: true, updated: false };
   const at = `/child/${child.id}`;
   const view = pageView(snapshot, parseQuery('?theme=dark'), (child.started ?? 0) + 90, inForce, 'ledger', at);
   assert.equal(view.child?.kind, 'view');
@@ -108,7 +108,7 @@ test('a Child page draws the Child it is of, under a header with no nav entry cu
 
 test('a Child page that has no Child yet says it is loading, one that is not found is missing, and one refused says why', () => {
   const at = '/child/abc';
-  const view = (answer: Snapshot['child'], updatedPage = false) => pageView({ live, list: null, projects: null, child: answer, history: null, current: true, updated: updatedPage }, query, 0, inForce, 'ledger', at);
+  const view = (answer: Snapshot['child'], updatedPage = false) => pageView({ live, list: null, projects: null, child: answer, history: null, historyGeneration: 0, current: true, updated: updatedPage }, query, 0, inForce, 'ledger', at);
   assert.deepEqual(view(null).child, { kind: 'sentence', text: childLoading });
   assert.equal(view(null).title, 'Child');
   assert.deepEqual(view({ kind: 'refused', why: 'not-found' }).child, { kind: 'missing' });
@@ -123,7 +123,7 @@ test('a Child page that has no Child yet says it is loading, one that is not fou
 const history = decodeHistory(fixture('history'));
 
 test('the Ledger page draws the Live view and History, titled and headed Katabatic, with its nav entry current and moved', () => {
-  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: { kind: 'page', page: history, etag: '"1"' }, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: null, child: null, history: { kind: 'page', page: history, etag: '"1"' }, historyGeneration: 4, current: true, updated: false };
   const withLook = parseQuery('?look=nord&theme=dark&before=x');
   const view = pageView(snapshot, withLook, 1_700_000_000, { look: 'nord', theme: 'dark' }, 'ledger', '/');
   assert.equal(view.title, 'Katabatic');
@@ -131,6 +131,7 @@ test('the Ledger page draws the Live view and History, titled and headed Katabat
     ledger: { kind: 'view', view: ledgerView(live, withLook, 1_700_000_000) },
     history: { kind: 'view', view: historyView(history, withLook, 1_700_000_000) },
     open: null,
+    historyGeneration: 4,
   });
   assert.deepEqual(view.header.nav.map((link) => link.current), [true, false, false]);
   // The app's own Ledger reads its look and theme from storage, as the Events page does.
@@ -141,12 +142,13 @@ test('the Ledger page draws the Live view and History, titled and headed Katabat
 
 test('a Ledger page without its parts says each is loading; History that was refused or is unavailable says so in its place', () => {
   const view = (snapshot: Partial<Snapshot>) =>
-    pageView({ live: null, list: null, projects: null, child: null, history: null, current: true, updated: false, ...snapshot }, query, 0, inForce, 'ledger', '/').ledger;
-  assert.deepEqual(view({}), { ledger: { kind: 'sentence', text: ledgerLoading }, history: { kind: 'sentence', text: historyLoading }, open: null });
+    pageView({ live: null, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false, ...snapshot }, query, 0, inForce, 'ledger', '/').ledger;
+  assert.deepEqual(view({}), { ledger: { kind: 'sentence', text: ledgerLoading }, history: { kind: 'sentence', text: historyLoading }, open: null, historyGeneration: 0 });
   assert.deepEqual(view({ updated: true }), {
     ledger: { kind: 'sentence', text: ledgerNotShown },
     history: { kind: 'sentence', text: historyRefused('unreadable') },
     open: null,
+    historyGeneration: 0,
   });
   assert.deepEqual(view({ live, history: { kind: 'refused', why: 'failed' } })?.history, { kind: 'sentence', text: historyRefused('failed') });
   assert.deepEqual(view({ live, history: { kind: 'unavailable', why: 'missing' } })?.history, { kind: 'explanation', explanation: eventsUnavailable('missing') });
@@ -154,7 +156,7 @@ test('a Ledger page without its parts says each is loading; History that was ref
 });
 
 test('the nav link to the Ledger is the app\'s own whether or not the Dashboard offers actions', () => {
-  const none = { live: null, list: null, projects: null, child: null, history: null, current: true, updated: false } as Snapshot;
+  const none = { live: null, list: null, projects: null, child: null, history: null, historyGeneration: 0, current: true, updated: false } as Snapshot;
   const inNord = { look: 'nord', theme: 'dark' } as const;
   const hrefOf = (snapshot: Snapshot) => pageView(snapshot, query, 0, inNord, 'ledger', '/events').header.nav[0]?.href;
   assert.equal(hrefOf({ ...none, live: { ...live, actions: true } }), '/');
@@ -163,7 +165,7 @@ test('the nav link to the Ledger is the app\'s own whether or not the Dashboard 
 });
 
 test('the Ledger with open naming the Child it holds carries that Child\'s logs, closing back to the Ledger', () => {
-  const snapshot: Snapshot = { live, list: null, projects: null, child: { kind: 'page', child, etag: '"1"' }, history: null, current: true, updated: false };
+  const snapshot: Snapshot = { live, list: null, projects: null, child: { kind: 'page', child, etag: '"1"' }, history: null, historyGeneration: 0, current: true, updated: false };
   const view = pageView(snapshot, parseQuery(`?open=${child.id}&tab=1`), 0, inForce, 'ledger', '/');
   assert.equal(view.ledger?.open?.close?.href, '/');
   assert.equal(view.child, null);
@@ -171,7 +173,7 @@ test('the Ledger with open naming the Child it holds carries that Child\'s logs,
 
 test('the Ledger opens no Child for an open that is unknown, another Child, not plain, or not answered', () => {
   const at = (open: string, answer: Snapshot['child']) =>
-    pageView({ live, list: null, projects: null, child: answer, history: null, current: true, updated: false }, parseQuery(`?open=${open}`), 0, inForce, 'ledger', '/');
+    pageView({ live, list: null, projects: null, child: answer, history: null, historyGeneration: 0, current: true, updated: false }, parseQuery(`?open=${open}`), 0, inForce, 'ledger', '/');
   const page: Snapshot['child'] = { kind: 'page', child, etag: '"1"' };
   const unknown = at('nope', { kind: 'refused', why: 'not-found' });
   assert.equal(unknown.ledger?.open, null);
@@ -189,7 +191,7 @@ test('a History row opens its Child, unless a Running card already has it open',
   const page = decodeHistory({ ...raw, rows });
   const at = (open: string, running: boolean) =>
     pageView(
-      { live: running ? live : null, list: null, projects: null, child: null, history: { kind: 'page', page, etag: '"1"' }, current: true, updated: false },
+      { live: running ? live : null, list: null, projects: null, child: null, history: { kind: 'page', page, etag: '"1"' }, historyGeneration: 0, current: true, updated: false },
       parseQuery(`?open=${open}`),
       1_700_000_000,
       inForce,

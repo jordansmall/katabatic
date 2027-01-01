@@ -1338,3 +1338,28 @@ test('a load of older Events still out when the page moved on is dropped', async
   assert.deepEqual(deepened, []);
   assert.equal(context.poller.snapshot().list, moved);
 });
+
+test("History's generation holds through a Live refresh and moves with a filter move, an older load, or a page left", async () => {
+  const context = setup({ live: decodeLive(fixture('live')), history: seededHistory('"history-1"'), wantsHistory: true, wantsList: false });
+  const generation = (): number => context.poller.snapshot().historyGeneration;
+  const first = generation();
+  context.poller.start();
+
+  context.server.liveVersion = 2;
+  context.server.historyVersion = 2;
+  await tick(context);
+  assert.equal((context.poller.snapshot().history as { etag: string }).etag, '"history-2"');
+  assert.equal(generation(), first, 'a Live refresh is the same generation');
+
+  context.poller.navigateHistory(parseQuery('?before=abc'), seededHistory('"history-2"'));
+  const moved = generation();
+  assert.ok(moved !== first, 'a filter move is another');
+
+  context.poller.loadOlder();
+  await context.poller.idle();
+  assert.ok(generation() !== moved, 'an older load is another');
+
+  const loaded = generation();
+  context.poller.navigate(parseQuery(''), seeded('"list-1"'));
+  assert.ok(generation() !== loaded, 'a page left is another');
+});
