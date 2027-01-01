@@ -342,10 +342,10 @@ function Card({ card, requests, logs, fresh, leaving, onGone }: { card: RunningC
     body = inner ? (
       <div class="card">
         {line}
-        <a class="card-open" href={card.log.href} aria-label={card.log.text}></a>
+        <a class="card-open" href={card.log.href} aria-label={card.log.text} data-toggle=""></a>
       </div>
     ) : (
-      <a href={card.log.href} aria-label={card.log.text}>
+      <a href={card.log.href} aria-label={card.log.text} data-toggle="">
         {line}
       </a>
     );
