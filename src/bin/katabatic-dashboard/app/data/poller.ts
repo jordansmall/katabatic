@@ -1,7 +1,7 @@
 // The Live view and the page's list as the page last knew them, kept up to date by asking the API.
 // Nothing here knows Preact; a subscriber is told of each change and reads the snapshot.
 
-import { mayLoadOlder, nextThrough } from '../meaning/history.ts';
+import { mayLoadOlder, nextThrough, olderLoaded, type History } from '../meaning/history.ts';
 import { openedChild } from '../meaning/ledger.ts';
 import type { Live } from '../meaning/live.ts';
 import { rawQuery, type PageQuery } from '../meaning/query.ts';
@@ -56,6 +56,8 @@ export type PollerDeps = {
   history?: HistoryAnswer | null;
   /** Told of the address History is of once older Children are loaded into it, for the page to put in its own. */
   deepened?: (next: PageQuery) => void;
+  /** Told, in words, what an older-History load did, for the page to announce politely; never of a load that failed. */
+  loadedOlder?: (said: string) => void;
   get?: Fetch;
   /** The clock, in milliseconds; the Child is asked for again on its interval by it. */
   now?: () => number;
@@ -346,6 +348,7 @@ export function createPoller(deps: PollerDeps) {
     const last = nextThrough(older.page);
     if (last === null) {
       olderEmpty = shown.page.older;
+      deps.loadedOlder?.(olderLoaded(0, shown.page, true));
       return;
     }
     // A `before=` from an old bookmark stays: the server reads it with `through`, running down to it from that cursor.
@@ -354,8 +357,33 @@ export function createPoller(deps: PollerDeps) {
     if (answer === null) return again();
     // `through` leaves the open Child as it was, so what is adopted is only the address and the deeper page.
     query = next;
+    const added = newChildren(snapshot.history, answer.page.rows);
     showHistory(answer);
+    if (deps.loadedOlder) {
+      const said = olderLoaded(added, answer.page);
+      if (said !== '') deps.loadedOlder(said);
+    }
     deps.deepened?.(next);
+  }
+
+  /**
+   * How many Children of `rows` are older than those on show, by id; those with none cannot be told apart, so only a surplus counts.
+   * Counted below the last shown Child that `rows` also holds: the page runs from the newest Child, so one that finished since
+   * the last poll sits above it and is not older. Taken against the snapshot at adoption, so a refresh that landed meanwhile is not counted twice.
+   * With no such Child all of `rows` counts; a load asks from the shown page's own last Child, so `rows` holds one.
+   */
+  function newChildren(shown: HistoryAnswer | null, rows: History['rows']): number {
+    const children = (from: History['rows']): Array<string | null> => from.flatMap((row) => (row.row === 'child' ? [row.id] : []));
+    const adopted = children(rows);
+    const named = new Set<string | null>(adopted.filter((id) => id !== null));
+    const all = children(shown?.kind === 'page' ? shown.page.rows : []);
+    let anchor = all.length - 1;
+    while (anchor >= 0 && !named.has(all[anchor] ?? null)) anchor--;
+    const onShow = all.slice(anchor + 1);
+    const tail = anchor < 0 ? adopted : adopted.slice(adopted.indexOf(all[anchor] ?? null) + 1);
+    const known = new Set(onShow);
+    const unnamed = (ids: Array<string | null>): number => ids.filter((id) => id === null).length;
+    return tail.filter((id) => id !== null && !known.has(id)).length + Math.max(0, unnamed(tail) - unnamed(onShow));
   }
 
   /** A page that is not the Ledger: what is still out for History is of a page left. */
