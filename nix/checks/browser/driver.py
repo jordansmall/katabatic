@@ -4811,6 +4811,179 @@ def test_a_running_cards_changing_log_does_not_fade_it(harness):
     assert seen == [], seen
 
 
+def sample_cards(page):
+    """Records, on every frame from before the page's own scripts run, each running card's key, box and
+    opacity in `window.__frames`. A slide lasts 200 ms, so only a per-frame record can tell a smooth one
+    from a step."""
+    page.add_init_script(
+        """
+        window.__frames = [];
+        const sample = () => {
+            const list = document.querySelector('section[data-part="running"] > ul');
+            window.__frames.push(list === null ? [] : [...list.children].map((li) => {
+                const box = li.getBoundingClientRect();
+                const style = getComputedStyle(li);
+                return {
+                    key: li.dataset.key, top: box.top, height: box.height,
+                    opacity: parseFloat(style.opacity), margin: parseFloat(style.marginBottom),
+                    gap: parseFloat(getComputedStyle(list).rowGap),
+                };
+            }));
+            requestAnimationFrame(sample);
+        };
+        requestAnimationFrame(sample);
+        """
+    )
+
+
+def running_frames(page):
+    return page.evaluate("window.__frames")
+
+
+def test_a_running_card_arriving_in_a_live_refresh_fades_in_and_slides_its_space_open(harness):
+    root = harness.state_root("running-arrives")
+    started = "2026-01-02T0{}:00:00Z"
+    entries = {
+        n: {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)}
+        for n in (1, 2, 3)
+    }
+    for number in (1, 2, 3):
+        root.insert_child(
+            id=f"demo-{number}", number=number, project="demo", kind="issue", slot=number - 1,
+            state="running", started_at=started.format(number),
+        )
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 2: ("demo", 3)}, children=[entries[1], entries[3]]
+    )
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+
+    # demo-2 started between the others, so its card lands between them: demo-3 is below it.
+    root.write_status(
+        size=3, busy={0: ("demo", 1), 1: ("demo", 2), 2: ("demo", 3)},
+        children=[entries[1], entries[2], entries[3]],
+    )
+    expect(cards).to_have_count(3, timeout=10_000)
+    page.wait_for_timeout(600)
+
+    frames = running_frames(page)
+    at = lambda frame, key: next((c for c in frame if c["key"] == key), None)
+    mine = [(f, at(f, "demo-2")) for f in frames if at(f, "demo-2") is not None]
+    assert len(mine) >= 5, f"{len(mine)} frames with the arriving card"
+    opacities = [c["opacity"] for _, c in mine]
+    heights = [c["height"] for _, c in mine]
+    assert opacities[0] < 0.5 and opacities[-1] == 1, opacities
+    assert opacities == sorted(opacities) and any(0 < o < 1 for o in opacities), opacities
+    assert heights[0] < 0.4 * heights[-1] and heights == sorted(heights), heights
+
+    # The card below is carried down by the arriving card's whole outer size, frame by frame.
+    before = next(f for f in frames if len(f) == 2)
+    base = at(before, "demo-3")["top"] - at(before, "demo-1")["top"]
+    steps = []
+    for frame, card in mine:
+        moved = at(frame, "demo-3")["top"] - at(frame, "demo-1")["top"] - base
+        outer = card["height"] + card["margin"] + card["gap"]
+        assert abs(moved - outer) <= 1, (moved, outer)
+        steps.append(moved)
+    total = steps[-1]
+    assert total > 20, total
+    assert steps[0] < 0.4 * total, steps
+    assert max(b - a for a, b in zip(steps, steps[1:])) < 0.5 * total, steps
+
+    seen = sorted((f["key"], f["name"]) for f in fades(page) if f["part"] == "running")
+    assert seen == [("demo-2", "card-open"), ("demo-2", "fade-in")], seen
+
+
+def running_children(root, numbers):
+    """Running Children `numbers` on Slots of the same number less one, each started at the hour of its number."""
+    started = "2026-01-02T0{}:00:00Z"
+    entries = [
+        {"slot": n - 1, "project": "demo", "child": n, "started": started.format(n)} for n in numbers
+    ]
+    for n in numbers:
+        root.insert_child(
+            id=f"demo-{n}", number=n, project="demo", kind="issue", slot=n - 1, state="running",
+            started_at=started.format(n),
+        )
+    root.write_status(size=4, busy={n - 1: ("demo", n) for n in numbers}, children=entries)
+    return entries
+
+
+def test_running_cards_drawn_on_load_and_on_coming_back_from_events_do_not_fade_or_slide(harness):
+    root = harness.state_root("running-still")
+    running_children(root, (1, 2))
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    expect(cards).to_have_count(2)
+
+    page.locator("header nav").get_by_role("link", name="Events", exact=True).click()
+    page.wait_for_url(url + "/events")
+    expect(cards).to_have_count(0)
+    page.go_back()
+    expect(cards).to_have_count(2)
+    page.wait_for_timeout(600)
+
+    assert [f for f in fades(page) if f["part"] == "running"] == []
+    drawn = [f for f in running_frames(page) if len(f) == 2]
+    assert len(drawn) >= 5, len(drawn)
+    assert all(
+        c["opacity"] == 1 and c["margin"] == 0 and c["height"] == drawn[0][at]["height"]
+        for f in drawn
+        for at, c in enumerate(f)
+    ), drawn
+
+
+def test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_slide(harness):
+    root = harness.state_root("running-updates")
+    log = root.write_log("demo-1.log", "first line\n")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="issue", slot=0, state="running",
+        started_at="2026-01-02T01:00:00Z", child_log=str(log),
+    )
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="issue", slot=1, state="running",
+        started_at="2026-01-02T02:00:00Z",
+    )
+    entries = [
+        {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T01:00:00Z"},
+        {"slot": 1, "project": "demo", "child": 2, "started": "2026-01-02T02:00:00Z"},
+    ]
+    busy = {0: ("demo", 1), 1: ("demo", 2)}
+    root.write_status(size=2, busy=busy, children=entries)
+    url = harness.serve_with_actions(root)
+    page = harness.page(width=800, reduced_motion=False)
+    sample_cards(page)
+    record_fades(page)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="running"] > ul > li')
+    peek = page.locator('section[data-part="running"] pre.peek')
+    expect(peek).to_contain_text("first line")
+    page.wait_for_timeout(2500)  # two of the page's own one-second draws
+
+    # A refresh that brings the same cards with a newer status file, and a log that grew.
+    root.write_status(size=2, busy=busy, children=entries, at="2026-01-02T03:04:35Z")
+    with log.open("a") as appended:
+        appended.write("second line\n")
+    expect(peek).to_contain_text("second line", timeout=10_000)
+    page.wait_for_timeout(600)
+
+    expect(cards).to_have_count(2)
+    assert [f for f in fades(page) if f["part"] == "running"] == []
+    # The second card keeps its own box throughout: nothing opens or closes on it.
+    heights = {f[1]["height"] for f in running_frames(page) if len(f) == 2}
+    assert len(heights) == 1, heights
+    assert all(c["opacity"] == 1 and c["margin"] == 0 for f in running_frames(page) for c in f)
+
+
 TESTS = [
     test_the_ledger_loads_at_320_pixels_with_reduced_motion,
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
@@ -4964,6 +5137,9 @@ TESTS = [
     test_with_reduced_motion_a_slot_card_swaps_at_once_and_leaves_no_copy,
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
     test_a_running_cards_changing_log_does_not_fade_it,
+    test_a_running_card_arriving_in_a_live_refresh_fades_in_and_slides_its_space_open,
+    test_running_cards_drawn_on_load_and_on_coming_back_from_events_do_not_fade_or_slide,
+    test_a_running_card_that_only_updates_changes_in_place_without_a_fade_or_slide,
 ]
 
 
