@@ -4176,6 +4176,179 @@ def test_a_slot_taken_and_freed_updates_only_that_slots_card(harness):
     assert marked == ["0", "1", "2"], marked
 
 
+SLOT_FRAMES = """() => {
+  window.frames = [];
+  window.sampling = true;
+  const box = (el) => {
+    const r = el.getBoundingClientRect();
+    return [r.left, r.top, r.width, r.height];
+  };
+  const sample = () => {
+    const cards = [...document.querySelectorAll('section[data-part="slots"] li')];
+    const copy = document.querySelector('section[data-part="slots"] [data-fade="out"]');
+    window.frames.push({
+      t: performance.now(),
+      boxes: cards.map(box),
+      busy: cards[0].hasAttribute('data-colour'),
+      opacity: Number(getComputedStyle(cards[0]).opacity),
+      font: getComputedStyle(cards[0]).fontSize,
+      copy: copy === null ? null : {
+        opacity: Number(getComputedStyle(copy).opacity),
+        box: box(copy),
+        font: getComputedStyle(copy).fontSize,
+        inner: copy.firstElementChild === null ? null : getComputedStyle(copy.firstElementChild).fontSize,
+        hidden: copy.getAttribute('aria-hidden'),
+        inert: copy.inert,
+        events: getComputedStyle(copy).pointerEvents,
+        li: copy.localName === 'li',
+      },
+    });
+    if (window.sampling) requestAnimationFrame(sample);
+  };
+  sample();
+}"""
+
+
+def assert_a_slot_card_fades_in_place(frames, copies):
+    """Every frame, before the swap too, has the changing Slot's card and its neighbour at one box, and the copy sits on
+    the card at the card's text size."""
+    assert len({tuple(map(tuple, f["boxes"])) for f in frames}) == 1, [f["boxes"] for f in frames[:1] + frames[-1:]]
+    assert copies, "no outgoing copy was ever drawn"
+    assert copies[0]["copy"]["opacity"] > 0.5, copies[0]
+    assert copies[-1]["copy"]["opacity"] < copies[0]["copy"]["opacity"], (copies[0], copies[-1])
+    for f in copies:
+        copy = f["copy"]
+        assert (copy["hidden"], copy["inert"], copy["events"], copy["li"]) == ("true", True, "none", False), copy
+        assert copy["box"] == f["boxes"][0], f
+        assert copy["font"] == f["font"], f
+        assert copy["inner"] in (None, f["font"]), f
+    assert frames[-1]["copy"] is None
+
+
+def assert_a_slot_card_fades_in(shown):
+    """The frames of the incoming card: it starts faint, rises to whole within the fade and never dips."""
+    assert shown[0]["opacity"] < 0.5, shown[0]
+    assert shown[-1]["opacity"] == 1, shown[-1]
+    risen = next(f for f in shown if f["opacity"] >= 0.99)
+    assert 60 <= risen["t"] - shown[0]["t"] <= 600, (shown[0], risen)
+    assert [f["opacity"] for f in shown] == sorted(f["opacity"] for f in shown)
+
+
+def test_a_slot_card_crossfades_in_place_as_a_child_takes_its_slot(harness):
+    root = harness.state_root("slot-fade-in")
+    # A busy neighbour in the row from the start: a lone busy card is taller than a free one and grows every row,
+    # which has nothing to do with the fade.
+    root.write_status(size=2, busy={1: ("demo", 2)})
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="slots"] li')
+    expect(cards).to_have_count(2)
+    expect(cards.nth(0)).to_contain_text("free")
+    page.evaluate(SLOT_FRAMES)
+
+    root.write_status(size=2, busy={0: ("demo", 1), 1: ("demo", 2)})
+    expect(cards.nth(0)).not_to_contain_text("free", timeout=10_000)
+    page.wait_for_timeout(700)
+    frames = page.evaluate("window.sampling = false, window.frames")
+
+    assert_a_slot_card_fades_in([f for f in frames if f["busy"]])
+    # The old card is a copy over the new one: it starts whole, fades out, takes no clicks and is hidden.
+    assert_a_slot_card_fades_in_place(frames, [f for f in frames if f["copy"] is not None])
+    assert page.locator('section[data-part="slots"] [data-fade]').count() == 0
+    assert page.locator('section[data-part="slots"] > *').count() == 2  # the heading and the list
+
+    # Freed again, the copy is the busy card.
+    page.evaluate(SLOT_FRAMES)
+    root.write_status(size=2, busy={1: ("demo", 2)})
+    expect(cards.nth(0)).to_contain_text("free", timeout=10_000)
+    page.wait_for_timeout(700)
+    frames = page.evaluate("window.sampling = false, window.frames")
+    assert_a_slot_card_fades_in([f for f in frames if not f["busy"]])
+    copies = [f for f in frames if f["copy"] is not None]
+    assert copies and copies[0]["copy"]["inner"] is not None, copies[:1]
+    assert_a_slot_card_fades_in_place(frames, copies)
+
+
+def slot_fades(page):
+    return sorted(f["name"] for f in fades(page) if f["part"] == "slots")
+
+
+def test_only_a_change_of_holder_fades_a_slot_card_and_the_first_draw_does_not(harness):
+    root = harness.state_root("slot-fade-holder")
+    held = {"slot": 0, "project": "demo", "child": 1, "started": "2026-01-02T03:00:00Z"}
+    running_child(root)
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[held])
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    card = page.locator('section[data-part="slots"] li').first
+    expect(card).to_contain_text("claiming")
+    page.wait_for_timeout(300)
+    assert slot_fades(page) == [], "the first draw faded"
+
+    # The work line moves on, the holder does not: changed in place.
+    running = dict(held, issue="201", kind="work")
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    expect(card).to_contain_text("#201", timeout=10_000)
+    page.wait_for_timeout(300)
+    assert slot_fades(page) == [], "an update in place faded"
+
+    # Child A to Child B in one refresh crosses over.
+    root.events.execute("UPDATE children SET state = 'ended' WHERE id = 'demo-1'")
+    running_child(root, id="demo-2", number=2)
+    second = dict(running, child=2, issue="202")
+    root.write_status(size=2, busy={0: ("demo", 2)}, children=[second])
+    expect(card).to_contain_text("#202", timeout=10_000)
+    page.wait_for_timeout(500)
+    assert slot_fades(page) == ["fade-in", "fade-out"], slot_fades(page)
+
+    # Freeing the Slot crosses over too.
+    root.write_status(size=2)
+    expect(card).to_contain_text("free", timeout=10_000)
+    page.wait_for_timeout(500)
+    assert slot_fades(page) == ["fade-in", "fade-in", "fade-out", "fade-out"], slot_fades(page)
+    assert page.locator('section[data-part="slots"] [data-fade]').count() == 0
+
+
+def test_a_slot_change_made_while_another_page_is_on_show_does_not_fade_on_return(harness):
+    root = harness.state_root("slot-fade-return")
+    root.write_status(size=2)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=False)
+    record_fades(page)
+    page.goto(url + "/")
+    expect(page.locator('section[data-part="slots"] li')).to_have_count(2)
+    page.locator("header nav a[href=\"/events\"]").click()
+    expect(page.locator('section[data-part="slots"]')).to_have_count(0)
+    root.write_status(size=2, busy={0: ("demo", 1)})
+    page.wait_for_timeout(3000)
+    page.locator("header nav a[href=\"/\"]").click()
+    expect(page.locator('section[data-part="slots"] li').first).to_contain_text("claiming", timeout=10_000)
+    page.wait_for_timeout(400)
+    assert slot_fades(page) == [], slot_fades(page)
+
+
+def test_with_reduced_motion_a_slot_card_swaps_at_once_and_leaves_no_copy(harness):
+    root = harness.state_root("slot-fade-reduced")
+    root.write_status(size=2)
+    url = harness.serve(root)
+    page = harness.page(width=800, reduced_motion=True)
+    page.goto(url + "/")
+    cards = page.locator('section[data-part="slots"] li')
+    expect(cards).to_have_count(2)
+    page.evaluate(SLOT_FRAMES)
+    root.write_status(size=2, busy={0: ("demo", 1)})
+    expect(cards.nth(0)).not_to_contain_text("free", timeout=10_000)
+    page.wait_for_timeout(400)
+    frames = page.evaluate("window.sampling = false, window.frames")
+    busy = [f for f in frames if f["busy"]]
+    assert {f["opacity"] for f in busy} == {1}, busy[0]
+    assert all(f["copy"] is None for f in frames), next(f for f in frames if f["copy"] is not None)
+    settled(page, "document.querySelector('section[data-part=\"slots\"] [data-fade]') === null", 2)
+
+
 def test_focus_stays_on_a_look_entry_activated_by_keyboard(harness):
     root = harness.state_root("look-entry")
     url = harness.serve(root)
@@ -4377,6 +4550,10 @@ TESTS = [
     test_unchanged_cards_and_rows_survive_a_refresh_that_changes_their_siblings,
     test_a_child_starting_inserts_one_running_card_and_one_finishing_removes_one,
     test_a_slot_taken_and_freed_updates_only_that_slots_card,
+    test_a_slot_card_crossfades_in_place_as_a_child_takes_its_slot,
+    test_only_a_change_of_holder_fades_a_slot_card_and_the_first_draw_does_not,
+    test_a_slot_change_made_while_another_page_is_on_show_does_not_fade_on_return,
+    test_with_reduced_motion_a_slot_card_swaps_at_once_and_leaves_no_copy,
     test_focus_stays_on_a_look_entry_activated_by_keyboard,
     test_a_running_cards_changing_log_does_not_fade_it,
 ]
