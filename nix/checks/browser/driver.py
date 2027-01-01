@@ -385,6 +385,193 @@ def test_the_apps_ledger_loads_older_history_as_the_end_nears_the_view(harness):
     assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
 
 
+def linked_history(harness, name, count):
+    """`count` ended Children, each naming a Child log file, so every row has a link to tab to; the logs hold
+    `line of <number>`."""
+    root = harness.state_root(name)
+    seeded_history(root, count)
+    for number in range(1, count + 1):
+        log = root.write_log(f"finished-{number}.log", f"line of {number}\n")
+        root.end_child(child_id(number), child_log=str(log))
+    return root
+
+
+def record_history_asks(page):
+    """The History asks the page makes, as (seconds, address) in order."""
+    asks = []
+    page.on(
+        "request",
+        lambda request: "/api/v0/history" in request.url
+        and asks.append((time.monotonic(), request.url)),
+    )
+    return asks
+
+
+def older_asks(asks):
+    return [url for _, url in asks if re.search(r"[?&](before|through)=", url)]
+
+
+def seeded_history_root(harness, name, count):
+    root = harness.state_root(name)
+    seeded_history(root, count)
+    return root
+
+
+def test_tabbing_to_the_last_row_loads_older_rows_and_focus_stays_on_that_row(harness):
+    root = linked_history(harness, "ledger-older-focus", 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/?size=3")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(3)
+    links = history_section.locator("a[data-open]")
+    expect(links.nth(2)).to_have_attribute("href", re.compile(f"open={child_id(6)}$"))
+
+    links.nth(1).focus()
+    page.keyboard.press("Tab")
+    expect(history_section.locator("li")).to_have_count(8)
+    focused = "[document.activeElement.localName, document.activeElement.getAttribute('href')]"
+    name, href = page.evaluate(focused)
+    assert name == "a" and href.endswith(f"open={child_id(6)}"), (name, href)
+
+    page.keyboard.press("Tab")
+    name, href = page.evaluate(focused)
+    assert name == "a" and href.endswith(f"open={child_id(5)}"), (name, href)
+
+
+def test_loaded_rows_survive_a_live_update_and_a_new_child_joins_at_the_top(harness):
+    root = seeded_history_root(harness, "ledger-older-live", 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/?size=3")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(3)
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("li")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
+    page.evaluate("window.__marker = 'same document'")
+
+    root.insert_child(
+        id=child_id(9), number=9, project="demo", kind="issue", slot=0, state="ended",
+        started_at="2026-01-01T09:00:00Z", ended_at="2026-01-01T09:30:00Z", outcome="complete",
+    )
+    expect(history_section.locator("li")).to_have_count(9, timeout=10_000)
+    times = page.evaluate(HISTORY_TIMES)
+    assert times[0] == "2026-01-01T09:30:00Z", times
+    assert times[-1] == "2026-01-01T01:30:00Z", times
+    expect(history_section).to_contain_text("No older Child.")
+    expect(page).to_have_url(url + f"/?size=3&through={child_id(1)}")
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+
+
+def test_an_open_child_among_the_history_rows_stays_open_as_more_load(harness):
+    root = linked_history(harness, "ledger-older-open", 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    page.goto(url + "/?size=3")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("ul > li[data-tone]")).to_have_count(3)
+
+    history_section.locator("a[data-open]").nth(1).click()
+    shown = history_section.locator("li.open section[data-part='open-child']")
+    expect(shown.locator("pre[data-log]")).to_contain_text("line of 7")
+    page.evaluate("window.__marker = 'same document'")
+
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("ul > li[data-tone]")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
+    expect(history_section.locator("li.open")).to_have_count(1)
+    expect(shown.locator("pre[data-log]")).to_contain_text("line of 7")
+    assert page.evaluate("window.__marker") == "same document", "the page was loaded again"
+    query = parse_qs(urlparse(page.url).query)
+    assert query == {"size": ["3"], "open": [child_id(7)], "through": [child_id(1)]}, page.url
+
+    page.wait_for_timeout(2500)
+    expect(history_section.locator("li.open")).to_have_count(1)
+    expect(shown.locator("pre[data-log]")).to_contain_text("line of 7")
+
+
+def test_a_history_load_that_fails_is_tried_again_after_a_poll_period_not_at_once(harness):
+    root = seeded_history_root(harness, "ledger-older-retry", 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    failed = []
+
+    def refuse_the_first_older_ask(route):
+        if not failed:
+            failed.append(time.monotonic())
+            route.abort()
+        else:
+            route.continue_()
+
+    page.route(re.compile(r"/api/v0/history\?.*before="), refuse_the_first_older_ask)
+    asks = record_history_asks(page)
+    page.goto(url + "/?size=3")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(3)
+
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("li")).to_have_count(8, timeout=10_000)
+    expect(history_section).to_contain_text("No older Child.")
+
+    before = [(at, ask) for at, ask in asks if "before=" in ask]
+    assert before[0][1] == before[1][1], before
+    gap = before[1][0] - before[0][0]
+    assert 0.9 <= gap < 4, f"the retry came {gap:.2f}s after the failed ask"
+    assert older_asks(asks)[:2] == [before[0][1], before[1][1]], older_asks(asks)
+
+
+def test_the_end_of_history_says_no_older_child_and_asks_no_more(harness):
+    root = seeded_history_root(harness, "ledger-older-end", 8)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    asks = record_history_asks(page)
+    page.goto(url + "/?size=3")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(3)
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("li")).to_have_count(8)
+    expect(history_section).to_contain_text("No older Child.")
+
+    settled = len(older_asks(asks))
+    page.evaluate("scrollTo(0, 0)")
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(2500)
+    assert len(older_asks(asks)) == settled, older_asks(asks)[settled:]
+    expect(history_section.locator("li")).to_have_count(8)
+
+
+def test_a_history_that_reaches_its_cap_says_so_and_asks_no_more(harness):
+    root = seeded_history_root(harness, "ledger-older-cap", 1001)
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.set_viewport_size({"width": 800, "height": 200})
+    asks = record_history_asks(page)
+    page.goto(url + "/?size=1000")
+    history_section = page.locator('section[data-part="history"]')
+    expect(history_section.locator("li")).to_have_count(1000, timeout=20_000)
+    expect(history_section.locator("p[data-capped]")).to_have_count(0)
+    # One Child is behind the first page, so its load is the one that reaches the cap. That load answers and redraws
+    # all 1000 rows, which outlasts the default wait on a loaded runner.
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    expect(history_section.locator("p[data-capped]")).to_have_text(
+        "History shows at most 1000 Children at once.", timeout=20_000
+    )
+    expect(history_section).not_to_contain_text("No older Child.")
+
+    settled = len(older_asks(asks))
+    page.evaluate("scrollTo(0, 0)")
+    page.evaluate("scrollTo(0, document.documentElement.scrollHeight)")
+    page.wait_for_timeout(2500)
+    assert len(older_asks(asks)) == settled, older_asks(asks)[settled:]
+    expect(history_section.locator("li")).to_have_count(1000)
+
+
 def test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger(harness):
     root = harness.state_root("ledger-card-link")
     log = root.write_log("demo-1.log", "first peeked line\nsecond peeked line\n")
@@ -3716,6 +3903,12 @@ TESTS = [
     test_a_slot_taken_between_refreshes_shows_without_a_reload,
     test_the_apps_ledger_has_one_top_level_heading_and_named_sections_at_320_pixels,
     test_the_apps_ledger_loads_older_history_as_the_end_nears_the_view,
+    test_tabbing_to_the_last_row_loads_older_rows_and_focus_stays_on_that_row,
+    test_loaded_rows_survive_a_live_update_and_a_new_child_joins_at_the_top,
+    test_an_open_child_among_the_history_rows_stays_open_as_more_load,
+    test_a_history_load_that_fails_is_tried_again_after_a_poll_period_not_at_once,
+    test_the_end_of_history_says_no_older_child_and_asks_no_more,
+    test_a_history_that_reaches_its_cap_says_so_and_asks_no_more,
     test_a_running_cards_link_covers_its_line_and_not_its_peek_in_the_apps_ledger,
     test_with_actions_off_the_apps_ledger_offers_no_project_controls_and_carries_no_token,
     test_abort_opens_its_dialog_modally_and_sends_nothing_until_confirmed,
