@@ -4,6 +4,35 @@ const noop = (): void => {};
 
 const px = (n: number): string => `${n}px`;
 
+/**
+ * The one open or close in motion on a card. A newer motion on the same logs takes it over, and only the motion that
+ * is still `owner` tidies up. A close `moving` can be run backwards by `reverseClose`; once its logs have landed on
+ * the peek it is in `handover`.
+ */
+interface Motion {
+  kind: 'open' | 'close';
+  logs: HTMLElement;
+  phase: 'moving' | 'handover';
+  undone: boolean;
+  // Starts a moving close backwards in place, and settles when the card is back as it was before the close.
+  reverse?: () => Promise<void>;
+}
+let owner: Motion | null = null;
+
+/**
+ * Runs the close in motion backwards from where it is, so the card grows back to open with no jump, and the close
+ * resolves undone once it gets there. `false` when no close is moving (none, or already over the peek), which leaves
+ * the card to the undo the close returned.
+ */
+export function reverseClose(): boolean {
+  const motion = owner;
+  if (motion?.kind !== 'close' || motion.phase !== 'moving' || motion.undone || !motion.logs.isConnected) return false;
+  if (motion.reverse === undefined) return false;
+  motion.undone = true;
+  void motion.reverse();
+  return true;
+}
+
 const lastThree = (text: string): string => text.trimEnd().split('\n').slice(-3).map((line) => line.trimEnd()).join('\n');
 
 /** Whether the last three lines of `logs` read the same as `peek`'s, so the pixels of one already are the other's. */
@@ -19,6 +48,9 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   const card = logs.parentElement;
   const peek = card?.closest('section[data-part="running"]') ? card.querySelector<HTMLElement>(':scope > pre.peek') : null;
   if (peek === null) return shadeOpen(logs);
+
+  const mine: Motion = { kind: 'open', logs, phase: 'moving', undone: false };
+  owner = mine;
 
   // A tab or view switch under the grow replaces the log view, so the grow looks it up again, not holds it.
   const scrollerOf = (): HTMLElement | null => logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
@@ -68,6 +100,7 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
     ]);
   }
   const tidy = (): void => {
+    if (owner === mine) owner = null;
     logs.removeAttribute('data-grow');
     // `target` pads whichever view is current, which a tab switch under the grow may have brought in.
     for (const el of [...parts, scrollerOf()]) if (el !== null) unstyle(el);
@@ -159,7 +192,7 @@ export async function foldOpen(logs: HTMLElement): Promise<void> {
   growth.disconnect();
   cancelAnimationFrame(frame);
   // A close that came meanwhile took the Panel over, and tidies it itself.
-  if (!logs.isConnected || !logs.hasAttribute('data-grow')) return;
+  if (!logs.isConnected || owner !== mine) return;
   tidy();
   pin();
 }
@@ -184,6 +217,19 @@ async function transitionsEnd(root: HTMLElement, seconds: number): Promise<void>
   await Promise.race([ended, late]);
   clearTimeout(ceiling);
 }
+
+/** Each running transition of `own` under `root` with the value it started from: the values to set back to run them backwards. */
+function startsOf(root: HTMLElement, own: Set<HTMLElement | null>): Array<[HTMLElement, string, string]> {
+  const starts: Array<[HTMLElement, string, string]> = [];
+  for (const a of root.getAnimations({ subtree: true })) {
+    if (!(a instanceof CSSTransition) || !(a.effect instanceof KeyframeEffect) || !(a.effect.target instanceof HTMLElement) || !own.has(a.effect.target)) continue;
+    const value = a.effect.getKeyframes()[0]?.[camel(a.transitionProperty)];
+    if (typeof value === 'string') starts.push([a.effect.target, a.transitionProperty, value]);
+  }
+  return starts;
+}
+
+const camel = (property: string): string => property.replace(/^-/, '').replace(/-([a-z])/g, (_, c: string) => c.toUpperCase());
 
 /** The peek's text box, measured unhidden (a peek is hidden while its logs are open, and a hidden one has no box). */
 function measurePeek(peek: HTMLElement): { height: number; padding: { left: number; right: number; bottom: number }; muted: string } {
@@ -220,6 +266,8 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   // by `shadeOpen`, which is swapped undrawn, as shadeClose does. One drawing open by `foldOpen` is frozen where it is.
   if (logs.hasAttribute('data-fold') || (!growing && logs.hasAttribute('style'))) return noop;
   if (growing) freeze(logs);
+  const me: Motion = { kind: 'close', logs, phase: 'moving', undone: false };
+  owner = me;
 
   const scroller = logs.querySelector<HTMLElement>('pre[data-log], ol[data-readable]');
   const tabs = logs.querySelector<HTMLElement>('.tabs');
@@ -234,6 +282,7 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     if (scroller !== null) scroller.scrollTop = scroller.scrollHeight;
   };
   const undo = (): void => {
+    if (owner === me) owner = null;
     logs.removeAttribute('data-fold');
     peek.removeAttribute('data-fold');
     unstyle(peek);
@@ -300,6 +349,15 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
     frame = requestAnimationFrame(follow);
   };
   void logs.offsetHeight;
+  // Taken now, as a transition that has ended (the tabs' fade) is no longer listed to be run backwards.
+  const starts = startsOf(logs, new Set([logs, scroller, tabs, ...entries]));
+  let reversal: Promise<void> | undefined;
+  me.reverse = () => {
+    // Each value is set back to where it started, so the transitions it replaces turn round from where they are.
+    for (const [el, name, value] of starts) el.style.setProperty(name, value);
+    reversal = transitionsEnd(logs, seconds);
+    return reversal;
+  };
   // With nothing to draw in height, the other transitions are the wait; none at all is the end.
   const others = logs.getAnimations().some((a) => a instanceof CSSTransition && a.transitionProperty === 'height')
     ? undefined
@@ -307,9 +365,16 @@ export async function foldClose(logs: HTMLElement): Promise<() => void> {
   const waited = transitioned(logs, 'height', seconds, others);
   follow();
   await waited;
+  // Taken back: the height's turning round ended this wait, the rest of the motion is still on its way back.
+  if (me.undone) await reversal;
   cancelAnimationFrame(frame);
   // A newer move already swapped the logs out and drew the card closed: nothing is left to hand over.
   if (!logs.isConnected) return undo;
+  if (me.undone) {
+    undo();
+    return noop;
+  }
+  me.phase = 'handover';
   pin();
 
   // The handover: the peek is shown and the Panel laid over it, its top at the peek's, measured in fractions as a
