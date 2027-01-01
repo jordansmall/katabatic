@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
 import { DecodeError } from './decode.ts';
-import { decodeHistory, historyView } from './history.ts';
+import { decodeHistory, historyView, mayLoadOlder, nextThrough } from './history.ts';
 import { paletteSlot } from './events-page.ts';
 import { parseQuery } from './query.ts';
 
@@ -311,17 +311,15 @@ test('an empty History says so, with the filters kept', () => {
   assert.deepEqual(view([], NOW).days, []);
 });
 
-test('Older asks for the page before the last row and drops through, and the end of a through page says there is no older Child', () => {
+test('the end of History says there is no older Child, whatever the address holds, and nothing is said while an older Child remains', () => {
   const older = '01945f2c-0000-7000-8000-000000000005';
   const through = '01945f2c-0000-7000-8000-000000000009';
-  const more = view([childRow()], NOW, 'UTC', { older, through }, `?through=${through}&project=a`);
-  assert.deepEqual(more.older, { text: 'Older', href: `/?project=a&before=${older}` });
-  assert.equal(more.noOlder, null);
-  const last = view([childRow()], NOW, 'UTC', { through }, `?through=${through}`);
-  assert.equal(last.older, null);
-  assert.equal(last.noOlder, 'No older Child.');
-  // Nothing says so for a page that is not through a Child, nor for one with no Child to be older than.
-  assert.equal(view([childRow()], NOW).noOlder, null);
+  assert.equal(view([childRow()], NOW, 'UTC', { older, through }, `?through=${through}`).noOlder, null);
+  assert.equal(view([childRow()], NOW, 'UTC', { older }).noOlder, null);
+  assert.equal(view([childRow()], NOW, 'UTC', { through }, `?through=${through}`).noOlder, 'No older Child.');
+  assert.equal(view([childRow()], NOW).noOlder, 'No older Child.');
+  // Nothing says so for a page with no Child to be older than.
+  assert.equal(view([], NOW).noOlder, null);
   assert.equal(view([], NOW, 'UTC', { through }).noOlder, null);
 });
 
@@ -349,9 +347,33 @@ test('only the first row for the open Child is open, and none is when a Running 
   assert.deepEqual(links(true), [['Open Child log', false], ['Open Child log', false], ['Open Child log', false]]);
 });
 
-test('the open Child stays in the filter and Older links', () => {
-  const older = '01945f2c-0000-7000-8000-000000000005';
-  const shown = view([childRow()], NOW, 'UTC', { older }, `?open=${ID}&tab=stderr`);
-  assert.equal(shown.older?.href, `/?open=${ID}&tab=stderr&before=${older}`);
+test('the open Child stays in the filter links', () => {
+  const shown = view([childRow()], NOW, 'UTC', {}, `?open=${ID}&tab=stderr`);
   assert.equal(shown.filters.failed.href, `/?open=${ID}&tab=stderr&failed=1`);
+});
+
+test('the next `through` is the last Child an older page shows, past any events and Children with no identity or an id unsafe for an address', () => {
+  const a = '01945f2c-0000-7000-8000-000000000005';
+  const b = '01945f2c-0000-7000-8000-000000000004';
+  const event = { row: 'event', at: T('2026-12-23T10:00:00Z'), event: { at: T('2026-12-23T10:00:00Z'), id: a, kind: 'resumed', project: 'demo' } };
+  const older = (...rows: object[]) => decodeHistory(pageOf(rows, {}));
+  assert.equal(nextThrough(older(childRow({ id: a }), childRow({ id: b }))), b);
+  assert.equal(nextThrough(older(childRow({ id: a }), childRow({ id: b }), event)), b);
+  assert.equal(nextThrough(older(childRow({ id: a }), childRow({ id: null }))), a);
+  assert.equal(nextThrough(older(childRow({ id: a }), childRow({ id: 'a b' }))), a);
+  assert.equal(nextThrough(older(childRow({ id: null }))), null);
+  assert.equal(nextThrough(older()), null);
+});
+
+test('another older page may load only while something is older, below the cap, and a Child can be named', () => {
+  const id = '01945f2c-0000-7000-8000-000000000005';
+  const older = '01945f2c-0000-7000-8000-000000000003';
+  const page = (over: object, rows: object[] = [childRow({ id })]) => decodeHistory(pageOf(rows, over));
+  assert.equal(mayLoadOlder(page({ older })), true);
+  // At the end of History.
+  assert.equal(mayLoadOlder(page({ older: null })), false);
+  // A `through` page still sets `older` at the cap, but nothing loads past it.
+  assert.equal(mayLoadOlder(page({ older, capped: true, cap: 1000 })), false);
+  assert.equal(mayLoadOlder(page({ older }, [])), false);
+  assert.equal(mayLoadOlder(page({ older }, [childRow({ id: null })])), false);
 });

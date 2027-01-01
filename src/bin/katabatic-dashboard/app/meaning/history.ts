@@ -99,8 +99,7 @@ export type HistoryView = {
   days: HistoryDay[];
   /** Said when the answer stopped at its cap. */
   capped: string | null;
-  older: Link | null;
-  /** Said at the end of a page through a Child, which has none older. */
+  /** Said at the end of History, when no Child is older than the last one shown. */
   noOlder: string | null;
 };
 
@@ -264,7 +263,19 @@ export function historyView(page: History, query: PageQuery, now: number, zone?:
     empty: placed.length === 0 ? emptyOf(page, query) : null,
     days: daysOf(placed, now, zone),
     capped: page.capped ? `History shows at most ${page.cap} Children at once.` : null,
-    older: page.older === null ? null : { text: 'Older', href: `/${query.without('through').with('before', page.older)}` },
-    noOlder: page.older === null && page.through !== null && page.rows.some((row) => row.row === 'child') ? 'No older Child.' : null,
+    noOlder: page.older === null && page.rows.some((row) => row.row === 'child') ? 'No older Child.' : null,
   };
+}
+
+/** The Child that the address should run `through` once `older` is on show: the last Child it lists with a plain id, `null` when none. */
+export function nextThrough(older: History): string | null {
+  return older.rows.flatMap((row) => (row.row === 'child' && row.id !== null && isPlain(row.id) ? [row.id] : [])).at(-1) ?? null;
+}
+
+/**
+ * Whether the page just loaded leaves another older page to load. `older` alone is not enough: with `through`
+ * the page runs to the cap and still sets it, so the cap ends the loading.
+ */
+export function mayLoadOlder(page: History): boolean {
+  return page.older !== null && !page.capped && nextThrough(page) !== null;
 }
