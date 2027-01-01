@@ -280,7 +280,8 @@ The Dashboard's front page, read top to bottom at a glance: a sentence
 saying how many of the Pool's Slots are in use, one card per Slot naming the
 Project and work that holds it, every Project with one word for its
 state, the last 24 hours of Slot usage by Project, and the Children running,
-each a card, itself a link, with a peek at its log.
+each a card, itself a link, with a peek at its log while its Child is not
+open.
 _Avoid_: home page, overview, front page.
 
 **Live view**:
