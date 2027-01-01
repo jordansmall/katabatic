@@ -23,7 +23,7 @@ import { Header } from './presentation/header.tsx';
 import { MissingMain } from './presentation/missing.tsx';
 import { childLayout, eventsLayout, Layout, ledgerLayout, projectsLayout } from './presentation/panels.tsx';
 import { Progress } from './presentation/progress.tsx';
-import { foldClose, foldOpen } from './presentation/fold.ts';
+import { foldClose, foldOpen, reverseClose } from './presentation/fold.ts';
 import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
@@ -335,7 +335,9 @@ function undoMove(): void {
   moves++;
   pending = null;
   waitOver();
-  // Drops the open's fetch; a close still drawing up is undone by its own move, which finds itself overtaken.
+  // A close still moving runs backwards and its move finds the card back; one over the peek is undone by its own move.
+  reverseClose();
+  // Drops the open's fetch.
   router.cancel();
 }
 
