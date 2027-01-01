@@ -650,9 +650,10 @@ section[data-part=\"history\"] section[data-part=\"open-child\"] { margin: 0;
 @media (prefers-reduced-motion: no-preference) {
   section[data-part=\"open-child\"] { transition: height 0.2s ease-out; }
 }
-section[data-part=\"running\"] > ul { display: grid; grid-template-columns: minmax(0, 1fr);
-  gap: 0.6rem; }
-section[data-part=\"running\"] > ul > li { border: 1px solid var(--hairline); border-radius: 10px;
+/* A column, not a grid: a grid track cannot go below zero, so an arriving card's negative margin could not close its gap. */
+section[data-part=\"running\"] > ul { --card-gap: 0.6rem; display: flex; flex-direction: column;
+  gap: var(--card-gap); }
+section[data-part=\"running\"] > ul > li { flex: none; min-width: 0; border: 1px solid var(--hairline); border-radius: 10px;
   background: var(--surface); transition: box-shadow 0.15s; }
 section[data-part=\"running\"] > ul > li:has(> a:hover) { box-shadow: 0 1px 8px var(--shadow); }
 section[data-part=\"running\"] > ul > li > a { display: block; }
@@ -736,6 +737,13 @@ section[data-part=\"running\"] section[data-part=\"open-child\"][data-fold] ol[d
   @keyframes fade-out { to { opacity: 0; } }
   [data-key][data-fade=\"in\"] { animation: fade-in 0.15s ease-out; }
   [data-key][data-fade=\"out\"] { animation: fade-out 0.15s ease-in forwards; }
+  /* An arriving card's height, border and gap open as it fades in, so the cards below move down with it. */
+  @keyframes card-open {
+    from { height: 0; border-width: 0; margin-bottom: calc(-1 * var(--card-gap)); }
+    to { height: var(--card-height); border-width: 1px; margin-bottom: 0; }
+  }
+  section[data-part=\"running\"] > ul > li[data-fade=\"in\"] { overflow: hidden;
+    animation: fade-in 0.15s ease-out, card-open 0.2s ease-out; }
   @keyframes progress-pulse { from { opacity: 0.3; } }
   .progress { animation: progress-pulse 0.8s ease-in-out infinite alternate; }
 }
@@ -1651,6 +1659,13 @@ mod tests {
         if compounds.len() == 1 && compounds[0].starts_with(":root") {
             return false;
         }
+        // A keyframe stop styles no element; a nested one arrives as `@keyframes x { from`.
+        if compounds
+            .last()
+            .is_some_and(|last| matches!(*last, "from" | "to") || last.ends_with('%'))
+        {
+            return false;
+        }
         let card_span_attribute = ["span[data-colour]", "span[data-tone]"];
         let last = compounds.last().copied().unwrap_or_default();
         if card_span_attribute
@@ -1722,6 +1737,8 @@ mod tests {
             "pre { overflow: hidden; }",
             ":root[data-look=\"x\"] { height: 1px; }",
             "span[data-colour] { height: 1px; }",
+            "@keyframes x { from { height: 0; } to { height: 1px; } }",
+            "50% { height: 1px; }",
             "section[data-part=\"slots\"] li { line-height: 1.2; min-height: 0; overflow-wrap: anywhere; }",
         ] {
             assert!(slot_card_clippers(rule).is_empty(), "{rule}");
