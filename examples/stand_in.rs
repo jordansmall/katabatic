@@ -53,11 +53,12 @@
 use std::collections::BTreeMap;
 use std::env;
 use std::fs;
-use std::io::{self, Write};
-use std::os::fd::FromRawFd;
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd};
 use std::path::{Path, PathBuf};
 use std::process;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicI32, Ordering};
 use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
@@ -72,9 +73,10 @@ fn main() {
     }
     // Before any thread exists and before any STAND_IN_* variable is read.
     apply_script();
-    // Blocked before any thread exists, so every thread inherits the mask and
-    // only the watcher's sigwait can take a signal.
-    let signals = env::var("STAND_IN_SIGNALS").ok().map(block_signals);
+    // Before the record is written, so a signal sent once it is read already reaches the watcher.
+    if let Ok(path) = env::var("STAND_IN_SIGNALS") {
+        route_signals(path);
+    }
 
     let record_path = env::var("STAND_IN_RECORD").expect("STAND_IN_RECORD is required");
 
@@ -132,10 +134,6 @@ fn main() {
         let tmp = format!("{path}.{}.tmp", process::id());
         fs::write(&tmp, descendant.id().to_string()).unwrap();
         fs::rename(&tmp, &path).unwrap();
-    }
-
-    if let Some((set, file)) = signals {
-        std::thread::spawn(move || watch_signals(set, file));
     }
 
     if let Ok(path) = env::var("STAND_IN_STDOUT_WAIT_FOR") {
@@ -305,42 +303,118 @@ fn log_line(line: &str) {
     file.write_all(format!("{line}\n").as_bytes()).unwrap();
 }
 
-/// Blocks SIGTERM and SIGINT in the calling thread and opens the record `path`.
-fn block_signals(path: String) -> (libc::sigset_t, fs::File) {
+/// The write end of the self-pipe `route_signals` makes, for `on_signal`.
+static SIGNAL_PIPE: AtomicI32 = AtomicI32::new(-1);
+
+/// The pipe's read end and the signal log, which the record's `fds` must leave out: the launcher
+/// never passed them in.
+static OWN_FDS: OnceLock<[i32; 3]> = OnceLock::new();
+
+#[cfg(target_os = "linux")]
+use libc::__errno_location as errno_location;
+#[cfg(target_os = "macos")]
+use libc::__error as errno_location;
+
+/// Writes the signal number as one byte; `write` is async-signal-safe.
+extern "C" fn on_signal(signal: libc::c_int) {
+    let byte = signal as u8;
+    // SAFETY: errno is thread-local and always valid to access. The write may change it, and the
+    // code this handler interrupted may be about to read it.
+    let saved = unsafe { *errno_location() };
+    // SAFETY: a one-byte buffer that outlives the call.
+    unsafe {
+        libc::write(
+            SIGNAL_PIPE.load(Ordering::Relaxed),
+            (&raw const byte).cast(),
+            1,
+        );
+        *errno_location() = saved;
+    };
+}
+
+/// Routes SIGTERM and SIGINT into a pipe, opens the record `path` and starts the watcher that logs
+/// what the pipe carries. Then blocks both signals in the calling thread, so only the watcher runs
+/// a handler. Handlers rather than `sigwait`, which on macOS drops a signal that arrives as the
+/// waiter wakes. The block comes once the watcher is running: on macOS a signal that no thread
+/// can take is parked on main.
+fn route_signals(path: String) {
     let file = fs::OpenOptions::new()
         .create(true)
         .append(true)
         .open(path)
         .unwrap();
-    // SAFETY: an all-zero sigset_t is a valid out-parameter for sigemptyset, which then
-    // initialises it.
-    let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
-    // SAFETY: set outlives these calls; a null old-mask pointer is allowed.
+    let mut fds = [0; 2];
+    // SAFETY: fds has room for the two descriptors pipe writes.
+    assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
+    for fd in fds {
+        // SAFETY: fd was just opened; the lingerer copy must not inherit it.
+        assert_eq!(
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) },
+            0
+        );
+    }
+    SIGNAL_PIPE.store(fds[1], Ordering::Relaxed);
+    OWN_FDS.set([fds[0], fds[1], file.as_raw_fd()]).unwrap();
+    // SAFETY: an all-zero sigaction is valid once its handler, mask and flags are set.
+    let mut action: libc::sigaction = unsafe { std::mem::zeroed() };
+    action.sa_sigaction = on_signal as extern "C" fn(libc::c_int) as libc::sighandler_t;
+    // SAFETY: action outlives these calls; a null old-action pointer is allowed.
     unsafe {
+        libc::sigemptyset(&mut action.sa_mask);
+        // Linux: mask the sibling so the two writes keep the order the kernel handed the signals
+        // over; a blocked signal stays in shared pending, so nothing parks.
+        #[cfg(target_os = "linux")]
+        {
+            action.sa_flags = libc::SA_RESTART;
+            libc::sigaddset(&mut action.sa_mask, libc::SIGTERM);
+            libc::sigaddset(&mut action.sa_mask, libc::SIGINT);
+        }
+        // macOS: mask nothing, not even the signal being handled. Main blocks both, so a signal
+        // also blocked on the watcher is parked on main by XNU and never delivered. `on_signal`
+        // is reentrant, so nesting is safe; back-to-back signals may be written out of order.
+        #[cfg(target_os = "macos")]
+        {
+            action.sa_flags = libc::SA_RESTART | libc::SA_NODEFER;
+        }
+        libc::sigaction(libc::SIGTERM, &action, std::ptr::null_mut());
+        libc::sigaction(libc::SIGINT, &action, std::ptr::null_mut());
+    }
+    // SAFETY: fds[0] is open and owned by nothing else.
+    let pipe = unsafe { fs::File::from_raw_fd(fds[0]) };
+    let (running, started) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        running.send(()).unwrap();
+        watch_signals(pipe, file);
+    });
+    started.recv().unwrap();
+    // SAFETY: an all-zero sigset_t is a valid out-parameter for sigemptyset, which then
+    // initialises it; a null old-mask pointer is allowed.
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
         libc::sigemptyset(&mut set);
         libc::sigaddset(&mut set, libc::SIGTERM);
         libc::sigaddset(&mut set, libc::SIGINT);
         libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
     }
-    (set, file)
 }
 
-fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
+fn watch_signals(mut pipe: fs::File, mut file: fs::File) {
     let exit_on: Option<u32> = env::var("STAND_IN_EXIT_ON_SIGNAL")
         .ok()
         .and_then(|n| n.parse().ok());
     let mut count = 0;
     loop {
-        let mut signal = 0;
-        // SAFETY: set and signal outlive the call.
-        if unsafe { libc::sigwait(&set, &mut signal) } != 0 {
-            continue;
-        }
-        // macOS's sigwait turns an interrupted wait into success without setting `signal`.
-        let name = match signal {
+        let mut byte = [0u8];
+        // read_exact retries an interrupted read.
+        pipe.read_exact(&mut byte).unwrap();
+        let name = match libc::c_int::from(byte[0]) {
             libc::SIGTERM => "TERM",
             libc::SIGINT => "INT",
-            _ => continue,
+            other => {
+                // A panic would end only this thread and leave the process hanging.
+                eprintln!("the signal pipe carries only TERM and INT, got byte {other}");
+                process::abort();
+            }
         };
         // Unbuffered, so the line is in the file before anything the test sees afterwards.
         writeln!(file, "{name}").unwrap();
@@ -371,7 +445,9 @@ fn watch_signals(set: libc::sigset_t, mut file: fs::File) {
 /// descriptor at 1024 or above is never recorded.
 fn open_fds() -> Vec<i64> {
     let limit = i64::from(unsafe { libc::getdtablesize() }).min(1024);
+    let own = OWN_FDS.get().copied().unwrap_or([-1; 3]);
     (0..limit)
+        .filter(|&fd| !own.contains(&(fd as i32)))
         .filter(|&fd| unsafe { libc::fcntl(fd as libc::c_int, libc::F_GETFD) } != -1)
         .collect()
 }

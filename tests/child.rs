@@ -938,6 +938,77 @@ fn wait_for_file(path: &Path) {
     }
 }
 
+/// Exactly one thread of the stand-in leaves SIGTERM and SIGINT unblocked once it has recorded, so
+/// handlers run one at a time and in the order the kernel hands the signals over.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_stand_in_leaves_its_signals_unblocked_in_exactly_one_thread() {
+    let mut fx = Fixture::new("one-signal-thread");
+    fx.set_var("STAND_IN_HANG", "1");
+    fx.set_var(
+        "STAND_IN_SIGNALS",
+        fx.root.join("signals").to_str().unwrap(),
+    );
+    let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+    let pid = fx.record()["pid"].as_u64().unwrap();
+    let both: u64 = (1 << (libc::SIGINT - 1)) | (1 << (libc::SIGTERM - 1));
+    // The watcher is there once the stand-in has two threads.
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let masks = loop {
+        let masks: Vec<(String, u64)> = fs::read_dir(format!("/proc/{pid}/task"))
+            .unwrap()
+            .filter_map(|task| fs::read_to_string(task.ok()?.path().join("status")).ok())
+            .map(|status| {
+                let mask = status
+                    .lines()
+                    .find_map(|l| l.strip_prefix("SigBlk:"))
+                    .unwrap()
+                    .trim()
+                    .to_string();
+                let bits = u64::from_str_radix(&mask, 16).unwrap();
+                (mask, bits)
+            })
+            .collect();
+        if masks.len() >= 2 || Instant::now() >= deadline {
+            break masks;
+        }
+        thread::sleep(Duration::from_millis(10));
+    };
+    drop((stop, rx));
+    let unblocked: Vec<&str> = masks
+        .iter()
+        .filter(|(_, bits)| bits & both != both)
+        .map(|(mask, _)| mask.as_str())
+        .collect();
+    assert_eq!(masks.len(), 2, "threads' SigBlk: {masks:?}");
+    assert_eq!(
+        unblocked.len(),
+        1,
+        "threads leaving a signal unblocked, by SigBlk: {unblocked:?}"
+    );
+}
+
+/// The record's descriptors are the ones the launcher passed in, not the stand-in's own signal
+/// pipe.
+#[test]
+fn the_stand_in_records_no_descriptor_it_was_not_started_with_when_routing_signals() {
+    let fds_of = |name: &str, signals: bool| {
+        let mut fx = Fixture::new(name);
+        fx.set_var("STAND_IN_HANG", "1");
+        if signals {
+            fx.set_var(
+                "STAND_IN_SIGNALS",
+                fx.root.join("signals").to_str().unwrap(),
+            );
+        }
+        let (stop, rx) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
+        let fds = fx.record()["fds"].clone();
+        drop((stop, rx));
+        fds
+    };
+    assert_eq!(fds_of("fds-routed", true), fds_of("fds-plain", false));
+}
+
 #[test]
 fn the_child_log_holds_everything_the_stand_in_wrote_in_order_across_the_release() {
     let mut fx = Fixture::new("take-up-log");

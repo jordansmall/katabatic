@@ -2578,8 +2578,8 @@ fn abort_makes_the_named_child_stop_in_two_steps_and_says_it_was_accepted() {
     let ends = run.wait_for_event_where("child-ended", |e| e["project"] == "demo");
     assert_eq!(ends[0]["stoppedOnRequest"], true, "{ends:?}");
     let log = run.log();
-    // Sent back to back, so the stand-in's sigwait takes them lowest number first: the log can
-    // show that each arrived once, not their order.
+    // Sent back to back, so either may reach the stand-in first: the log can show that each
+    // arrived once, not their order.
     let mut signals: Vec<&str> = log
         .iter()
         .filter_map(|l| l.strip_prefix("signal "))
