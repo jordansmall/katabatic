@@ -78,7 +78,7 @@ in
     systemd.user.services.katabatic = lib.mkIf pkgs.stdenv.hostPlatform.isLinux {
       Unit = {
         Description = "Katabatic";
-        # A failed condition skips the start without failing the unit, so no restart loop before the first Apply.
+        # Before the first Apply this skips the start without failing the unit, so nothing restarts.
         ConditionPathExists = escapeSpecifiers "${cfg.stateRoot}/applied";
       };
       Service = {
@@ -97,7 +97,6 @@ in
         {
           Unit = {
             Description = "Katabatic Dashboard";
-            # A failed condition skips the start without failing the unit, so no restart loop before the first Apply.
             ConditionPathExists = escapeSpecifiers "${cfg.stateRoot}/applied";
           };
           Service = {
@@ -115,7 +114,7 @@ in
         KeepAlive.SuccessfulExit = false;
         # launchd's default is 20s before SIGKILL; zero is infinity, as a drain has no limit.
         ExitTimeOut = 0;
-        # launchd otherwise kills the rest of the job's process group when it ends; a stop must reach Katabatic alone.
+        # Otherwise launchd kills the rest of the job's process group when Katabatic ends.
         AbandonProcessGroup = true;
         # Only the login session at the screen, not an SSH login.
         LimitLoadToSessionType = "Aqua";
@@ -125,7 +124,7 @@ in
           "-c"
           # The State root is argv, never script text, so it needs no quoting. `exec`
           # makes Katabatic the launched process, so launchd's stop signal reaches it
-          # and not a shell. A clean exit without the link is not restarted.
+          # and not a shell.
           ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic" run --state-root "$1"''
           "katabatic"
           cfg.stateRoot
@@ -145,7 +144,6 @@ in
             ProgramArguments = [
               "/bin/sh"
               "-c"
-              # As Katabatic's, without the link nothing runs and nothing restarts.
               ''[ -e "$1/applied" ] || exit 0; exec "$1/applied/bin/katabatic-dashboard" --state-root "$1"''
               "katabatic-dashboard"
               cfg.stateRoot

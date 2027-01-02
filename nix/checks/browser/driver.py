@@ -1,6 +1,5 @@
 """Drives the Dashboard in headless Chromium over fixture State roots.
 
-Each test is a function taking a Harness; failures print and exit non-zero.
 Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATIC_DESCRIPTION
 naming the fixture description. Test function names on the command line select which tests run.
 """
@@ -85,12 +84,11 @@ class StateRoot:
     def write_status(
         self, size, busy=(), children=(), projects=(), at="2026-01-02T03:04:05Z", removal_days=None
     ):
-        """`at` is when Katabatic wrote the file. `busy` maps a Slot number to (project, child number); `children` are status.json
-        Child entries, e.g. {"slot": 0, "project": "demo", "child": 1, "started": "..."};
-        `projects` are its Project entries, e.g. {"name": "demo", "pause": {"ends": "..."}}. The Live view does not read a pause
-        from here but from the pause file (`write_pause`); the Ledger still does. `removal_days` is the
-        `logRemoval.days` Katabatic writes while it deletes old logs: a Child log that is absent and
-        named by nothing newer than that many days reads `pruned`, not `missing`."""
+        """`at` is when Katabatic wrote the file. `busy` maps a Slot number to (project, child
+        number). `children` are status.json Child entries, such as {"slot": 0, "project": "demo",
+        "child": 1}, and `projects` its Project entries. The Live view reads a pause from
+        `write_pause`, not here. With `removal_days`, the `logRemoval.days` Katabatic writes, an
+        absent Child log that nothing newer than that many days names reads `pruned`."""
         slots = [
             {"slot": n, "state": "busy", "project": busy[n][0], "child": busy[n][1]}
             if n in busy
@@ -112,8 +110,8 @@ class StateRoot:
         temporary.rename(self.path / "status.json")
 
     def write_pause(self, name, ends):
-        """Pauses Project `name` until `ends` (a datetime) as the Dashboard and `katabatic pause` do: its pause file, which the
-        Live view reads itself, so no status write is needed."""
+        """Pauses Project `name` until `ends` (a datetime) by writing its pause file, as the Dashboard and
+        `katabatic pause` do. The Live view reads that file itself, so no status write is needed."""
 
         def stamp(time):
             return time.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1004,7 +1002,7 @@ def test_abort_is_reached_opened_and_confirmed_by_keyboard_and_sends_one_request
 
 
 def test_an_abort_confirmed_while_katabatic_is_not_running_says_so_in_the_cards_mark(harness):
-    # The app is not told whether Katabatic runs, so Abort stays offered, as the Projects' actions do; the answer says so.
+    # The app is not told whether Katabatic runs, so Abort stays offered and the answer says it is not running.
     root, log, url, lock = abortable_running_child(harness, "abort-not-running")
     lock.close()
     page = harness.page(width=800)
@@ -2005,7 +2003,7 @@ def test_opening_a_running_card_whose_short_log_has_long_wrapping_lines_grows_wi
 
 
 def test_opening_a_running_card_whose_short_log_needs_no_scrollbar_keeps_its_wrapping_to_the_end_with_the_scrollbar_shown(harness):
-    # 94 and 95 columns wrap beside a scrollbar's share of the width and not without it, so a log that keeps no scrollbar
+    # 94 and 95 columns wrap only beside a scrollbar's share of the width, so a log that keeps no scrollbar
     # at rest must not grow as though it kept one.
     lines = "".join("x" * (94 + n % 2) + "\n" for n in range(6))
     root, _ = open_log_fixture(harness, "fold-open-no-scrollbar", lines)
@@ -2347,7 +2345,7 @@ def test_at_the_handover_the_log_views_last_lines_sit_where_the_peeks_do_and_the
 
 
 def test_closing_a_card_with_a_request_mark_folds_the_logs_into_the_peeks_place_and_the_mark_never_jumps(harness):
-    # The mark sits under the peek and the Panel both, so the Panel lands on the peek's text, not a mark's height below it.
+    # The mark sits under both the peek and the Panel, so the Panel lands on the peek's text, not a mark's height below.
     page = open_and_close_sampled(
         harness, "fold-marked", f"() => {{ ({HANDOVER})(); ({FRAME_HEIGHTS})(); }}", marked=True, reduced_motion=False
     )
@@ -2466,7 +2464,7 @@ REVERSE_SAMPLER = """() => {
 
 
 def click_marking_frames(page, selector, also=None):
-    """Click selector and return the sampler's frame count just before it; a browser round trip between the two would let frames pass.
+    """Click selector and return the sampler's frame count just before it, in one turn so no frame passes between them.
 
     With `also`, a JS expression read in the same turn before the click, return (its value, the count).
     """
@@ -3134,7 +3132,7 @@ def test_loading_the_ledger_with_open_draws_the_logs_in_the_first_frame_without_
     page.wait_for_function("window.__first_running !== undefined")
     first = page.evaluate("window.__first_running")
     assert first is True, "the open log was not in the first frame of the running section"
-    # Rounds are sequential, so the first round's Child ask, the one that must not happen, is sent before the second Live
+    # Rounds are sequential, so the first round's Child ask, which must not happen, would come before the second Live
     # request; the 5 s refresh can only come in a later round, however slow the runner.
     page.wait_for_function(
         "() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/v0/live')).length >= 2"
@@ -3483,7 +3481,6 @@ def test_with_actions_on_the_projects_page_offers_check_now_and_try_again_only_t
     expect(again(failing)).to_have_count(1)
     expect(again(demo)).to_have_count(0)
 
-    # Without actions the page offers none.
     off = harness.serve(root)
     page.goto(off + "/projects")
     expect(demo).to_be_visible()
@@ -3491,7 +3488,7 @@ def test_with_actions_on_the_projects_page_offers_check_now_and_try_again_only_t
 
 
 def running_katabatic(root):
-    """Holds the State root's lock as Katabatic does, so the Dashboard sees it running; lasts as long as the returned file is open."""
+    """Holds the State root's lock like Katabatic, so the Dashboard sees it running while the returned file is open."""
     lock = (root.path / "katabatic.lock").open("w")
     fcntl.lockf(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
     return lock
@@ -3750,7 +3747,7 @@ def test_keyboard_focus_stays_on_a_pending_control_and_on_the_one_that_replaces_
     expect(card.get_by_role("status")).to_have_text(re.compile("Waiting for Katabatic"))
     assert focused() == "Check for work now", focused()
 
-    # Enter in the length's input pauses; the input is gone once paused, and focus is then on the button, which is Resume.
+    # Enter in the length's input pauses. Once paused the input is gone, and focus is on the button, which is Resume.
     length = card.get_by_label("Pause for", exact=True)
     length.fill("2h")
     page.keyboard.press("Enter")
@@ -6077,7 +6074,7 @@ def test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and
     # What it last showed stays on it until it is removed.
     assert len({c["text"] for _, c in mine}) == 1, {c["text"] for _, c in mine}
 
-    # The card below is carried up by the leaving card's whole outer size, and the frame that removes the card moves nothing.
+    # The leaving card's whole outer size carries the card below up, and the frame that removes the card moves nothing.
     base = at(mine[0][0], "demo-3")["top"] - at(mine[0][0], "demo-1")["top"]
     steps = []
     for frame, card in mine:
@@ -6089,7 +6086,7 @@ def test_a_running_card_whose_child_finishes_fades_out_then_closes_its_space_and
     assert total > 20, total
     assert max(a - b for a, b in zip(steps, steps[1:])) < 0.5 * total, steps
     after = next(f for f in reversed(frames) if at(f, "demo-2") is None)
-    # The last sampled frame can precede the end of the close by a frame; what the removal adds is at most about the last step the ease-out took.
+    # The last sampled frame can precede the close's end by one, so the removal may add about the ease-out's last step.
     last = abs(steps[-1] - steps[-2])
     assert abs(at(after, "demo-3")["top"] - at(after, "demo-1")["top"] - base + total) <= max(1, last) + 0.5
 
@@ -6178,7 +6175,7 @@ def test_with_reduced_motion_running_cards_come_and_go_in_one_draw_and_so_does_t
 
     drawn = [(f, s) for f, s in zip(running_frames(page), running_sentences(page)) if f or s]
     frames = [f for f, _ in drawn]
-    # From the first draw, every frame holds the sentence or whole cards, and no card is ever drawn part way, nor a leaving one beside another.
+    # From the first draw, every frame holds the sentence or whole cards, and no card is part way drawn or leaving.
     assert all(s != bool(f) for f, s in drawn), "a frame had both or neither"
     assert all(c["opacity"] == 1 and c["margin"] == 0 for f in frames for c in f)
     assert {len(f) for f in frames} == {0, 1, 2}, {len(f) for f in frames}
@@ -6462,7 +6459,7 @@ def assert_leaves(mine):
 
 
 def carried_by(mine, below):
-    """How far `below`, an item under the one whose frames are `mine`, is from where it was in the first of them, frame by frame."""
+    """Per frame of `mine`, how far `below`, an item under `mine`'s own, is from where the first frame had it."""
     start = ledger_item(mine[0][0]["history"], below)["top"]
     return [ledger_item(frame["history"], below)["top"] - start for frame, _ in mine]
 
@@ -6517,7 +6514,7 @@ def test_a_row_arriving_as_the_first_of_a_new_day_brings_its_heading_in_and_the_
     assert_arrives(ledger_run(frames, new_row))
     assert_arrives(ledger_run(frames, new_day))
 
-    # The heading and the row come in over the same frames, and the earlier day, heading and rows together, goes down with both.
+    # The heading and the row come in over the same frames, and the earlier day's heading and rows go down together.
     mine = ledger_run(frames, new_row)
     both = [ledger_item(f["history"], new_day) for f, _ in mine]
     assert both[0]["opacity"] < 0.5 and both[0]["height"] < 0.4 * both[-1]["height"], both
@@ -6557,7 +6554,7 @@ def test_a_row_a_refresh_drops_fades_out_and_then_closes_with_no_step_when_it_is
     leaving, above, below = child_id(2), child_id(3), child_id(1)
     mine = ledger_run(frames, leaving)
     assert_leaves(mine)
-    # The row below is carried up by the row's whole space, the one above stays, and the frame that removes it moves nothing.
+    # The row's whole space carries the row below up, the one above stays, and the frame that removes it moves nothing.
     steps = carried_by(mine, below)
     assert_moves_smoothly(steps, -1)
     assert -steps[-1] > 0.9 * mine[0][1]["height"], (steps[-1], mine[0][1])
@@ -6707,7 +6704,7 @@ def test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_wit
     frames = ledger_frames(page)
     mine = ledger_run(frames, "demo-1")
     assert len(mine) >= 5
-    # From its first frame it is whole: full, with its logs panel drawn, and neither opening nor fading. The log's own text
+    # From its first frame it is whole, with its logs panel drawn, and neither opening nor fading. The log's own text
     # lands a frame on, as it does wherever a panel is opened, and is the only thing that adds to the row's height.
     assert {c["opacity"] for _, c in mine} == {1}, [c["opacity"] for _, c in mine]
     assert mine[0][1]["logs"] is not None and "first line" in mine[-1][1]["logs"], (mine[0][1]["logs"], mine[-1][1]["logs"])
@@ -6722,7 +6719,8 @@ def test_a_child_that_finishes_with_its_logs_open_arrives_in_history_at_once_wit
 
 
 def history_sets(frames):
-    """The keys of the History items each distinct draw held, in order: the frames before the first item are left out, and a run of frames holding the same items counts once."""
+    """The keys of the History items each distinct draw held, in order. Frames before the first item are left out, and
+    a run of frames holding the same items counts once."""
     drawn = []
     for frame in frames:
         keys = tuple(c["key"] for c in frame["history"])
@@ -6798,7 +6796,7 @@ def test_history_drawn_on_load_and_on_coming_back_from_events_does_not_fade_or_s
 
     frames = ledger_frames(page)
     assert_history_still(frames, page)
-    # However the page came back, its first draw of History held the heading and all three rows, and every later one the same.
+    # However the page came back, its first draw of History held the heading and all three rows, as did every later one.
     assert {len(keys) for keys in history_sets(frames) if keys} == {4}, history_sets(frames)
     assert frames[-1]["history"] and frames[-1]["history"][0]["tag"] == "h3"
 
@@ -6831,7 +6829,7 @@ def test_changing_a_history_filter_swaps_the_rows_in_one_draw_without_a_fade_or_
 
     frames = ledger_frames(page)
     assert_history_still(frames, page)
-    # Every draw is one whole set of rows: all of them, the other Project's, then the first's own. The old rows are gone in the draw the new ones arrive in.
+    # Every draw is one whole set of rows, old and new never together: all, the other Project's, then the first's own.
     numbers = lambda keys: sorted(int(k[-12:], 16) for k in keys if k.startswith("0190"))
     assert [numbers(keys) for keys in history_sets(frames)] == [[1, 2, 3, 4, 5], [4, 5], [1, 2, 3]], history_sets(frames)
 

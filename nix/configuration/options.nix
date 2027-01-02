@@ -44,8 +44,8 @@ let
       else if
         mainProgram == "" || mainProgram == "." || mainProgram == ".." || lib.hasInfix "/" mainProgram
       then
-        # `lib.getExe` resolves `bin/<mainProgram>` for all three options, and a
-        # helper's name also becomes its file on the launcher's PATH.
+        # `lib.getExe` resolves `bin/<mainProgram>`, and a helper's name also
+        # becomes its file on the launcher's PATH.
         throw
           "The option `${lib.showOption loc}` is the package '${pkg.name}', whose `meta.mainProgram` is \"${mainProgram}\", which is not a plain file name. Set `meta.mainProgram` on it to the name of the program in its `bin/` (no `/`, not empty)."
       else
@@ -63,12 +63,11 @@ let
       description = "absolute path outside the Nix store, as a string naming the file by its location on the host";
     };
 
-  # A program already on the host, named by where it is. Like secretsFilePath it
-  # is a string that no store path or Nix path can reach, so the store never
-  # holds it. A helper is linked under the location's last component, so no
-  # component may be empty, `.` or `..` (which also catches a store path spelled
-  # `/nix//store/...`), and no control character may reach a link name or
-  # search-path entry. Nothing checks that the program exists.
+  # A program already on the host, named by where it is. Like secretsFilePath,
+  # no store path or Nix path passes. A helper is linked under the location's
+  # last component, so no component may be empty, `.` or `..` (which also
+  # catches `/nix//store/...`), and no control character may reach a link name
+  # or search-path entry. Nothing checks that the program exists.
   hostLocation =
     lib.types.addCheck (lib.types.strMatching "/.*") (
       s:
@@ -88,7 +87,6 @@ let
       description = "absolute location of a program on the host, outside the Nix store, as a string with no control character and no empty, `.` or `..` component";
     };
 
-  # A package, or the location on the host of a program that no package gives.
   programOrLocation = lib.types.either program hostLocation;
 
   # A package whose `bin/` is searched whole, so it needs no `meta.mainProgram`.
@@ -160,9 +158,6 @@ let
       description = "${description}, in seconds.";
     };
 
-  # Age-based removal is a switch and a whole positive number of days, so a
-  # zero, negative or mistyped value is refused with the option's path in the
-  # message, as the timing settings are.
   removal = defaultDays: what: judged: {
     enable = lib.mkOption {
       type = lib.types.bool;
@@ -240,7 +235,7 @@ in
     probe = {
       baseInterval = seconds 60 "The base interval between probes of a Project's Demand";
       idleCeiling = seconds 600 "The ceiling the probe interval grows to while a Project stays idle";
-      timeLimit = seconds 120 "The time limit on a probe made on Demand";
+      timeLimit = seconds 120 "The time limit on a Demand probe";
     };
 
     backingOff = {

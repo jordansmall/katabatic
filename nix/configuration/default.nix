@@ -55,21 +55,18 @@ let
     n: evaluated.config.projects.${n}.enabled && evaluated.config.projects.${n}.awakeWindow != [ ]
   ) null projectNames;
   isDarwin = pkgs.stdenv.hostPlatform.isDarwin;
-  # A Project's own Runtime, else the host's. Read from the options.
   effectiveRuntime =
     n:
     let
       own = evaluated.config.projects.${n}.runtime;
     in
     if own != null then own else evaluated.config.runtime;
-  # The Runtimes an enabled Project runs on: its own, else the host's. Read
-  # from the options, not the entries, so no Consumer flake is forced.
+  # Read from the options, so no Consumer flake is forced.
   usedRuntimes = lib.unique (
     map effectiveRuntime (lib.filter (n: evaluated.config.projects.${n}.enabled) projectNames)
   );
   # `rancher` has no package default (the client must match the Rancher Desktop
-  # VM the operator installed), so an enabled Project on it needs the location
-  # set. Read from the options only, so no Consumer flake is forced.
+  # VM the operator installed), so an enabled Project on it needs the location.
   rancherWithoutProgram =
     let
       onRancher = lib.findFirst (n: effectiveRuntime n == "rancher") null (
@@ -246,8 +243,8 @@ let
 
   # The instance a scope is read on (a Jira site, a Forgejo host), from
   # whichever of the row's knobs name a base URL, as written (`raw`) and as
-  # compared (`key`). A key is only unique per instance, and github has no such
-  # knob.
+  # compared (`key`). A scope is only unique per instance, and github has no
+  # such knob.
   trackerInstanceOf =
     settings:
     let
@@ -535,11 +532,9 @@ let
       # Forced before the Consumer is read, so a mistyped entry is reported as such.
       runtime = if project.runtime != null then project.runtime else config.runtime;
       # The export's own nixpkgs is the Consumer's, for its Box; the host
-      # programs must come from Katabatic's. The image knobs are dropped before
-      # mkHarness: under oci a set `nixBuilderImage` has already failed the build
-      # (in `refusals`); under bwrap it is only listed in `ignoredSettings`, and
-      # is dropped here with the null one. `imageAttrName` names the Box image,
-      # not a host program.
+      # programs must come from Katabatic's. `builderImageCheck` has already
+      # refused or listed a set `nixBuilderImage`, and `imageAttrName` names the
+      # Box image, not a host program.
       built = spindrift.lib.mkHarness (
         removeAttrs resolved.args [
           "nixBuilderImage"
@@ -597,12 +592,10 @@ let
           (builtins.fromJSON (builtins.unsafeDiscardStringContext harness.internals.runInputDocument))
           .settings;
       # Named by export path (`extraClosures`, `defaults.<key>`). The host
-      # owns the Runtime, concurrency and the research reservation; Katabatic
-      # runs no spindrift Daemon or butler Chores. `security*` keys are not
-      # listed: the launcher honours them. A key is set when
-      # non-null (the export omits null ones; a hand-written one may not). The
-      # prefixes also catch later keys named with them. What the Runtime's
-      # family ignores is added from `unhonouredSet`.
+      # owns the Runtime, concurrency and the research reservation, and
+      # Katabatic runs no spindrift Daemon or butler Chores. A key is set when
+      # non-null, as a hand-written export may carry null ones. `unhonouredSet`
+      # adds what the Runtime's family ignores.
       ignoredSettings =
         let
           inherit (resolved) args;
@@ -711,11 +704,10 @@ let
   projects = lib.mapAttrs projectOf enabledProjects;
 
   # Two enabled Projects on one Issue Tracker scope take Issues from the same
-  # queue when one's Issue route contains the other's: a route is selectors that
-  # must all match, so the one with fewer selectors (none: the whole scope)
-  # contains the other. The scope compares without letter case, as GitHub and
-  # Jira compare it, and on the tracker's instance (a Jira site, a Forgejo
-  # host), since a project key or slug is only unique within one.
+  # queue when one's Issue route contains the other's: a route's selectors must
+  # all match, so a route whose selectors are all in the other's (none is the
+  # whole scope) contains it. The scope compares without letter case, as GitHub
+  # and Jira compare it, and per instance, as it is only unique within one.
   issueRouteCheck =
     let
       issueRoute = import "${spindrift}/lib/issue-route.nix" { inherit lib; };

@@ -287,8 +287,7 @@ let
     once = [ "Ways through" ];
   };
 
-  # Each failure names what the operator must fix; the module system's own
-  # messages are what carry the names.
+  # Each failure names what the operator must fix.
   failures = {
     pool-size-missing = {
       configuration = ''{ runtime = "bwrap"; }'';
@@ -1864,8 +1863,8 @@ let
       ];
     };
   }
-  # Both removal settings: a mistyped switch, and a zero, negative or
-  # mistyped number of days, are refused naming the setting.
+  # Every removal setting refuses a mistyped switch and a zero, negative or
+  # mistyped number of days, naming the setting.
   // builtins.listToAttrs (
     builtins.concatMap
       (
@@ -1910,8 +1909,8 @@ let
         "childrenRemoval"
       ]
   )
-  # One per group the Configuration forces: a bad host setting must be
-  # reported even when the Consumer's own flake would throw first.
+  # A bad host setting must be reported even when the Consumer's own flake
+  # would throw first.
   // builtins.listToAttrs (
     map
       (path: {
@@ -1963,11 +1962,9 @@ let
   '';
 
   # Shell function: prints the search path the program gives the launcher of
-  # the Project `demo` in the Configuration `$1`, in the program's order:
-  # runtime, helpers, then Katabatic's own directory. The Nix program is the
-  # Box build's alone, so it is not on it. This mirrors the program's order
-  # rather than observing it: tests/description.rs and tests/box_build.rs
-  # pin the order the program builds.
+  # the Project `demo` in the Configuration `$1`: runtime, helpers, then
+  # Katabatic's own directory, without the Box build's Nix program. It mirrors
+  # the program's order, which tests/description.rs and tests/box_build.rs pin.
   launcherPathFn = ''
     launcherPath() {
       jq -r '.projects.demo.runtimeProgram, .projects.demo.helperPrograms[], .katabatic' "$1/description.json" |
@@ -2132,11 +2129,9 @@ let
   localIssueTracker.issues.tracker = "local";
   localCodeForge.forge.backend = "local";
 
-  # A Consumer flake that names spindrift's local backend for `role` fails:
-  # Katabatic runs no local backend. The failure is tried on the real
-  # Consumer; the message is matched in an eval-fails build, where there is no
-  # flake to import, so the export's defaults are spliced in as text. `key` is
-  # the schema key the option publishes under in the export's defaults.
+  # A Consumer flake that names spindrift's local backend for `role` fails.
+  # The real Consumer is tried for the failure. An eval-fails build has no
+  # flake to import, so it gets the export's `key` default spliced in as text.
   localBackendRefused =
     {
       name,
@@ -2186,13 +2181,11 @@ let
       !evaluated.success || throw "a Configuration whose Consumer names the local ${role} evaluated";
     pkgs.linkFarm name { inherit messaged; };
 
-  # Two enabled Projects, `alpha` and `beta`, each a Consumer on the Issue
-  # Tracker scope `scope` (a GitHub repository, a Jira project key when `jira`,
-  # or a Forgejo repository when `forgejo`) with an Issue `route` (an attrset
-  # keyed by kind, or null for none). `baseURL` is null when not set: Jira then
-  # falls back to a fixed site, Forgejo to its default host.
-  # The real Consumers are tried for the failure; the message is matched in an
-  # eval-fails build, where there is no flake to import.
+  # One Project of a clash: a Consumer on the Issue Tracker scope `scope` (a
+  # GitHub repository, a Jira project key when `jira`, or a Forgejo repository
+  # when `forgejo`) with an Issue `route` (an attrset keyed by kind, or null
+  # for none). With a null `baseURL`, Jira falls back to a fixed site and
+  # Forgejo to its default host.
   routeSide =
     {
       scope ? "example/demo",
@@ -2239,6 +2232,8 @@ let
     ".projects.beta.enabled == true"
   ];
 
+  # The real Consumers are tried for the failure; the message is matched in an
+  # eval-fails build, where there is no flake to import.
   routeClashFails =
     {
       name,
@@ -2338,7 +2333,7 @@ let
 
   # Store hashes are zeroed because they change with every input, not with the
   # description's shape. Katabatic's own version is masked too, as every release
-  # bumps it; other versions still count. Reads $katabaticVersion.
+  # bumps it, and so is tzdata's; other versions count. Reads $katabaticVersion.
   normaliseDescription = pkgs.writeShellScript "normalise-description" ''
     ${pkgs.gnused}/bin/sed -E \
       -e 's|/nix/store/[a-z0-9]{32}-|/nix/store/00000000000000000000000000000000-|g' \
@@ -3502,7 +3497,6 @@ in
             exit 1
           fi
         done
-        # The home directory's address rewrite must not reach the launcher's git.
         url=https://github.com/example/demo
         rewritten() {
           env -i HOME=$PWD/home PATH=/nonexistent "$@" ${pkgs.git}/bin/git ls-remote --get-url $url
@@ -3562,7 +3556,7 @@ in
         printf '%s\n' "user.email=$gitEmail" "user.name=$gitName" > expected
         git config --file "$file" --list > actual
         diff expected actual || { echo "the git configuration holds other than the two values" >&2; cat "$file" >&2; exit 1; }
-        # Same file for the default Configuration, and it is the one the launcher's description names.
+        # The default Configuration names a store file of its own too, not one under the result.
         jq -e '.host.gitConfig | test("^/nix/store/[a-z0-9]{32}-katabatic-gitconfig$")' "$configuration/description.json" >/dev/null
         touch $out
       '';
@@ -3957,10 +3951,8 @@ in
       [ ".host.timeZone == null" ];
 
   # The Rust reader's tests read tests/fixtures/description.json and
-  # description-locations.json; this keeps them what the builder writes. Store
-  # hashes are zeroed because they change with every input, not with the
-  # description's shape. Katabatic's own version is masked too, as every
-  # release bumps it; other versions still count.
+  # description-locations.json; this keeps them what the builder writes, after
+  # `normaliseDescription`.
   description-fixture-in-step =
     pkgs.runCommand "description-fixture-in-step"
       {
@@ -3987,10 +3979,9 @@ in
 
   # `katabatic compare`'s tests read tests/fixtures/comparison-builds/; this
   # keeps each file what the builder writes for its case, and the directory
-  # to the files this check produces. A store hash is zeroed, except that a
-  # path name seen with several hashes across the cases keeps them apart:
-  # placeholders count up in order of first appearance (base.json first, then
-  # by file name), so they depend only on the shape of the cases.
+  # to the files this check produces. A store hash is zeroed, but a path name
+  # seen with several hashes gets a placeholder for each, numbered in order of
+  # first appearance (base.json first, then by file name).
   comparison-builds-in-step =
     let
       names = [ "base.json" ] ++ pkgs.lib.remove "base.json" (builtins.attrNames comparisonBuilds);
@@ -4484,9 +4475,8 @@ in
   # The pinned launcher starts pasta as `pasta <flags> -- sh -c <trampoline> _
   # <filter> bwrap <args>`, and pasta execvp's that command with the
   # launcher's own PATH. pasta cannot run in the Nix sandbox (no /dev/net/tun,
-  # no /proc mount), so `env` makes the same execvp: the PATH the program
-  # builds and nothing else, so no host `sh` can stand in. The shell step must
-  # start and then find bwrap.
+  # no /proc mount), so `env` makes the same execvp with only the PATH the
+  # program builds, where no host `sh` can stand in.
   pasta-chain-reaches-bwrap =
     pkgs.runCommand "pasta-chain-reaches-bwrap"
       {
@@ -4774,8 +4764,7 @@ in
 
   # Every Consumer setting Katabatic ignores is recorded for its Project, named
   # by its path in the Consumer's export; the butler ones are not run at all.
-  # The Consumer also sets security settings, which are absent here: the
-  # launcher honours them.
+  # The launcher honours the Consumer's security settings, so they are absent.
   ignored-settings-recorded =
     descriptionHolds "ignored-settings-recorded" (configurationOf ignoringConsumer)
       [
@@ -4973,9 +4962,7 @@ in
 
   # A Consumer flake that sets forge.remoteURL to a value git reads as an
   # option or a command transport fails: git gets the URL as a bare argument,
-  # so the host would run a command the Consumer named. The real Consumer is
-  # tried for the failure, and the message is matched in an eval-fails build,
-  # where there is no flake to import.
+  # so the host would run a command the Consumer named.
   consumer-forge-remote-url =
     let
       refused =
@@ -5161,7 +5148,7 @@ in
   };
 
   # Neither route contains the other, or the scopes differ, so the Projects
-  # draw from different queues; a Project turned off draws from none.
+  # draw from different queues.
   issue-route-disjoint-builds = descriptionHolds "issue-route-disjoint-builds" (configurationOf2
     (routeSide { route.label = "x"; })
     (routeSide {
@@ -5265,6 +5252,7 @@ in
     })
   ) bothEnabled;
 
+  # A Project turned off draws from no queue, so an identical route clashes with nothing.
   issue-route-disabled-builds =
     let
       side = routeSide { route.label = "x"; };
@@ -5322,7 +5310,7 @@ in
         once = [ "Ways through" ];
       };
       # Over a real module export, since the half that builds needs a Consumer
-      # whose harness can be built; the module never exports the key itself.
+      # whose harness can be built.
       bwrapConsumer =
         let
           consumer = mkDemo { };
@@ -5560,8 +5548,8 @@ in
       base-branch = failing "base-branch" "defaults.baseBranch (git.baseBranch)" "{ baseBranch = 5; }";
     };
 
-  # The failing Consumer above builds once its Project is given a Runtime that
-  # lists and honours the mode.
+  # The Consumer that fails invalid-network-mode-consumer builds once its
+  # Project is given a Runtime that lists and honours the mode.
   invalid-network-mode-own-runtime =
     descriptionHolds "invalid-network-mode-own-runtime"
       (configurationFlakeWith { demo.runtime = "podman"; } {
