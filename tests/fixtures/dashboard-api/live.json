@@ -16,15 +16,32 @@
       "phase": "fix-pass-1",
       "project": "demo",
       "slot": 1,
+      "source": null,
       "startedAt": 1767405600,
       "waiting": {
         "reset": 1767416400
       }
+    },
+    {
+      "building": false,
+      "child": 13,
+      "ciWait": null,
+      "id": null,
+      "issue": null,
+      "kind": "security",
+      "leftover": false,
+      "peek": null,
+      "phase": null,
+      "project": "demo",
+      "slot": 3,
+      "source": "dependabot",
+      "startedAt": 1767322800,
+      "waiting": null
     }
   ],
   "events": null,
   "pool": {
-    "size": 3,
+    "size": 4,
     "slots": [
       {
         "holder": null,
@@ -37,7 +54,8 @@
           "id": "01945f2c-0000-7000-8000-00000000000b",
           "issue": 212,
           "leftover": false,
-          "project": "demo"
+          "project": "demo",
+          "source": null
         },
         "slot": 1,
         "state": "busy"
@@ -46,6 +64,18 @@
         "holder": null,
         "slot": 2,
         "state": "idle"
+      },
+      {
+        "holder": {
+          "child": 13,
+          "id": null,
+          "issue": null,
+          "leftover": false,
+          "project": "demo",
+          "source": "dependabot"
+        },
+        "slot": 3,
+        "state": "busy"
       }
     ],
     "startingTurn": {

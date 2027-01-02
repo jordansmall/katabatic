@@ -147,6 +147,9 @@ pub struct Leftover {
     pub project: Option<String>,
     #[serde(default)]
     pub issue: Option<String>,
+    /// The Security source a `security` leftover was sweeping, in place of an issue.
+    #[serde(default)]
+    pub source: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -641,6 +644,7 @@ pub fn tolerant(document: &Value) -> Status {
                     child: number(leftover, "child"),
                     project: text(leftover, "project"),
                     issue: text(leftover, "issue"),
+                    source: text(leftover, "source"),
                 })
             })
             .collect(),
@@ -1671,6 +1675,16 @@ mod tests {
         );
         assert_eq!(status.leftovers.len(), 1);
         assert_eq!(status.projects[0].held.len(), 2);
+    }
+
+    #[test]
+    fn a_security_leftovers_source_decodes_through_both_readers() {
+        let json = r#"{"schema":1,"pool":{"size":1},
+                       "leftovers":[{"slot":0,"child":3,"source":"dependabot"},{"slot":1}]}"#;
+        for status in [decoded("leftover-source", json), tolerantly(json)] {
+            assert_eq!(status.leftovers[0].source.as_deref(), Some("dependabot"));
+            assert_eq!(status.leftovers[1].source, None);
+        }
     }
 
     #[test]

@@ -2043,16 +2043,28 @@ fn api_golden_root() -> PathBuf {
     let mut projects = api_live_projects();
     projects.push(api_full_project());
     let mut status = Status {
-        children: vec![ChildStatus {
-            waiting: Some(WaitingStatus {
-                reset: Some("2026-01-03T05:00:00Z".into()),
-            }),
-            ..child_status(11, "demo", 1, "work", Some("212"))
-        }],
+        children: vec![
+            ChildStatus {
+                waiting: Some(WaitingStatus {
+                    reset: Some("2026-01-03T05:00:00Z".into()),
+                }),
+                ..child_status(11, "demo", 1, "work", Some("212"))
+            },
+            // A security Child holds its Slot with a Security source in place of an issue.
+            ChildStatus {
+                source: Some("dependabot".into()),
+                ..child_status(13, "demo", 3, "security", None)
+            },
+        ],
         ..status_of_projects(projects)
     };
-    status.pool.size = 3;
-    status.pool.slots = vec![idle_slot(0), busy_slot(1, "demo", 11), idle_slot(2)];
+    status.pool.size = 4;
+    status.pool.slots = vec![
+        idle_slot(0),
+        busy_slot(1, "demo", 11),
+        idle_slot(2),
+        busy_slot(3, "demo", 13),
+    ];
     status.pool.starting_turn = Some(katabatic::status::StartingTurn {
         child: 12,
         since: "2026-01-02T03:03:00Z".into(),
@@ -7527,7 +7539,7 @@ fn the_live_resource_gives_the_pool_and_who_holds_each_slot() {
                 {
                     "slot": 0, "state": "busy",
                     "holder": {
-                        "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10,
+                        "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10, "source": null,
                         "leftover": false,
                     },
                 },
@@ -7535,6 +7547,94 @@ fn the_live_resource_gives_the_pool_and_who_holds_each_slot() {
             ],
         })
     );
+}
+
+#[test]
+fn the_live_resource_gives_a_running_security_child_its_source_in_place_of_an_issue() {
+    let status = Status {
+        children: vec![
+            child_status(1, "demo", 0, "work", Some("10")),
+            ChildStatus {
+                source: Some("dependabot".into()),
+                ..child_status(2, "demo", 1, "security", None)
+            },
+        ],
+        ..status_with(2, vec![busy_slot(0, "demo", 1), busy_slot(1, "demo", 2)])
+    };
+    let live = api_live_of(
+        &status,
+        &[
+            (&rfc3339_ago(600), child_started("demo", 0, 1, "work")),
+            (&rfc3339_ago(500), child_started("demo", 1, 2, "security")),
+        ],
+    );
+
+    let holders: Vec<_> = (0..2)
+        .map(|at| &live["pool"]["slots"][at]["holder"])
+        .collect();
+    assert_eq!(holders[0]["source"], serde_json::Value::Null, "{live}");
+    assert_eq!(holders[1]["source"], "dependabot", "{live}");
+    assert_eq!(holders[1]["issue"], serde_json::Value::Null, "{live}");
+    assert_eq!(live["children"][0]["source"], serde_json::Value::Null);
+    assert_eq!(live["children"][1]["source"], "dependabot", "{live}");
+    assert_eq!(live["children"][1]["issue"], serde_json::Value::Null);
+}
+
+/// A `child-claimed` event of `child` in slot 1, carrying the Security `source` it swept.
+fn child_claimed_from(project: &str, child: u64, source: &str) -> Event {
+    Event::ChildClaimed {
+        project: project.into(),
+        slot: 1,
+        child,
+        child_id: Some(child_id_of(child)),
+        issue: None,
+        source: Some(source.into()),
+        record_id: None,
+    }
+}
+
+#[test]
+fn the_live_resource_gives_a_leftover_security_child_its_source_from_the_status_file() {
+    let status = Status {
+        leftovers: vec![LeftoverStatus {
+            source: Some("dependabot".into()),
+            ..leftover_status(3, "demo", 0, None)
+        }],
+        ..status_with(1, vec![busy_slot(0, "demo", 3)])
+    };
+    let live = api_live_of(
+        &status,
+        &[(&rfc3339_ago(600), child_started("demo", 0, 3, "security"))],
+    );
+
+    let holder = &live["pool"]["slots"][0]["holder"];
+    assert_eq!(holder["source"], "dependabot", "{live}");
+    assert_eq!(holder["issue"], serde_json::Value::Null, "{live}");
+    assert_eq!(holder["leftover"], true, "{live}");
+    assert_eq!(live["children"][0]["source"], "dependabot", "{live}");
+}
+
+#[test]
+fn the_live_resource_gives_a_security_child_the_source_its_claim_event_recorded() {
+    let status = Status {
+        children: vec![child_status(2, "demo", 1, "security", None)],
+        ..status_with(2, vec![idle_slot(0), busy_slot(1, "demo", 2)])
+    };
+    let live = api_live_of(
+        &status,
+        &[
+            (&rfc3339_ago(600), child_started("demo", 1, 2, "security")),
+            (
+                &rfc3339_ago(590),
+                child_claimed_from("demo", 2, "dependabot"),
+            ),
+        ],
+    );
+
+    let holder = &live["pool"]["slots"][1]["holder"];
+    assert_eq!(holder["source"], "dependabot", "{live}");
+    assert_eq!(holder["issue"], serde_json::Value::Null, "{live}");
+    assert_eq!(live["children"][0]["source"], "dependabot", "{live}");
 }
 
 #[test]
@@ -7568,7 +7668,7 @@ fn the_live_resource_gives_each_running_child_with_its_typed_facts() {
     assert_eq!(
         live["children"],
         serde_json::json!([{
-            "slot": 0, "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10,
+            "slot": 0, "project": "demo", "child": 1, "id": child_id_of(1), "issue": 10, "source": null,
             "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
             "phase": "fix-pass-1", "building": false,
             "ciWait": { "pr": 41, "run": 907 },
@@ -7977,13 +8077,13 @@ fn the_live_resource_without_an_events_database_still_answers_the_status_file_pa
     assert_eq!(
         live["pool"]["slots"][0]["holder"],
         serde_json::json!({
-            "project": "demo", "child": 1, "id": null, "issue": 10, "leftover": false,
+            "project": "demo", "child": 1, "id": null, "issue": 10, "source": null, "leftover": false,
         })
     );
     assert_eq!(
         live["children"],
         serde_json::json!([{
-            "slot": 0, "project": "demo", "child": 1, "id": null, "issue": 10,
+            "slot": 0, "project": "demo", "child": 1, "id": null, "issue": 10, "source": null,
             "kind": "work", "leftover": false, "startedAt": 1_767_322_800,
             "phase": null, "building": false, "ciWait": null, "waiting": null, "peek": null,
         }])
@@ -8012,7 +8112,7 @@ fn the_live_resource_gives_a_leftover_as_the_holder_with_the_kind_the_events_dat
     assert_eq!(
         live["children"],
         serde_json::json!([{
-            "slot": 0, "project": "demo", "child": 3, "id": child_id_of(3), "issue": 17,
+            "slot": 0, "project": "demo", "child": 3, "id": child_id_of(3), "issue": 17, "source": null,
             "kind": "research", "leftover": true, "startedAt": 1_767_322_800,
             "phase": null, "building": false, "ciWait": null, "waiting": null, "peek": null,
         }])

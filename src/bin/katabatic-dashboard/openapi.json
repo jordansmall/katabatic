@@ -900,7 +900,7 @@
         "description": "A Child that holds a Slot, by the identities it is known by.",
         "type": "object",
         "additionalProperties": false,
-        "required": ["project", "child", "id", "issue", "leftover"],
+        "required": ["project", "child", "id", "issue", "source", "leftover"],
         "properties": {
           "project": { "type": ["string", "null"] },
           "child": {
@@ -916,6 +916,10 @@
             "description": "Null until the Child has claimed one, or when the tracker's id is not a number.",
             "type": ["integer", "null"],
             "minimum": 0
+          },
+          "source": {
+            "description": "The Security source a security Child sweeps in place of an issue; null for every other kind, and before it has claimed.",
+            "type": ["string", "null"]
           },
           "leftover": {
             "description": "One an earlier Katabatic left, still holding the Slot until its process is gone.",
@@ -937,7 +941,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "slot", "project", "child", "id", "issue", "leftover",
+          "slot", "project", "child", "id", "issue", "source", "leftover",
           "kind", "startedAt", "phase", "building", "ciWait", "waiting", "peek"
         ],
         "properties": {
@@ -946,6 +950,7 @@
           "child": { "type": ["integer", "null"], "minimum": 0 },
           "id": { "type": ["string", "null"] },
           "issue": { "type": ["integer", "null"], "minimum": 0 },
+          "source": { "type": ["string", "null"] },
           "leftover": { "type": "boolean" },
           "kind": {
             "description": "Null for a leftover the Events database cannot name the kind of.",
