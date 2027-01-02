@@ -64,6 +64,33 @@ pub enum Replacement {
     Failed { why: String },
 }
 
+/// One enabled Security source, in the launcher's order.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SecuritySourceStatus {
+    pub name: String,
+    #[serde(flatten)]
+    pub state: SecuritySourceState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "kebab-case")]
+pub enum SecuritySourceState {
+    Due,
+    /// `until` is RFC 3339.
+    NotDue {
+        until: String,
+    },
+    NotDueUntilTipMove,
+    /// `reason` is spindrift's, word for word, when it gave one.
+    Unreadable {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String>,
+    },
+    /// The latest probe yielded no reading, so what the last one said is not shown as current.
+    NotKnown,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pool {
@@ -235,6 +262,9 @@ pub struct ProjectStatus {
     pub older_build_children: Vec<OlderBuildChild>,
     /// Keyed by kind name: `recover`, `research` and `work`, plus `security` when a source is due.
     pub demand: BTreeMap<String, DemandReading>,
+    /// Each enabled Security source in the launcher's order; left out when the Project has none.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub security_sources: Vec<SecuritySourceStatus>,
     /// The External blocker list as it now stands, in the shape the event writes it.
     pub external_blockers: Vec<BlockedIssue>,
     /// Issues held by a blocker on the Project's own route; counted, not listed.

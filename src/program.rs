@@ -18,7 +18,7 @@ use crate::awake::Zone;
 use crate::box_build::{self, BoxBuilt, BuildBox, Building};
 use crate::child::{self, Child, Message, Stop};
 use crate::child_record::{self, Leftover};
-use crate::demand::{AskForDemand, Cause, Reading};
+use crate::demand::{AskForDemand, Cause, Reading, SecuritySource, SecurityState};
 use crate::description::Description;
 use crate::errand::{Errands, Started};
 use crate::events::{self, Writer, rfc3339};
@@ -347,6 +347,9 @@ struct Edge {
     /// When each Project's latest probe began, and whether it has since yielded no reading.
     /// Absent before the Project's first ask.
     asks: HashMap<String, (SystemTime, bool)>,
+    /// The Security sources of each Project's latest reading, in the launcher's order. The core
+    /// keeps only how many are due, so the list is kept here.
+    security_sources: HashMap<String, Vec<status::SecuritySourceStatus>>,
     /// Where `status.json` goes: absolute, so a later change of working directory cannot move it.
     state_root: PathBuf,
     /// The Applied build this program runs from, which a Child's record names.
@@ -565,6 +568,7 @@ pub fn run(
         probe_began: HashMap::new(),
         last_sweeps: HashMap::new(),
         asks: HashMap::new(),
+        security_sources: HashMap::new(),
         link_read: Arc::new(Mutex::new(LinkRead {
             named: build.clone(),
             at: link_modified(&state_root.join(crate::state_root::APPLIED)),
@@ -1013,6 +1017,10 @@ impl Edge {
                 if let Some(ask) = self.asks.get_mut(&project) {
                     ask.1 = false;
                 }
+                self.security_sources.insert(
+                    project.clone(),
+                    security.iter().map(security_source_status).collect(),
+                );
                 vec![Event::Reading {
                     project,
                     at,
@@ -2234,6 +2242,7 @@ impl Edge {
         if let Some(ask) = self.asks.get_mut(&project) {
             ask.1 = true;
         }
+        self.security_sources_not_known(&project);
         match reading {
             Reading::CouldNotAsk {
                 cause: Cause::Held { missing, files },
@@ -2269,6 +2278,13 @@ impl Edge {
                 }]
             }
             Reading::Counts { .. } | Reading::StateDirectory { .. } => Vec::new(),
+        }
+    }
+
+    /// The names stay, so the status shows which sources it no longer knows the state of.
+    fn security_sources_not_known(&mut self, project: &str) {
+        for source in self.security_sources.get_mut(project).into_iter().flatten() {
+            source.state = status::SecuritySourceState::NotKnown;
         }
     }
 
@@ -2790,6 +2806,7 @@ impl Edge {
             Ok(Started::AlreadyOut) => {}
             Err(e) => {
                 eprintln!("katabatic: cannot probe {project}: {e}");
+                self.security_sources_not_known(project);
                 self.reprobe_later(project);
             }
         }
@@ -3056,6 +3073,11 @@ impl Edge {
                             name,
                             scheduled.as_ref().and_then(|s| s.demand.as_ref()),
                         ),
+                        security_sources: self
+                            .security_sources
+                            .get(name)
+                            .cloned()
+                            .unwrap_or_default(),
                         external_blockers: scheduled
                             .as_ref()
                             .map_or_else(Vec::new, |s| s.external_blockers.clone()),
@@ -3336,6 +3358,23 @@ fn watch_a_leftover(
             record,
         });
     });
+}
+
+fn security_source_status(source: &SecuritySource) -> status::SecuritySourceStatus {
+    let state = match &source.state {
+        SecurityState::Due => status::SecuritySourceState::Due,
+        SecurityState::NotDue { next_due: Some(at) } => status::SecuritySourceState::NotDue {
+            until: rfc3339(*at).unwrap_or_default(),
+        },
+        SecurityState::NotDue { next_due: None } => status::SecuritySourceState::NotDueUntilTipMove,
+        SecurityState::Unreadable { reason } => status::SecuritySourceState::Unreadable {
+            reason: reason.clone(),
+        },
+    };
+    status::SecuritySourceStatus {
+        name: source.name.clone(),
+        state,
+    }
 }
 
 /// The status document's `demand` for a Project that has asked. `security` is left out while

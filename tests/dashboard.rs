@@ -3064,6 +3064,7 @@ fn project_status(name: &str) -> ProjectStatus {
         running: 0,
         older_build_children: Vec::new(),
         demand: BTreeMap::new(),
+        security_sources: Vec::new(),
         external_blockers: Vec::new(),
         held_on_route: 0,
         pin: None,
