@@ -100,6 +100,19 @@
             }
           );
 
+          # Not `packages`, so `nix flake check` neither evaluates nor builds it.
+          legacyPackages = pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux {
+            browser-driver =
+              let
+                environment = import ./nix/checks/browser/environment.nix { inherit pkgs; };
+              in
+              pkgs.writeShellApplication {
+                name = "browser-driver";
+                runtimeEnv = environment.variables;
+                text = ''exec ${environment.python}/bin/python3 "$@"'';
+              };
+          };
+
           packages =
             let
               plain = import ./nix/plain-units.nix {
