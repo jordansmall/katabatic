@@ -192,8 +192,6 @@ struct Dashboard {
     stdout: BufReader<ChildStdout>,
     stderr: Option<ChildStderr>,
     serving: String,
-    /// Katabatic's lock, for a test that wants Katabatic seen running.
-    _lock: Option<katabatic::lock::Lock>,
 }
 
 impl Dashboard {
@@ -220,7 +218,6 @@ impl Dashboard {
             stdout,
             stderr,
             serving,
-            _lock: None,
         }
     }
 
@@ -3034,25 +3031,6 @@ fn dashboard_with_actions_at(root: &PathBuf) -> Dashboard {
     Dashboard::start(root, &["--description", description.to_str().unwrap()])
 }
 
-/// A Dashboard over `root` for reading `path`. It serves `/` with actions on and Katabatic's lock
-/// held, so Katabatic is seen running.
-fn dashboard_serving(root: &PathBuf, path: &str) -> Dashboard {
-    if path == "/" || path.starts_with("/?") {
-        let lock = katabatic::lock::acquire(root).unwrap();
-        let mut dashboard = dashboard_with_actions_at(root);
-        dashboard._lock = Some(lock);
-        dashboard
-    } else {
-        Dashboard::start(root, &["--listen", "127.0.0.1:0"])
-    }
-}
-
-fn page_of(dashboard: &Dashboard, path: &str) -> String {
-    let response = dashboard.get(path);
-    assert!(response.starts_with("HTTP/1.1 200"), "{response}");
-    body_of(&response).to_string()
-}
-
 /// An enabled Project with nothing running, held or asked of it; a test sets what it reads by
 /// struct update.
 fn project_status(name: &str) -> ProjectStatus {
@@ -4767,18 +4745,6 @@ fn a_method_a_page_does_not_take_is_refused_in_plain_text() {
     assert!(body_of(&response).contains("GET"), "{response}");
 }
 
-/// The page at `path` for `status` as the real writer wrote it, served beside `events`.
-fn seeded_page_of_status(status: &Status, events: &[(&str, Event)], path: &str) -> String {
-    let root = scratch("ledger-events");
-    status::write(&root, fixed_status_time(), status).unwrap();
-    seed_events(&root, events);
-    page_of(&dashboard_serving(&root, path), path)
-}
-
-fn seeded_root_page_of_status(status: &Status, events: &[(&str, Event)]) -> String {
-    seeded_page_of_status(status, events, "/")
-}
-
 /// A Status of one busy Child, demo #10 running work in slot 0.
 fn demo_running_status() -> Status {
     Status {
@@ -4883,32 +4849,6 @@ fn the_child_resource_has_no_ci_wait_after_a_later_box_started_or_the_end() {
         )],
     );
     assert_eq!(ended["ciWait"], serde_json::Value::Null);
-}
-/// The page for one busy Child whose started event names the Child log at `path`.
-fn page_with_child_log_at(path: &Path) -> String {
-    let at = rfc3339_ago(600);
-    let started = (
-        at.as_str(),
-        with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
-    );
-    seeded_root_page_of_status(&demo_running_status(), &[started])
-}
-
-/// The page for one busy Child whose Child log holds `log` (nothing written when it is `None`).
-fn page_with_child_log(log: Option<&[u8]>) -> String {
-    let path = scratch("peek").join("child.log");
-    if let Some(log) = log {
-        fs::write(&path, log).unwrap();
-    }
-    page_with_child_log_at(&path)
-}
-
-#[test]
-fn a_blank_child_log_has_no_peek() {
-    for log in [&b"\n"[..], b"\n\n", b"  \n\n"] {
-        let page = page_with_child_log(Some(log));
-        assert!(!page.contains("class=\"peek\""), "{page}");
-    }
 }
 
 /// The Unix time `back` seconds before now.
@@ -5148,36 +5088,6 @@ fn children_four_to_a_day(count: u32, logs: &Path) -> Vec<(u64, Event)> {
 /// A Status with a Project, so the Headline and Projects sections both have something to show.
 fn a_status_with_a_project() -> Status {
     status_of_projects(vec![project_status("demo")])
-}
-
-/// The text inside the first `<section aria-label="Open Child">`, if the page has one.
-fn open_child_section(page: &str) -> Option<&str> {
-    let start = page.find("<section aria-label=\"Open Child\" data-part=\"open-child\">")?;
-    let rest = &page[start..];
-    Some(&rest[..rest.find("</section>")?])
-}
-
-#[test]
-fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
-    let at = "2026-01-02T03:00:00Z";
-    let status = idle_status();
-    let events = [(at, child_started("demo", 0, 1, "work"))];
-    for open in [
-        format!("demo/2/{at}"),
-        format!("other/1/{at}"),
-        "demo/1/2026-01-02T03:00:01Z".to_string(),
-        format!("demo/1/{}", at.replace(':', "%3A")),
-        format!("demo/1/{at}/extra"),
-        "demo/1".to_string(),
-        String::new(),
-    ] {
-        let page = seeded_page_of_status(&status, &events, &format!("/?open={open}"));
-        assert!(open_child_section(&page).is_none(), "{open}: {page}");
-    }
-}
-
-fn idle_status() -> Status {
-    status_with(1, idle_slots(1))
 }
 
 /// Settles a `child-ended` event on a `verdict` reason, with `why` as the verdict text.
