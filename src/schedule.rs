@@ -422,7 +422,7 @@ pub struct ProjectStatus {
     /// The latest sweep failed. The Project is not Held for it.
     pub sweep_failing: bool,
     /// Found-nothing exits in a row with no claim by the Project's Children
-    /// between, leaving recover Children out.
+    /// between, leaving recover and security Children out.
     pub empty_exits: u32,
     /// Consecutive failed Children, counted in the order their endings arrived.
     pub failures: u32,
@@ -2255,7 +2255,7 @@ impl Core {
                             c.issue = subject.issue().map(str::to_owned);
                         }
                         c.found_nothing = false;
-                        if c.kind != Kind::Recover {
+                        if !matches!(c.kind, Kind::Recover | Kind::Security) {
                             let runs = self.empty_exits.entry(c.project.clone()).or_default();
                             runs.exits.retain(|exit| *exit > at);
                             runs.latest_claim = runs.latest_claim.max(Some(at));
@@ -2325,11 +2325,12 @@ impl Core {
                 let project = c.project.clone();
                 let kind = c.kind;
                 let expired = c.expired;
+                let boxed = c.claimed_at.is_some();
                 let ending = if first_end { c.counted_ending() } else { None };
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
-                let mut entered = self.count_ending(&project, kind, ending, at);
-                if spent_kind.is_some_and(|kind| kind != Kind::Recover) {
+                let mut entered = self.count_ending(&project, kind, boxed, ending, at);
+                if spent_kind.is_some_and(|kind| !matches!(kind, Kind::Recover | Kind::Security)) {
                     let runs = self.empty_exits.entry(project.clone()).or_default();
                     if runs.latest_claim.is_none_or(|claim| at > claim) {
                         runs.exits.push(at);
@@ -2412,7 +2413,7 @@ impl Core {
                 let ending = c.counted_ending();
                 let (project, kind) = (c.project, c.kind);
                 // A launch failure counts; a give-back sends no ending.
-                let mut actions = self.count_ending(&project, kind, ending, at);
+                let mut actions = self.count_ending(&project, kind, false, ending, at);
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
@@ -3109,14 +3110,18 @@ impl Core {
     /// newly reaches the threshold, when a failure doubles the wait (a re-armed Trial timer),
     /// or when a `Complete` ends Backing off. A recover Child's settle counts neither way: it
     /// settles what an earlier Child left, so its outcome says nothing of the Project's health.
+    /// A security Child whose Box started (`boxed`) counts neither way whatever its ending: its
+    /// sweep of a source says nothing of the Project's work. One that failed before its Box
+    /// started counts as any Child does.
     fn count_ending(
         &mut self,
         project: &str,
         kind: Kind,
+        boxed: bool,
         ending: Option<Ending>,
         at: Duration,
     ) -> Vec<Action> {
-        let Some(ending) = ending else {
+        let Some(ending) = ending.filter(|_| !(kind == Kind::Security && boxed)) else {
             return Vec::new();
         };
         match ending {

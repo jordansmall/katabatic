@@ -15552,3 +15552,273 @@ fn a_leftover_child_that_ended_unwatched_counts_neither_way() {
     };
     assert_eq!(after_two_failures_then(end), NEITHER);
 }
+
+fn security_demand(n: usize) -> Demand {
+    Demand {
+        security: n,
+        ..work_demand(0)
+    }
+}
+
+#[test]
+fn a_security_child_that_finds_nothing_starts_no_security_child_until_a_probe_begun_after_its_exit()
+{
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let demand = Demand {
+        work: 1,
+        ..security_demand(1)
+    };
+    let scanner = started(&core.handle(reading_of("alpha", secs(1), demand.clone())))[0];
+    core.handle(Event::ChildFoundNothing {
+        child: scanner,
+        at: secs(10),
+    });
+    let ended = core.handle(Event::ChildEnded {
+        child: scanner,
+        at: secs(10),
+    });
+    assert_eq!(kinds(&ended), vec![Kind::Work]);
+    let worker = started(&ended)[0];
+    core.handle(Event::ChildClaimed {
+        subject: Subject::Issue("1".into()),
+        child: worker,
+        at: secs(11),
+    });
+
+    let stale = core.handle(Event::ChildEnded {
+        child: worker,
+        at: secs(12),
+    });
+    let before = core.handle(reading_seen("alpha", secs(13), secs(5), demand.clone()));
+    let after = core.handle(reading_of("alpha", secs(70), demand));
+
+    assert_eq!(kinds(&stale), vec![]);
+    assert_eq!(kinds(&before), vec![]);
+    assert_eq!(kinds(&after), vec![Kind::Security]);
+}
+
+#[test]
+fn a_security_child_that_finds_nothing_twice_never_counts_and_leaves_the_run_unbroken() {
+    let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading_of("alpha", secs(1), security_demand(10))))[0];
+    let (_, last) = ending_each(&mut core, first, &[Ending::Failed, Ending::Failed]);
+    let mut scanner = last.expect("a security Child started");
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+
+    for at in [100, 200] {
+        core.handle(Event::ChildFoundNothing {
+            child: scanner,
+            at: secs(at),
+        });
+        let actions = core.handle(Event::ChildEnded {
+            child: scanner,
+            at: secs(at),
+        });
+        assert_eq!(backing_off_records(&actions), vec![]);
+        scanner = started(&core.handle(reading_of("alpha", secs(at + 60), security_demand(10))))[0];
+        let status = core.status("alpha").unwrap();
+        assert_eq!(status.failures, 2);
+        assert_eq!(status.empty_exits, 0);
+        assert!(!status.backing_off);
+    }
+
+    let last = ends(&mut core, scanner, Ending::Failed, secs(300));
+
+    assert_eq!(backing_off_records(&last).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 3);
+    assert!(status.backing_off);
+}
+
+#[test]
+fn a_security_childs_claim_does_not_reset_the_empty_exit_count() {
+    let mut core = core_with_work_spent();
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+    let scanner = started(&core.handle(reading_of("alpha", secs(70), security_demand(1))))[0];
+
+    core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(71),
+    });
+
+    assert_eq!(core.status("alpha").unwrap().empty_exits, 1);
+}
+
+/// Two counted failures of work Children, then the security Child that starts in their
+/// place, not yet claimed.
+fn security_child_after_two_failures(core: &mut Core) -> ChildId {
+    let first = started(&core.handle(reading("alpha", secs(1), 10)))[0];
+    let (_, last) = ending_each(core, first, &[Ending::Failed, Ending::Failed]);
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+    let demand = Demand {
+        work: 10,
+        ..security_demand(1)
+    };
+    core.handle(reading_of("alpha", secs(50), demand));
+    let ended = ends(
+        core,
+        last.expect("a work Child started"),
+        Ending::Excused,
+        secs(60),
+    );
+    assert_eq!(kinds(&ended), vec![Kind::Security]);
+    started(&ended)[0]
+}
+
+#[test]
+fn a_security_sweep_that_failed_after_its_box_started_counts_neither_way() {
+    for ending in [Ending::Failed, Ending::SettledFailing] {
+        let (mut core, _) = core_at(short_gap_config(1, vec![project("alpha")]), secs(0));
+        let scanner = security_child_after_two_failures(&mut core);
+        core.handle(Event::ChildClaimed {
+            subject: Subject::Source("web".into()),
+            child: scanner,
+            at: secs(61),
+        });
+
+        let actions = ends(&mut core, scanner, ending, secs(100));
+
+        assert_eq!(backing_off_records(&actions), vec![], "{ending:?}");
+        let status = core.status("alpha").unwrap();
+        assert_eq!(status.failures, 2, "{ending:?}");
+        assert!(!status.backing_off, "{ending:?}");
+    }
+}
+
+/// A security Child that has claimed its source while work Children fail `failures` times.
+fn claimed_security_child_beside_failures(core: &mut Core, failures: usize) -> ChildId {
+    let demand = Demand {
+        work: 10,
+        ..security_demand(1)
+    };
+    let scanner = started(&core.handle(reading_of("alpha", secs(1), demand)))[0];
+    let work = started(&core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(2),
+    }))[0];
+    ending_each(core, work, &vec![Ending::Failed; failures]);
+    assert_eq!(core.status("alpha").unwrap().failures, failures as u32);
+    scanner
+}
+
+#[test]
+fn a_security_complete_after_its_box_started_does_not_reset_the_count() {
+    let (mut core, _) = core_at(short_gap_config(2, vec![project("alpha")]), secs(0));
+    let scanner = claimed_security_child_beside_failures(&mut core, 2);
+
+    ends(&mut core, scanner, Ending::Complete, secs(100));
+
+    assert_eq!(core.status("alpha").unwrap().failures, 2);
+}
+
+#[test]
+fn a_security_complete_after_its_box_started_does_not_end_backing_off() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let scanner = claimed_security_child_beside_failures(&mut core, 3);
+    assert!(core.status("alpha").unwrap().backing_off);
+
+    let actions = ends(&mut core, scanner, Ending::Complete, secs(100));
+
+    assert_eq!(published(&actions), vec![]);
+    let status = core.status("alpha").unwrap();
+    assert!(status.backing_off);
+    assert_eq!(status.failures, 3);
+}
+
+#[test]
+fn a_security_child_that_failed_before_its_box_started_counts_as_any_child() {
+    let (mut core, _) = core_at(short_gap_config(1, vec![project("alpha")]), secs(0));
+    let first = started(&core.handle(reading_of("alpha", secs(1), security_demand(10))))[0];
+
+    let (actions, _) = ending_each(&mut core, first, &[Ending::Failed; 3]);
+
+    assert_eq!(backing_off_records(&actions).len(), 1);
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.failures, 3);
+    assert!(status.backing_off);
+}
+
+#[test]
+fn a_security_child_whose_starting_turn_expired_counts_one_failure() {
+    let (mut core, _) = core_at(short_gap_config(1, vec![project("alpha")]), secs(0));
+    let scanner = started(&core.handle(reading_of("alpha", secs(1), security_demand(10))))[0];
+
+    core.handle(Event::TimerFired {
+        timer: Timer::Turn(scanner),
+        at: secs(5),
+    });
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+    ends(&mut core, scanner, Ending::Failed, secs(6));
+
+    assert_eq!(core.status("alpha").unwrap().failures, 1);
+}
+
+#[test]
+fn a_backing_off_project_with_only_security_demand_starts_nothing_at_the_wait() {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+
+    let read = core.handle(reading_of("alpha", secs(100), security_demand(3)));
+
+    assert_eq!(kinds(&read), vec![]);
+    assert_eq!(kinds(&core.handle(trial_fired(secs(330)))), vec![]);
+}
+
+#[test]
+fn a_backing_off_project_starts_no_security_child_beside_its_trial_child() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    backing_off_alpha(&mut core, work_demand(10));
+    let mixed = Demand {
+        research: 1,
+        work: 1,
+        ..security_demand(3)
+    };
+    core.handle(reading_of("alpha", secs(100), mixed));
+
+    let fired = core.handle(trial_fired(secs(330)));
+    let claimed = core.handle(Event::ChildClaimed {
+        subject: Subject::Issue("1".into()),
+        child: started(&fired)[0],
+        at: secs(331),
+    });
+
+    assert_eq!(kinds(&fired), vec![Kind::Research]);
+    assert_eq!(kinds(&claimed), vec![]);
+}
+
+#[test]
+fn no_security_child_starts_for_a_held_paused_or_asleep_project() {
+    let (mut held_core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    held_core.handle(held("alpha", "quota", secs(1)));
+    let (mut paused_core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    paused_core.handle(paused("alpha", secs(1000), secs(1)));
+    let (mut asleep_core, _) = core_at(daytime_host(2, vec![project("alpha")]), secs(0));
+
+    for (core, at) in [
+        (&mut held_core, secs(2)),
+        (&mut paused_core, secs(2)),
+        (&mut asleep_core, hours(1)),
+    ] {
+        let actions = core.handle(reading_of("alpha", at, security_demand(1)));
+        assert_eq!(starts(&actions), vec![]);
+    }
+}
+
+#[test]
+fn a_running_security_child_is_not_stopped_when_its_project_falls_asleep() {
+    let (mut core, _) = core_at(mid_morning_host(2, vec![project("alpha")]), secs(0));
+    let scanner = started(&core.handle(reading_of("alpha", secs(1), security_demand(1))))[0];
+    core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(2),
+    });
+
+    let actions = core.handle(fired(window("alpha"), hours(7)));
+
+    assert!(core.status("alpha").unwrap().asleep);
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+    assert!(!actions.contains(&Action::AbortChild { child: scanner }));
+}
