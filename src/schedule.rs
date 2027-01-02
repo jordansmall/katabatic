@@ -1231,6 +1231,9 @@ pub struct Core {
     /// Projects whose ended pause could not be removed and were reported for it, so a look that
     /// finds it again does not report it every time.
     pause_stuck: BTreeSet<String>,
+    /// The pause each disabled but still declared Project held, so enabling it again within this
+    /// run does not probe it before a look at the pause files marks it Paused again.
+    disabled_pauses: BTreeMap<String, Pause>,
     /// When each Project's latest Runtime check ended. Kept through a disable, like
     /// `runtime_held`.
     last_runtime_check: BTreeMap<String, Duration>,
@@ -1330,6 +1333,7 @@ impl Core {
             runtime_passing: BTreeSet::new(),
             runtime_checking: BTreeSet::new(),
             pause_stuck: BTreeSet::new(),
+            disabled_pauses: BTreeMap::new(),
             last_runtime_check: BTreeMap::new(),
             box_wait: BTreeMap::new(),
             last_box_build: BTreeMap::new(),
@@ -1836,6 +1840,14 @@ impl Core {
                 self.box_builds = config.box_builds;
                 self.box_order = config.projects.iter().map(|p| p.name.clone()).collect();
                 self.owners = owners_of(&config.projects);
+                for (name, state) in &self.projects {
+                    let kept = config.projects.iter().any(|p| p.enabled && p.name == *name);
+                    if !kept && let Some(pause) = &state.pause {
+                        self.disabled_pauses.insert(name.clone(), pause.clone());
+                    }
+                }
+                self.disabled_pauses
+                    .retain(|name, _| config.projects.iter().any(|p| p.name == *name));
                 self.projects
                     .retain(|name, _| config.projects.iter().any(|p| p.enabled && p.name == *name));
                 self.runtime_due
@@ -1871,7 +1883,12 @@ impl Core {
                 // Running Children of a removed Project still hold their Slots.
                 self.children
                     .retain(|c| c.ended_at.is_none() || self.projects.contains_key(&c.project));
-                actions.extend(self.enable(&config.projects, &BTreeMap::new(), at));
+                let kept_pauses = std::mem::take(&mut self.disabled_pauses);
+                actions.extend(self.enable(&config.projects, &kept_pauses, at));
+                self.disabled_pauses = kept_pauses
+                    .into_iter()
+                    .filter(|(name, _)| !self.projects.contains_key(name))
+                    .collect();
                 // enable has refreshed scopes and trackers: a pair that no longer shares
                 // one has stopped being matched, whether or not either Project was removed.
                 let still_siblings: BTreeSet<_> = self

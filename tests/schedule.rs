@@ -13368,6 +13368,65 @@ fn a_project_paused_at_the_start_is_not_probed_and_starts_nothing_until_it_resum
 }
 
 #[test]
+fn a_paused_project_disabled_and_enabled_again_stays_paused_until_it_resumes() {
+    // In production enabling only comes with a fresh start reading every pause via `new_paused`;
+    // this is the in-run Core API case.
+    let both = || config(3, vec![project("alpha"), project("beta")]);
+    let (mut core, _) = core_at(both(), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    configured(
+        &mut core,
+        config(3, vec![disabled("alpha"), project("beta")]),
+        secs(2),
+    );
+
+    let enabled = configured(&mut core, both(), secs(3));
+
+    assert!(!probes(&enabled).contains(&"alpha".to_string()));
+    assert_eq!(
+        starts(&core.handle(reading_of("alpha", secs(4), work_demand(1)))),
+        vec![]
+    );
+    let actions = core.handle(resumed("alpha", secs(10)));
+    assert_eq!(probes(&actions), ["alpha"]);
+    assert_eq!(starts(&actions), vec![("alpha".to_string(), 0)]);
+}
+
+#[test]
+fn a_project_whose_pause_ended_while_disabled_is_probed_when_enabled_again() {
+    let both = || config(3, vec![project("alpha"), project("beta")]);
+    let (mut core, _) = core_at(both(), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    configured(
+        &mut core,
+        config(3, vec![disabled("alpha"), project("beta")]),
+        secs(2),
+    );
+
+    let enabled = configured(&mut core, both(), secs(2000));
+
+    assert!(probes(&enabled).contains(&"alpha".to_string()));
+    assert!(enabled.contains(&remove_pause("alpha", &known_pause(secs(1000)))));
+}
+
+#[test]
+fn a_project_removed_while_paused_and_declared_again_is_probed() {
+    let both = || config(3, vec![project("alpha"), project("beta")]);
+    let (mut core, _) = core_at(both(), secs(0));
+    core.handle(paused("alpha", secs(1000), secs(1)));
+    configured(
+        &mut core,
+        config(3, vec![disabled("alpha"), project("beta")]),
+        secs(2),
+    );
+    configured(&mut core, config(3, vec![project("beta")]), secs(3));
+
+    let enabled = configured(&mut core, both(), secs(4));
+
+    assert!(probes(&enabled).contains(&"alpha".to_string()));
+}
+
+#[test]
 fn a_paused_project_is_not_probed_when_starting_resumes_and_is_when_its_pause_ends_after() {
     let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
     core.handle(paused("alpha", secs(1000), secs(1)));
