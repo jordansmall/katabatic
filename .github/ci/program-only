@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Exits 0 iff the change list is non-empty and every path is program code (src/, or a Rust
-# test outside tests/fixtures/) or something docs-only accepts. Same interface as docs-only:
-# `<base> <head>` diffs those commits itself; with no arguments it reads paths on stdin.
+# Exits 0 iff the change list is non-empty and every path is program code (src/, a Rust
+# test outside tests/fixtures/, or the Dashboard browser test driver) or something docs-only
+# accepts. Same interface as docs-only: `<base> <head>` diffs those commits itself; with no
+# arguments it reads paths on stdin.
 set -euo pipefail
 
 if [ "$#" -eq 2 ]; then
@@ -20,6 +21,7 @@ while IFS= read -r path || [ -n "$path" ]; do
     tests/fixtures/*) exit 1 ;;  # two checks compare these with the builder's output
     *.nix) exit 1 ;;  # nix-format and nix-lint check every Nix file, src/ included
     src/* | tests/*.rs) ;;
+    nix/checks/browser/driver.py) ;;  # only checks in program-checks (nix/checks/default.nix) may read it
     *) rest+="$path"$'\n' ;;
   esac
 done <<<"$list"
