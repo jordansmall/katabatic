@@ -155,7 +155,7 @@ const toneOf = (outcome?: string, recover?: string, reason?: string): Tone =>
   : 'failure';
 
 // What the row says of itself elsewhere than in its details.
-const COLUMNS = ['schema', 'id', 'at', 'project', 'slot'];
+const COLUMNS = ['id', 'at', 'project', 'slot'];
 
 /** A finite time can exceed what a `Date` holds. The clock then throws a `RangeError` and the line is shown raw. */
 function placing(entry: Entry, query: PageQuery, zone: string | undefined): Placed {
