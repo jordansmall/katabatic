@@ -32,7 +32,7 @@ export function createRequests(deps: RequestsDeps) {
     stages: (): ReadonlyMap<string, Pending> => stages,
     /** The latest stage of each Child's abort, by Child id. */
     aborts: (): ReadonlyMap<string, Pending> => aborts,
-    /** Asks for `kind` of `target` (a Child's id for abort, else a Project's name) unless an earlier Request of it is still waiting on Katabatic. */
+    /** Asks for `kind` of `target`, a Child's id for abort and else a Project's name, unless one is still waiting. */
     async ask(kind: RequestKind, target: string): Promise<void> {
       const held = kind === 'abort' ? aborts : stages;
       const key = `${kind === 'abort' ? 'abort' : 'project'}:${target}`;

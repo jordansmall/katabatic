@@ -58,7 +58,7 @@ function ThemeSwitch({ control, onTheme }: { control: ThemeControl; onTheme: (ne
   );
 }
 
-/** `notice`: what the page says while what it shows is not current; `null` when it is. `updated`: it is the updated mark. */
+/** `notice` says what is shown is not current, `null` when it is. `updated`: the notice is the updated mark. */
 export function Header({
   header,
   notice,

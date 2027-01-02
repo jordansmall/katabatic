@@ -47,7 +47,7 @@ export const ledgerWithoutChild = (query: PageQuery): string => `/${query.withou
 
 const OPEN_CHILD = ['open', 'tab', 'log'];
 
-/** Whether `from` and `to` differ at most in `open`, `tab` and `log`: the rest of the query must match segment for segment, in order. */
+/** Whether `from` and `to` differ at most in `OPEN_CHILD`. The rest must match segment for segment, in order. */
 export const differsOnlyInOpenChild = (from: PageQuery, to: PageQuery): boolean => {
   const rest = (query: PageQuery): string => query.segments.filter((segment) => !OPEN_CHILD.includes(segment.split('=')[0] ?? '')).join('&');
   return rest(from) === rest(to);

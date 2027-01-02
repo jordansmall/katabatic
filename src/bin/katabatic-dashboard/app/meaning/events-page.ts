@@ -11,7 +11,7 @@ const PALETTE = 8n;
 const FNV_OFFSET = 0xcbf29ce484222325n;
 const FNV_PRIME = 0x100000001b3n;
 
-/** FNV-1a over the name's UTF-8 bytes, so a Project's colour depends on its name alone, as it did on the server's old pages. */
+/** FNV-1a over the name's UTF-8 bytes, so a Project's colour depends on its name alone. */
 export function paletteSlot(name: string): number {
   let hash = FNV_OFFSET;
   for (const byte of new TextEncoder().encode(name)) {
@@ -46,12 +46,11 @@ export function linkedQuery(page: EventsPage, query: PageQuery): PageQuery {
   return linked;
 }
 
-/** `query` without the cursor and the depth a feed of older events was loaded to: a link that changes the feed starts it over from the newest. */
+/** `query` without the cursor and loaded depth: a link that changes the feed starts it over from the newest. */
 const startedOver = (query: PageQuery): PageQuery => query.without('before').without('through');
 
 /** The filter links of the feed, built on `query` (already free of ignored values). */
 export function filterLinks(page: EventsPage, query: PageQuery): Filters {
-  // A changed filter starts the feed over from its newest row.
   const href = (name: string, value: string | null): string => `/events${startedOver(query).with(name, value)}`;
   const { filter } = page;
   return {
@@ -109,7 +108,7 @@ export type EventRow = {
   /** Set for a Child that ended. */
   tone: Tone | null;
   sentence: Phrase;
-  /** Every field the line carries but those above, as text: the event first, then by name (the order written is not kept). */
+  /** Every field the line carries but those above, as text: the event first, then by name, not in the order written. */
   details: Detail[];
   /** The line as written, for one whose fields could not be listed. */
   line: string | null;
@@ -119,7 +118,7 @@ export type RawRow = { type: 'raw'; id: string; why: string; line: string };
 export type Detail = { key: string; value: string; href?: string };
 export type Row = EventRow | RawRow;
 export type Day = {
-  /** Stable while the day is on show, as its heading is not: "Today" becomes "Yesterday". Unique among the days of a feed. */
+  /** Stable while the day is on show, unlike its heading ("Today" becomes "Yesterday"). Unique among a feed's days. */
   key: string;
   heading: string;
   rows: Row[];
@@ -133,7 +132,7 @@ const isoDate = (seconds: number): string => new Date(seconds * 1000).toISOStrin
 const writtenOn = (id: string): string | null =>
   /^[0-9a-f]{8}-[0-9a-f]{4}-7/.test(id) ? isoDate(parseInt(id.slice(0, 8) + id.slice(9, 13), 16) / 1000) : null;
 
-/** A string as itself, anything else as compact JSON, as the server's old page wrote a field. */
+/** A string as itself, anything else as compact JSON. */
 const plain = (value: unknown): string => (typeof value === 'string' ? value : JSON.stringify(value));
 
 // The API renames the line's `kind`, and gives these times as epoch seconds.
@@ -158,7 +157,7 @@ const toneOf = (outcome?: string, recover?: string, reason?: string): Tone =>
 // What the row says of itself elsewhere than in its details.
 const COLUMNS = ['schema', 'id', 'at', 'project', 'slot'];
 
-/** A finite time can still be beyond what a `Date` holds; the clock then throws a `RangeError`, and the line is shown as the API gave it. */
+/** A finite time can exceed what a `Date` holds. The clock then throws a `RangeError` and the line is shown raw. */
 function placing(entry: Entry, query: PageQuery, zone: string | undefined): Placed {
   try {
     return place(entry, query, zone);
@@ -254,7 +253,7 @@ export function feedDays(page: EventsPage, query: PageQuery, now: number, zone?:
   return days;
 }
 
-/** The event that the address should run `through` once `older` is on show: the last event it lists with a plain id, `null` when none. */
+/** What the address should run `through` once `older` is on show: its last event with a plain id, `null` when none. */
 export function nextThrough(older: EventsPage): string | null {
   return older.events.flatMap((entry) => (isPlain(entry.id) ? [entry.id] : [])).at(-1) ?? null;
 }
@@ -278,7 +277,7 @@ export function olderLoaded(added: number, page: EventsPage, exhausted = false):
 
 export type EventsView = {
   filters: Filters | null;
-  /** What a feed with no rows says; `null` when it has rows. */
+  /** `null` when the feed has rows. */
   empty: EmptyFeed | null;
   days: Day[];
   /** Said when the answer stopped at its cap. */

@@ -5,10 +5,10 @@ import { DecodeError } from '../meaning/decode.ts';
 import { BUILD_HEADER, realFetch, type Fetch } from './fetch.ts';
 import type { Heard } from './feed.ts';
 
-/** What the page was told: the Child (`etag`: its version as the server named it, `null` if it named none), or none it can draw. */
+/** What the page was told. `etag` is the Child's version as the server named it, `null` if it named none. */
 export type ChildAnswer =
   | { kind: 'page'; child: Child; etag: string | null }
-  // `not-found`: no started Child has the id; `unreadable`: it answered in a shape this page does not know; `failed`: it did not answer.
+  // `not-found`: no started Child has the id. `unreadable`: a shape this page does not know. `failed`: no answer.
   | { kind: 'refused'; why: 'not-found' | 'unreadable' | 'failed' };
 
 export type ChildReply = ChildAnswer | { kind: 'same' };

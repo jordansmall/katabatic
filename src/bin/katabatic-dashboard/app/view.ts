@@ -38,27 +38,25 @@ export type Feed =
 /** What the Projects page's main draws: the cards once the Live view has come, otherwise a sentence in their place. */
 export type ProjectsPage = { kind: 'sentence'; text: string } | { kind: 'view'; view: ProjectsView };
 
-/** What the Child page's main draws: the Child once it has come, a sentence in its place, or the word that there is no such Child. */
+/** What the Child page's main draws: the Child once it has come, a sentence in its place, or no such Child. */
 export type ChildPage = { kind: 'sentence'; text: string } | { kind: 'view'; view: ChildView } | { kind: 'missing' };
 
-/** What the Ledger's two parts draw: each its view once it has come, otherwise a sentence (or, for History, an explanation) in its place. */
+/** What the Ledger's two parts draw: each its view once it has come, else a sentence or History's explanation. */
 export type LedgerPage = {
   ledger: { kind: 'sentence'; text: string } | { kind: 'view'; view: LedgerView };
   history: { kind: 'sentence'; text: string } | { kind: 'explanation'; explanation: Explanation } | { kind: 'view'; view: HistoryView };
-  /** The logs of the Child `open` names, once it has come; `null` when none is open, or it is not plain, unknown or not yet answered. */
+  /** The logs of the Child `open` names, once they have come. `null` with none open, or one not plain or unknown. */
   open: ChildLogs | null;
-  /** The snapshot's `historyGeneration`: History rows that arrive under the same generation as the last draw came by a Live refresh. */
+  /** The snapshot's `historyGeneration`. Rows arriving under the last draw's generation came by a Live refresh. */
   historyGeneration: number;
 };
 
 export type PageView = {
   header: PageHeader;
   feed: Feed;
-  /** Only on the Projects page; `null` at any other address. */
+  /** Each of the next three is `null` except on its own page: Projects, a Child's, and the Ledger at `/`. */
   projects: ProjectsPage | null;
-  /** Only on a Child's page; `null` at any other address. */
   child: ChildPage | null;
-  /** Only on the Ledger, at `/`; `null` at any other address. */
   ledger: LedgerPage | null;
   /** The page's title, as the server titles it. */
   title: string;
@@ -71,8 +69,7 @@ export type PageView = {
 
 /**
  * `now` is epoch seconds; ages and day headings are worked out from it, so a later `now` is a later page.
- * `at` is the path the page is served at; only `/events` is the Events page, `/projects` the Projects page and `/` the Ledger.
- * The nav's link to the Ledger is the app's own, with no look or theme to carry.
+ * `at` is the path the page is served at.
  */
 export function pageView(
   snapshot: Snapshot,
@@ -92,7 +89,7 @@ export function pageView(
         : list.kind === 'unavailable'
           ? { kind: 'explanation', explanation: eventsUnavailable(list.why) }
           : { kind: 'sentence', text: eventsRefused(list.why) };
-  // Without the facts Live leaves out the cards still draw, only without those; a page that asked for them says so when they fail.
+  // The cards still draw without the facts Live leaves out. A page that asked for them says so when they fail.
   const more = snapshot.projects?.kind === 'page' ? snapshot.projects.more : { projects: [], unread: null };
   const projects: ProjectsPage | null =
     at !== '/projects'

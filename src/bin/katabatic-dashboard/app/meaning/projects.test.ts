@@ -217,7 +217,6 @@ test('a pin is cut by characters, not bytes, and the full value is on hover', ()
   assert.deepEqual(fact, ['Pin ', { code: 'é'.repeat(12), title: pin }]);
 });
 
-// Ported from the unit tests of settings.rs, which still serves the page with actions on.
 const span = (start: string, end: string, days: string[] | null = null) => ({ start, end, days });
 
 test('an awake span is told by its days and times', () => {

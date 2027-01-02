@@ -5,7 +5,7 @@ import { isPlain } from './sentences.ts';
 
 type Tracker = { name: string; scope: string };
 
-/** `https://github.com/<owner>/<repo>` for a GitHub Tracker whose scope is plain; no other Tracker has pages to link to. */
+/** `https://github.com/<owner>/<repo>` for a GitHub Tracker whose scope is plain. No other Tracker has pages. */
 export function repositoryOf(tracker: Tracker | null | undefined): string | null {
   if (tracker === undefined || tracker === null || tracker.name !== 'github') return null;
   const [owner, repo, ...rest] = tracker.scope.split('/');
@@ -13,7 +13,7 @@ export function repositoryOf(tracker: Tracker | null | undefined): string | null
   return rest.length === 0 && plain(owner) && plain(repo) ? `https://github.com/${owner}/${repo}` : null;
 }
 
-/** Where "waiting on CI" links: the CI run when known, else the pull request. Only a GitHub Tracker has pages to link to. */
+/** Where "waiting on CI" links: the CI run when known, else the pull request. */
 export function ciHref(repository: string | null, wait: { pr: number | null; run: number | null }): string | null {
   if (repository === null) return null;
   if (wait.run !== null) return `${repository}/actions/runs/${wait.run}`;

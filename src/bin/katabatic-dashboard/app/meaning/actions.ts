@@ -6,7 +6,7 @@ import { decodeWith, literal, nullable, number, object, oneOf, string, type Deco
 import { livePause } from './live.ts';
 import type { Tone } from './projects.ts';
 
-/** The accessible names of the controls, as the page named them before the app drew it. */
+/** The accessible names of the controls. */
 export const CONTROLS = {
   checkNow: 'Check for work now',
   tryAgain: 'Try again now',
@@ -26,7 +26,7 @@ export type ProjectRequestKind = 'check-now' | 'try-again';
 /** Every Request the page asks: abort names a Child by its id, the others a Project by its name. */
 export type RequestKind = ProjectRequestKind | 'abort';
 
-/** How far a Request has got; `failed` is a POST that wrote nothing. `reason` is the word Katabatic refused with, any word it may use. */
+/** How far a Request has got. `failed` is a POST that wrote nothing, `reason` any word Katabatic refused with. */
 export type RequestStage =
   | { stage: 'asked' }
   | { stage: 'failed'; failure: Failure }
@@ -38,7 +38,7 @@ export type RequestStage =
 /** What a mark says; `busy` while the action is still waiting on an answer, so it is not settled. */
 export type Mark = { text: string; tone: Tone; busy: boolean };
 
-/** What each kind asks Katabatic to do, as the end of "to ..."; `target` is a Project's name, or a Child's id for abort. */
+/** What each kind asks Katabatic to do, as the end of "to ...". */
 const TO: Record<RequestKind, (target: string) => string> = {
   'check-now': (project) => `check ${project} for work now`,
   'try-again': (project) => `try ${project} again now`,
@@ -92,7 +92,7 @@ export function requestMark(kind: RequestKind, target: string, stage: RequestSta
   }
 }
 
-/** Why an action's POST did not do it: the API's `{"error": word}`, its `refused` reason (a pause the rules refuse), or no answer. */
+/** Why an action's POST failed: the API's `{"error": word}`, its `refused` reason for a pause, or no answer. */
 export type Failure = { failed: 'error'; word: string } | { failed: 'refused'; word: string } | { failed: 'network' };
 
 const ERRORS: Record<string, string> = {
@@ -154,7 +154,7 @@ export function pauseMark(action: PauseAction, project: string, stage: PauseStag
 }
 
 const accepted = object({ id: string, maxAge: number });
-/** What a 202 answer to check-now or try-again says: the Request's id, and the whole seconds Katabatic has to answer it. */
+/** A 202 answer to check-now or try-again: the Request's id, and the whole seconds Katabatic has to answer it. */
 export type Accepted = Decoded<typeof accepted>;
 
 export const decodeAccepted = (json: unknown): Accepted => decodeWith(accepted, json);

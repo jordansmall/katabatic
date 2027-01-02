@@ -28,7 +28,7 @@ export type PageValues = {
   projects: ProjectsPage | null;
   child: ChildPage | null;
   ledger: LedgerPage | null;
-  /** Asks for the next older page of History or Events, whichever is on show; stable, as the marker that holds it is set up once per load. */
+  /** Asks for the next older page of the list on show. Stable, as the marker holding it is set up once per load. */
   onOlder: () => void;
   /** Only when the Dashboard offers actions and the page carries its token; `null` offers none. */
   requests: RequestsView | null;

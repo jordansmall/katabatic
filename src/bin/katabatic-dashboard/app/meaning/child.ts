@@ -64,7 +64,6 @@ export type ChildFact = { label: string; text: string } & (
 );
 
 export type ChildView = {
-  /** The page's title. */
   title: string;
   heading: string;
   colour: number;
@@ -138,7 +137,7 @@ function imageBuildRow(entry: Entry, zone: string | undefined): ImageBuildRow | 
   return { id: entry.id, time, sentence: sentence(entry, { zone, linkChild: false }).words };
 }
 
-/** The tab and log the query selects; a tab that is not plain digits, or names none of this Child's, is the Child log. */
+/** The tab the query selects. One that is not plain digits, or names none of this Child's, is the Child log. */
 function selectedTab(query: PageQuery, passes: number): number {
   const tab = query.get('tab');
   const at = tab !== null && /^[0-9]+$/.test(tab) ? Number(tab) : 0;
@@ -163,7 +162,7 @@ function logsView(child: Child, query: PageQuery, page: string, close: Link | nu
   return { label: 'Open Child', tabsLabel: 'Logs', tabs, toggle, body, close };
 }
 
-/** The logs of the Child open on the Ledger: its links stay on the Ledger, keeping `open`, and Close drops `open` and `tab`. */
+/** The logs of the Child open on the Ledger: links stay there and keep `open`, Close drops `open` and `tab`. */
 export const ledgerLogsView = (child: Child, query: PageQuery): ChildLogs =>
   logsView(child, query, '/', { text: 'Close', href: ledgerWithoutChild(query) });
 

@@ -14,7 +14,7 @@ export type LogFetch = (url: string, headers: Record<string, string>) => Promise
 /** A log as written, or as rows (its escaped markup); the same address serves either. */
 export type LogView = 'raw' | 'readable';
 
-/** `replace`: what is shown goes, and `content` is all of it. `append`: `content` goes after what is shown. `unreadable`: the log is there but its text is not. */
+/** `replace` shows `content` alone, `append` adds it after what is shown, `unreadable` is a log with no text there. */
 export type LogChange = { kind: 'replace' | 'append'; content: string } | { kind: 'unreadable' };
 
 const TAIL = 65536;

@@ -25,7 +25,7 @@ export function arrive(el: HTMLElement): void {
   void Promise.allSettled(el.getAnimations().map((animation) => animation.finished)).then(done);
 }
 
-/** A card the Running list draws: `id` is its Preact key, `key` the Child's; a leaving card keeps what it last showed. */
+/** A card a held list draws. `id` is its Preact key, `key` the item's own. A leaving card keeps what it last showed. */
 export interface Held<T> {
   id: string;
   key: string;
@@ -36,14 +36,12 @@ export interface Held<T> {
 }
 
 /**
- * The cards to draw given those drawn before and the live ones. A card whose Child has gone stays leaving in its
- * place, under an id of its own so that a Child that comes back is a new card and not the leaving one revived. The
- * leaver's new id remounts its card, dropping its focus, open abort dialog and abort state, which is fine as a
- * leaving card is inert.
+ * The cards to draw given those drawn before and the live ones. A card whose Child has gone stays leaving
+ * in its place, under an id of its own so that a Child that comes back is a new card. The new id remounts
+ * the leaver, which drops its focus and abort dialog. That is fine, as a leaving card is inert.
  */
 export function hold<T>(previous: readonly Held<T>[], cards: readonly { key: string; card: T; opened: boolean }[], motion: boolean): Held<T>[] {
   const keys = new Set(cards.map((c) => c.key));
-  // Each leaver with the place it held among the previous cards, so that it is drawn before the card that followed it.
   const leavers: { at: number; held: Held<T> }[] = [];
   previous.forEach((p, at) => {
     if (p.leaving) leavers.push({ at, held: p });
@@ -64,10 +62,9 @@ export function hold<T>(previous: readonly Held<T>[], cards: readonly { key: str
 }
 
 /**
- * Starts the leaving motion on `el`, a card kept after its Child finished: the stylesheet fades it where it is, then
- * closes its height, border and gap, and it resolves once that is over. The height is told to the stylesheet for the
- * reason `arrive` tells it. Where the stylesheet draws nothing it resolves at once, and the timer is a ceiling over
- * the motion, so that one that never settles cannot keep the card.
+ * Starts the leaving motion on `el`, a card kept after its Child finished, and resolves once it is over.
+ * The stylesheet fades the card where it is, then closes its height, which it is told for the reason
+ * `arrive` tells it. Resolves at once where the stylesheet draws nothing.
  */
 export function leave(el: HTMLElement): Promise<void> {
   const height = parseFloat(getComputedStyle(el).height);
@@ -77,7 +74,7 @@ export function leave(el: HTMLElement): Promise<void> {
   const ends = animations.map((animation) => Number(animation.effect?.getComputedTiming().endTime ?? 0));
   let ceiling: ReturnType<typeof setTimeout> | undefined;
   const timeout = new Promise<void>((resolve) => {
-    // Well past the motion's own end, so that a busy main thread does not cut a real leave short, yet one that never settles still goes.
+    // Well past the motion's end: a busy main thread cannot cut a leave short, yet one that never settles goes.
     ceiling = setTimeout(resolve, 2 * Math.max(0, ...ends) + 100);
   });
   const settled = Promise.allSettled(animations.map((animation) => animation.finished)).then(() => undefined);

@@ -10,7 +10,7 @@ const fixture = (name: string): any =>
 
 type Sent = { url: string; method: string | undefined; headers: Record<string, string> | undefined; body: string | undefined };
 
-/** A Fetch that records what it was sent and answers `status` with `body`; a `TypeError` is a dropped connection, a `SyntaxError` a body that is not JSON. */
+/** Answers `status` with `body`. A `TypeError` body is a dropped connection, a `SyntaxError` one is not JSON. */
 function answering(status: number, body: unknown) {
   const sent: Sent[] = [];
   const get: Fetch = async (url, init) => {
@@ -132,7 +132,7 @@ function fakeTime() {
   return time;
 }
 
-/** A Request's resource: answers in turn what `replies` holds, the last one for ever; a reply is a body, `304`, or an `Error` for no answer. */
+/** A Request's resource: answers `replies` in turn, the last one for ever. An `Error` reply is no answer. */
 function followed(replies: Array<{ answer: string; reason?: string } | 304 | 503 | Error>) {
   const asked: Array<{ url: string; ifNoneMatch: string | undefined }> = [];
   const get: Fetch = async (url, init) => {

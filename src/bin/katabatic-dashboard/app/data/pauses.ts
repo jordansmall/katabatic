@@ -24,7 +24,7 @@ export type PausesDeps = {
 // run one at a time: a few polls (one a second) are enough.
 export const COVER_MS = 3_000;
 
-// Two pauses are the same fact when both are none, or both end together: Katabatic's status file words `made` and `origin` its own way.
+// Compared by end alone: Katabatic's status file words `made` and `origin` its own way.
 const same = (a: LivePause | null, b: LivePause | null): boolean => (a === null || b === null ? a === b : a.ends === b.ends);
 
 export function createPauses(deps: PausesDeps) {
@@ -53,11 +53,8 @@ export function createPauses(deps: PausesDeps) {
       deps.changed();
     },
     /**
-     * `live` with the pause each answer gave in place of the Live view's. The Live view reads the pause file, so only a
-     * poll that read it before the write still shows the old pause. Only a Live view delivered after the answer can
-     * agree with it: the one held when it arrived may be from before the change, and the same pause then proves
-     * nothing. The cover ends when such a view agrees, at the second such view (only the first can be from a poll that
-     * began before the answer), or after `COVER_MS`.
+     * `live` with the pause each answer gave in place of the Live view's. The cover ends when a Live view
+     * delivered after the answer agrees with it, at the second such view, or after `COVER_MS`.
      */
     apply(live: Live): Live {
       let projects = live.projects;

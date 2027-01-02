@@ -17,7 +17,7 @@ import { parseQuery } from './query.ts';
 import type { Day, EventRow, Row } from './events-page.ts';
 
 test('a Project keeps the colour slot the server page gave it: FNV-1a of its name, by eight', () => {
-  // The values are the Rust palette_slot's, so a Project is the same colour on every page.
+  // Pinned, so a Project keeps its colour from one build to the next.
   const cases: [string, number][] = [['alpha', 3], ['beta', 7], ['demo', 6], ['a', 4], ['', 5], ['5', 0], ['zeta-9', 5], ['naïve', 3]];
   for (const [name, slot] of cases) assert.equal(paletteSlot(name), slot, name);
 });
@@ -111,7 +111,7 @@ test('a feed whose rows the filters hide says no events match, and links to the 
   assert.equal(refusal?.text, 'No events match.');
   assert.deepEqual(refusal?.link, { text: 'Clear the filters', href: '/events?look=nord&theme=dark&live=off' });
   assert.equal(refusal?.filters?.projects.some((link) => link.text === 'alpha' && link.current), true);
-  // The old page's tests say a root of only routine events is no match, not none yet.
+  // A root of only routine events is no match, not none yet.
   const routine = emptyFeed(feed({ readAny: true }), parseQuery(''));
   assert.equal(routine?.text, 'No events match.');
   assert.deepEqual(routine?.link, { text: 'Clear the filters', href: '/events' });

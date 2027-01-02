@@ -8,7 +8,6 @@ import { realFetch, type Fetch } from './fetch.ts';
 import { historyUrl, loadHistory, type HistoryAnswer } from './history.ts';
 import { loadProjects, type ProjectsAnswer } from './projects.ts';
 
-/** The pages the app draws itself, and moves between without a page load. */
 export type ChildPath = `/child/${string}`;
 export type PagePath = '/' | '/events' | '/projects' | ChildPath;
 
@@ -21,7 +20,7 @@ export const pagePath = (path: string): PagePath | null =>
 
 /**
  * The page and query string (with its `?`, or empty) of `href`, resolved against the document's `base`, when it is a
- * same-origin address of a page the app draws; else `null`. An address with a fragment is the browser's: it scrolls to it.
+ * same-origin address of a page the app draws, else `null`. A fragment address is the browser's, which scrolls to it.
  */
 export function movedPage(href: string, base: string): { path: PagePath; search: string } | null {
   let url;
@@ -53,9 +52,9 @@ type Held = { page: Answer & { kind: 'page' }; at: string | null };
 export function createRouter(deps: RouterDeps = {}) {
   const get = deps.get ?? realFetch;
   const keep = deps.keep ?? 16;
-  // Keyed by page and address: a list's version is of the State root and ignores the query, so it cannot tell pages apart.
-  // The Projects resource has no query, and a Child's query only says which of its logs to show, so those pages are keyed by path alone.
-  // History's rows are picked by its own parameters, not by the settings a link carries, so it is keyed by the address it is asked at.
+  // A list's version is of the State root and ignores the query, so Events is keyed by page and address.
+  // Projects has no query and a Child's query only picks a log, so those are keyed by path alone.
+  // History's rows are picked by its own parameters, not a link's settings, so its key is the address it is asked at.
   const keyOf = (path: PagePath, search: string): string =>
     path === '/events' ? path + search : path === '/' ? historyUrl(parseQuery(search)) : path;
   const pages = new Map<string, Held>();
@@ -114,7 +113,7 @@ export function createRouter(deps: RouterDeps = {}) {
     cancel(): void {
       latest++;
     },
-    /** Keeps the page at `search` as it is when it is left, so that coming back to it can be at once; `at` is the version it is current at, if not its own. */
+    /** Keeps the page at `search` for coming back at once. `at` is the version it is current at, if not its own. */
     remember(search: string, list: Answer, path: PagePath = '/events', at: string | null = null): void {
       keepAnswer(keyOf(path, search), list, at);
     },
