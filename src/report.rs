@@ -7,6 +7,8 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::subject::Subject;
+
 /// The version markers of the pinned spindrift's breaking series (0.39.x). A
 /// marker bump is a breaking change, so a minor release before 1.0
 /// (spindrift VERSIONING.md, ADR 0074 section 6): every build in the series
@@ -22,17 +24,18 @@ pub const RECOVER_PHASE: &str = "recover";
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Record {
-    /// A Box began on an issue (the first one is the claim).
+    /// A Box began on an issue or a Security source (the first one is the claim).
     BoxStarted {
-        issue: String,
+        subject: Subject,
         phase: String,
         /// Absent for a recovery Box, which has no pass of its own.
         pass_log: Option<String>,
         record_id: Option<String>,
     },
-    /// The launcher's verdict on an issue. `outcome` is `None` for a state this reader does not know.
+    /// The launcher's verdict on an issue or a Security source. `outcome` is `None` for a state
+    /// this reader does not know.
     Settled {
-        issue: String,
+        subject: Subject,
         outcome: Option<Outcome>,
         note: Option<NoteClass>,
         /// The note's text, absent when empty.
@@ -161,6 +164,7 @@ pub enum NoteClass {
 struct Fields {
     issue: Option<String>,
     chore: Option<String>,
+    key_kind: Option<String>,
     phase: Option<String>,
     pass_log: Option<String>,
     state: Option<String>,
@@ -206,21 +210,30 @@ pub fn decode(line: &str) -> Result<Option<Record>, Undecodable> {
 }
 
 fn interpret(event: &str, f: Fields) -> Result<Option<Record>, Undecodable> {
-    // A chore's box and settled records name a chore, not an issue; the
-    // writer emits them (the pinned records.jsonl has them) and nothing here acts on them.
-    if matches!(event, "box" | "settled") && f.issue.is_none() && f.chore.is_some() {
-        return Ok(None);
-    }
+    // A chore's `key_kind` names its owning kind, absent for the butler Ledger: only a Security
+    // source is acted on, and a same-named chore of another kind is not the same source.
+    let subject = |issue: Option<String>| match (issue, f.chore.clone(), f.key_kind.as_deref()) {
+        (Some(issue), ..) => Ok(Some(Subject::Issue(issue))),
+        (None, Some(chore), Some("security")) => Ok(Some(Subject::Source(chore))),
+        (None, Some(_), _) => Ok(None),
+        (None, None, _) => Err(Undecodable),
+    };
     let need = |field: Option<String>| field.ok_or(Undecodable);
     Ok(Some(match event {
         "box" => Record::BoxStarted {
-            issue: need(f.issue)?,
+            subject: match subject(f.issue)? {
+                Some(subject) => subject,
+                None => return Ok(None),
+            },
             phase: need(f.phase)?,
             pass_log: f.pass_log,
             record_id: f.record_id,
         },
         "settled" => Record::Settled {
-            issue: need(f.issue)?,
+            subject: match subject(f.issue)? {
+                Some(subject) => subject,
+                None => return Ok(None),
+            },
             outcome: f.state.as_deref().and_then(outcome),
             note: f.note.as_deref().and_then(note_class),
             why: f.note.filter(|n| !n.is_empty()),

@@ -13,6 +13,7 @@ use katabatic::child::{
 };
 use katabatic::child_record;
 use katabatic::launch::{self, Host, Project};
+use katabatic::subject::Subject;
 use serde_json::Value;
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -288,7 +289,7 @@ fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
         project,
         slot,
         kind,
-        issue,
+        subject,
         record_id,
         ..
     } = next(&rx)
@@ -296,8 +297,8 @@ fn the_claim_is_sent_when_the_box_record_is_read_not_when_the_child_exits() {
         panic!("expected Claimed after Started");
     };
     assert_eq!(
-        (project.as_str(), slot, kind, issue.as_str()),
-        ("demo", 1, Kind::Work, "4242")
+        (project.as_str(), slot, kind, subject),
+        ("demo", 1, Kind::Work, Subject::Issue("4242".into()))
     );
     assert_eq!(record_id.as_deref(), Some(expected_id.as_str()));
     fs::write(&gate, "").unwrap();
@@ -725,12 +726,12 @@ fn a_child_released_before_its_claim_reports_its_claim_after_it_is_taken_up() {
     fs::write(&gate, "").unwrap();
 
     let Message::Claimed {
-        issue, pass_log, ..
+        subject, pass_log, ..
     } = next(&second)
     else {
         panic!("expected Claimed from the new supervisor");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
     let pass_log = pass_log.expect("the fixture's Box has a pass log");
     let Message::Ended(end) = next(&second) else {
         panic!("expected Ended after Claimed");
@@ -765,12 +766,12 @@ fn a_record_half_written_at_the_release_is_reported_once_whole_after_the_take_up
     fs::write(&gate, "").unwrap();
 
     let Message::Claimed {
-        issue, record_id, ..
+        subject, record_id, ..
     } = next(&second)
     else {
         panic!("expected the whole record as Claimed, first");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
     assert_eq!(record_id.as_deref(), Some(fixture_record_id().as_str()));
     let Message::Ended(end) = next(&second) else {
         panic!("expected Ended after the one Claimed");
@@ -808,10 +809,10 @@ fn the_rest_of_an_over_long_line_is_still_dropped_after_the_take_up() {
     fs::write(&gate, "").unwrap();
 
     // The tail of the line is no record; the one after it is.
-    let Message::Claimed { issue, .. } = next(&second) else {
+    let Message::Claimed { subject, .. } = next(&second) else {
         panic!("expected Claimed first: the tail of the over-long line is not reported again");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
     assert!(matches!(next(&second), Message::Ended(_)));
     assert!(second.recv_timeout(Duration::from_millis(200)).is_err());
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
@@ -1338,7 +1339,7 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
 
     assert!(matches!(next(&rx), Message::Started { .. }));
     let Message::Claimed {
-        issue,
+        subject,
         record_id,
         pass_log,
         ..
@@ -1346,7 +1347,7 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
     else {
         panic!("expected Claimed");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
     assert_eq!(record_id.as_deref(), Some(expected_id.as_str()));
     assert_eq!(pass_log, Some(log("issue-4242.log")));
 
@@ -1432,10 +1433,10 @@ fn a_line_over_the_maximum_is_noted_clipped_and_the_next_record_is_still_read() 
             line: oversized[..4096].to_string()
         })
     );
-    let Message::Claimed { issue, .. } = next(&rx) else {
+    let Message::Claimed { subject, .. } = next(&rx) else {
         panic!("expected Claimed");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
 }
 
 #[test]
@@ -1445,10 +1446,10 @@ fn a_line_of_exactly_the_maximum_is_still_read() {
     fx.set_var("STAND_IN_REPORT", &format!("{exact}\n"));
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
-    let Message::Claimed { issue, .. } = next(&rx) else {
+    let Message::Claimed { subject, .. } = next(&rx) else {
         panic!("expected Claimed");
     };
-    assert_eq!(issue, "4242");
+    assert_eq!(subject, Subject::Issue("4242".into()));
 }
 
 fn ended_without_claim(fx: &Fixture) -> child::End {
@@ -1490,7 +1491,7 @@ fn a_recover_childs_claim_is_sent_at_the_recover_phase_record_not_when_it_exits(
     assert!(matches!(next(&rx), Message::Started { .. }));
     let Message::Claimed {
         kind,
-        issue,
+        subject,
         record_id,
         pass_log,
         ..
@@ -1499,8 +1500,8 @@ fn a_recover_childs_claim_is_sent_at_the_recover_phase_record_not_when_it_exits(
         panic!("expected Claimed after Started");
     };
     assert_eq!(
-        (kind, issue.as_str(), record_id, pass_log),
-        (Kind::Recover, "4243", None, None)
+        (kind, subject, record_id, pass_log),
+        (Kind::Recover, Subject::Issue("4243".into()), None, None)
     );
     fs::write(&gate, "").unwrap();
 }
@@ -1797,16 +1798,91 @@ fn a_report_in_the_oldest_marker_of_the_series_is_read() {
     let rx = fx.start(Kind::Work);
     assert!(matches!(next(&rx), Message::Started { .. }));
     let Message::Claimed {
-        issue, record_id, ..
+        subject, record_id, ..
     } = next(&rx)
     else {
         panic!("expected Claimed");
     };
-    assert_eq!((issue.as_str(), record_id), ("7", None));
+    assert_eq!((subject, record_id), (Subject::Issue("7".into()), None));
     let Message::Ended(end) = next(&rx) else {
         panic!("expected Ended");
     };
     assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Failed));
+}
+
+#[test]
+fn a_security_sources_box_and_settled_records_are_its_claim_and_outcome() {
+    let mut fx = Fixture::new("security-source");
+    let settled = fixture_line(&[("chore", "audit"), ("key_kind", "security")]);
+    // The pinned records.jsonl has no security Box line, so this is the butler `tidy` Box
+    // relabelled; its `record_id` and pass log are the butler's and mean nothing here.
+    let mut box_record: Value =
+        serde_json::from_str(&fixture_line(&[("event", "box"), ("chore", "tidy")])).unwrap();
+    box_record["chore"] = "audit".into();
+    box_record["key_kind"] = "security".into();
+    fx.set_var("STAND_IN_REPORT", &format!("{box_record}\n{settled}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    let Message::Claimed { subject, .. } = next(&rx) else {
+        panic!("expected Claimed");
+    };
+    assert_eq!(subject, Subject::Source("audit".into()));
+    let Message::Ended(end) = next(&rx) else {
+        panic!("expected Ended");
+    };
+    assert_eq!(end.issue, None);
+    assert_eq!(end.settle.and_then(|s| s.outcome), Some(Outcome::Failed));
+}
+
+#[test]
+fn a_chore_box_and_settled_of_a_kind_other_than_security_are_not_a_claim() {
+    let mut fx = Fixture::new("non-security-chore");
+    let mut settled: Value = serde_json::from_str(&fixture_line(&[
+        ("chore", "audit"),
+        ("key_kind", "security"),
+    ]))
+    .unwrap();
+    settled["key_kind"] = "recover".into();
+    let mut box_record: Value =
+        serde_json::from_str(&fixture_line(&[("event", "box"), ("chore", "tidy")])).unwrap();
+    box_record["key_kind"] = "recover".into();
+    fx.set_var("STAND_IN_REPORT", &format!("{box_record}\n{settled}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Ended(_)));
+}
+
+#[test]
+fn a_source_claims_merged_settled_sends_no_merged() {
+    let mut fx = Fixture::new("source-merged");
+    let mut settled: Value = serde_json::from_str(&fixture_line(&[
+        ("chore", "audit"),
+        ("key_kind", "security"),
+    ]))
+    .unwrap();
+    settled["reason"] = "merged".into();
+    let mut box_record: Value =
+        serde_json::from_str(&fixture_line(&[("event", "box"), ("chore", "tidy")])).unwrap();
+    box_record["chore"] = "audit".into();
+    box_record["key_kind"] = "security".into();
+    fx.set_var("STAND_IN_REPORT", &format!("{box_record}\n{settled}\n"));
+    let rx = fx.start(Kind::Work);
+    assert!(matches!(next(&rx), Message::Started { .. }));
+    assert!(matches!(next(&rx), Message::Claimed { .. }));
+    assert!(matches!(next(&rx), Message::Ended(_)));
+}
+
+#[test]
+fn a_ci_wait_report_after_a_source_claim_is_dropped() {
+    let mut fx = Fixture::new("source-ci-wait");
+    let mut box_record: Value =
+        serde_json::from_str(&fixture_line(&[("event", "box"), ("chore", "tidy")])).unwrap();
+    box_record["chore"] = "audit".into();
+    box_record["key_kind"] = "security".into();
+    let ci_wait = fixture_line(&[("event", "ci_wait")]);
+    fx.set_var("STAND_IN_REPORT", &format!("{box_record}\n{ci_wait}\n"));
+    let rx = fx.start(Kind::Work);
+    assert_eq!(labels_until_ended(&rx), ["started", "claimed", "exit"]);
 }
 
 #[test]

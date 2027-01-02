@@ -94,12 +94,12 @@ pub enum Message {
         missing: Vec<Vec<String>>,
         files: Vec<(PathBuf, FileProblem)>,
     },
-    /// The Child's first Box record: it has taken an issue.
+    /// The Child's first Box record: it has taken an issue or a Security source.
     Claimed {
         project: String,
         slot: u32,
         kind: Kind,
-        issue: String,
+        subject: Subject,
         phase: String,
         at: SystemTime,
         record_id: Option<String>,
@@ -730,7 +730,7 @@ impl Watch {
             // A recover Child's claim is spindrift's "recover"-phase record (PhaseRecover),
             // which starts no Box; a Box of another phase before it is no claim.
             Some(Record::BoxStarted {
-                issue,
+                subject,
                 phase,
                 record_id,
                 pass_log,
@@ -745,28 +745,24 @@ impl Watch {
                     project: project.clone(),
                     slot,
                     kind,
-                    issue: issue.clone(),
+                    subject: subject.clone(),
                     phase,
                     at,
                     record_id: record_id.clone(),
                     pass_log,
                 });
                 self.claim = Some(Claim {
-                    subject: Subject::Issue(issue),
+                    subject,
                     at,
                     record_id,
                 });
             }
             Some(Record::BoxStarted {
-                issue,
+                subject,
                 phase,
                 pass_log,
                 ..
-            }) if self
-                .claim
-                .as_ref()
-                .is_some_and(|c| c.subject.issue() == Some(issue.as_str())) =>
-            {
+            }) if self.claim.as_ref().is_some_and(|c| c.subject == subject) => {
                 let pass_log = pass_log.map(|p| self.state_dir.join(p));
                 self.pass_logs.extend(pass_log.clone());
                 let _ = self.messages.send(Message::Event {
@@ -813,7 +809,7 @@ impl Watch {
                 });
             }
             Some(Record::Settled {
-                issue,
+                subject,
                 outcome,
                 note,
                 why,
@@ -821,15 +817,14 @@ impl Watch {
                 record_id,
                 recover,
                 reason,
-            }) if self
-                .claim
-                .as_ref()
-                .is_some_and(|c| c.subject.issue() == Some(issue.as_str())) =>
-            {
+            }) if self.claim.as_ref().is_some_and(|c| c.subject == subject) => {
                 // Only the first `settled` decides `pr-merged`, even if a later one differs: that dedupes
                 // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`. The
                 // reason stays the first's so `settleReason` agrees with it.
-                if self.settled.is_none() && reason.as_deref() == Some("merged") {
+                if self.settled.is_none()
+                    && reason.as_deref() == Some("merged")
+                    && let Subject::Issue(issue) = &subject
+                {
                     let _ = self.messages.send(Message::Merged {
                         project: project.clone(),
                         slot,
