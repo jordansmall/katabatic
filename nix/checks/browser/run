@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# Run chosen Dashboard browser tests against an incremental `cargo build`, from the dev shell.
+# Usage: bash nix/checks/browser/run TEST_NAME...
+set -euo pipefail
+
+if [ "$#" -eq 0 ]; then
+  echo "usage: bash nix/checks/browser/run TEST_NAME..." >&2
+  exit 2
+fi
+
+root=$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)
+cd "$root"
+
+# Cargo names the binary it built, so a configured target-dir or build target is honoured.
+program=$(cargo build --bin katabatic-dashboard --message-format=json-render-diagnostics |
+  sed -n 's/.*"executable":"\([^"]*\)".*/\1/p' | tail -n 1)
+driver=$(nix build --no-link --print-out-paths .#browser-driver)
+
+export KATABATIC_DASHBOARD=$program
+export KATABATIC_DESCRIPTION=$root/tests/fixtures/description.json
+exec "$driver/bin/browser-driver" nix/checks/browser/driver.py "$@"
