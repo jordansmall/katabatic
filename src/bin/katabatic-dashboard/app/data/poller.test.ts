@@ -294,18 +294,6 @@ test('the first ask for the list is made when none was seeded, and a failed firs
   assert.equal(context.poller.snapshot().current, true);
 });
 
-test('a pushed version asks for the list the same way a polled one does, and one already held asks for nothing', async () => {
-  const context = setup({ list: seeded('"list-1"') });
-  context.poller.versionMoved('"list-1"');
-  await context.poller.idle();
-  assert.deepEqual(context.server.requests, []);
-  context.server.listVersion = 2;
-  context.poller.versionMoved('"list-2"');
-  await context.poller.idle();
-  assert.deepEqual(context.server.requests, [{ url: '/api/v0/events', ifNoneMatch: '"list-1"' }]);
-  assert.equal(context.notified.length, 1);
-});
-
 test('the first answer for the list, arriving after the poller started, is kept unless the poller already has one', async () => {
   const late = setup();
   late.poller.start();
@@ -366,7 +354,6 @@ test('an answer from another build freezes the figures, ends the asking, and is 
   assert.equal(context.notified.at(-1)?.updated, true);
 
   context.poller.visibilityChanged();
-  context.poller.versionMoved('"list-3"');
   context.poller.seedList(seeded('"list-3"'));
   await context.poller.idle();
   assert.equal(context.server.requests.length, before + 1);
@@ -560,7 +547,6 @@ test('a page with no list asks for none, however the Live view says the versions
   await tick(context);
   context.server.listVersion = 2;
   await tick(context);
-  context.poller.versionMoved('"list-3"');
   await context.poller.idle();
   assert.deepEqual(urls(context.server), ['/api/v0/live', '/api/v0/live']);
   assert.equal(context.poller.snapshot().list, null);

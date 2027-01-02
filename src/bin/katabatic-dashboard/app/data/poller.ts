@@ -509,16 +509,6 @@ export function createPoller(deps: PollerDeps) {
       wait = null;
       if (deps.visible()) void run();
     },
-    /**
-     * The server's version of the list, learned some other way than the poller's own asks, such as a push.
-     * The list is asked for if the version differs from the one on show.
-     */
-    versionMoved(events: string): void {
-      void enqueue(async () => {
-        await syncList(events);
-        announce();
-      });
-    },
     /** The page's own first answer, ignored if the poller got one first. The other seeds do the same. */
     seedList(answer: FeedAnswer & { build?: string | null }): void {
       if (snapshot.list !== null) return;
