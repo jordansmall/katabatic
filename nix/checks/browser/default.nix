@@ -17,6 +17,7 @@ pkgs.runCommand "dashboard-in-a-browser"
   ''
     # Chromium wants a writable home, which a build sandbox does not give.
     export HOME=$TMPDIR
+    python3 ${./driver.py} --check-scheduler
     python3 ${./driver.py}
     touch $out
   ''
