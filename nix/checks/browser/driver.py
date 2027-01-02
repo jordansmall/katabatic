@@ -2167,6 +2167,8 @@ def test_closing_partway_through_an_open_on_the_readable_tab_draws_its_entries_t
     page, section, rows, muted = closed_readable_card(harness, "fold-interrupt-readable")
     page.evaluate(READABLE_INTERRUPTED)
     page.go_back()
+    # The card is closed with its peek showing before going back opens it, too: the waits below start at the click.
+    settled(page, "window.closedAt !== undefined")
     expect(section).to_have_count(0)
     expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
     page.wait_for_timeout(200)
@@ -4460,7 +4462,8 @@ def test_back_to_an_events_page_whose_version_has_moved_waits_for_its_fresh_copy
     held.pop().continue_()
     page.unroute("**/api/v0/events*")
 
-    expect(rows.first.locator("time")).to_have_attribute("datetime", "2026-01-02T14:00:00Z")
+    # The first row read 14:00 before the fresh copy came too; the second row is the one it changes.
+    expect(rows.nth(1).locator("time")).to_have_attribute("datetime", "2026-01-02T13:00:00Z")
     assert event_stamps(page) == ["2026-01-02T14:00:00Z", "2026-01-02T13:00:00Z"]
     expect(link).not_to_have_attribute("aria-current", "true")
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
