@@ -1937,13 +1937,17 @@ impl Edge {
             Input::Child(Message::Claimed {
                 project,
                 slot,
-                issue,
+                subject,
                 phase,
                 at,
                 record_id,
                 pass_log,
                 ..
             }) => {
+                // A Security source's claim is not routed yet.
+                let Subject::Issue(issue) = subject else {
+                    return told;
+                };
                 self.claim_made(&project, slot, at);
                 self.claimed(
                     &project,
@@ -2290,13 +2294,17 @@ impl Edge {
             Message::Claimed {
                 project,
                 slot,
-                issue,
+                subject,
                 phase,
                 at: claimed_at,
                 record_id,
                 pass_log,
                 ..
             } => {
+                // A Security source's claim is not routed yet.
+                let Subject::Issue(issue) = subject else {
+                    return Vec::new();
+                };
                 self.claim_made(&project, slot, claimed_at);
                 self.claimed(
                     &project,
