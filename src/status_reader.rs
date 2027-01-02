@@ -210,6 +210,9 @@ pub struct Project {
     pub older_build_children: Vec<OlderBuildChild>,
     #[serde(default)]
     pub demand: BTreeMap<String, Demand>,
+    /// Absent when the writer has no Security source to show for the Project.
+    #[serde(default)]
+    pub security_sources: Vec<SecuritySource>,
     #[serde(default)]
     pub external_blockers: Vec<ExternalBlocker>,
     #[serde(default)]
@@ -442,6 +445,57 @@ pub struct OlderBuildChild {
     pub build: String,
 }
 
+/// One Security source's state, read by the writer's wire names. A state this reader does not
+/// know, or one missing what it needs, is `Unknown` rather than an error; an entry that is not an
+/// object is an error, as for the other lists.
+#[derive(Debug, PartialEq)]
+pub struct SecuritySource {
+    pub name: String,
+    pub state: SecuritySourceState,
+}
+
+#[derive(Debug, PartialEq)]
+pub enum SecuritySourceState {
+    Due,
+    /// `until` is RFC 3339.
+    NotDue {
+        until: String,
+    },
+    NotDueUntilTipMove,
+    Unreadable {
+        reason: Option<String>,
+    },
+    NotKnown,
+    /// `state` is the wire word when it is a string.
+    Unknown {
+        state: Option<String>,
+    },
+}
+
+impl<'de> Deserialize<'de> for SecuritySource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        if !value.is_object() {
+            return Err(serde::de::Error::custom("a Security source is an object"));
+        }
+        let state = text(&value, "state");
+        let state = match (state.as_deref(), text(&value, "until")) {
+            (Some("due"), _) => SecuritySourceState::Due,
+            (Some("not-due"), Some(until)) => SecuritySourceState::NotDue { until },
+            (Some("not-due-until-tip-move"), _) => SecuritySourceState::NotDueUntilTipMove,
+            (Some("unreadable"), _) => SecuritySourceState::Unreadable {
+                reason: text(&value, "reason"),
+            },
+            (Some("not-known"), _) => SecuritySourceState::NotKnown,
+            _ => SecuritySourceState::Unknown { state },
+        };
+        Ok(SecuritySource {
+            name: string_in(&value, "name"),
+            state,
+        })
+    }
+}
+
 #[derive(Debug, Deserialize)]
 pub struct Demand {
     #[serde(default)]
@@ -640,6 +694,10 @@ fn project(project: &Value) -> Project {
                 };
                 (kind.clone(), demand)
             })
+            .collect(),
+        security_sources: list(project, "securitySources")
+            .iter()
+            .filter_map(|entry| SecuritySource::deserialize(entry).ok())
             .collect(),
         external_blockers: list(project, "externalBlockers")
             .iter()
@@ -1295,6 +1353,112 @@ mod tests {
             name: name.map(str::to_string),
             fields: fields.as_object().unwrap().clone(),
         }
+    }
+
+    fn security_sources(json: &str) -> Vec<SecuritySource> {
+        let project: Project = serde_json::from_str(&format!(r#"{{"name":"a"{json}}}"#)).unwrap();
+        project.security_sources
+    }
+
+    #[test]
+    fn the_security_sources_are_read_in_order_with_their_until_and_reason() {
+        let sources = security_sources(
+            r#","securitySources":[
+                {"name":"a","state":"due"},
+                {"name":"b","state":"not-due","until":"2026-01-02T03:04:05Z"},
+                {"name":"c","state":"not-due-until-tip-move"},
+                {"name":"d","state":"unreadable","reason":"no lockfile"},
+                {"name":"e","state":"unreadable"},
+                {"name":"f","state":"not-known"}]"#,
+        );
+        let source = |name: &str, state| SecuritySource {
+            name: name.to_string(),
+            state,
+        };
+        assert_eq!(
+            sources,
+            [
+                source("a", SecuritySourceState::Due),
+                source(
+                    "b",
+                    SecuritySourceState::NotDue {
+                        until: "2026-01-02T03:04:05Z".to_string()
+                    }
+                ),
+                source("c", SecuritySourceState::NotDueUntilTipMove),
+                source(
+                    "d",
+                    SecuritySourceState::Unreadable {
+                        reason: Some("no lockfile".to_string())
+                    }
+                ),
+                source("e", SecuritySourceState::Unreadable { reason: None }),
+                source("f", SecuritySourceState::NotKnown),
+            ]
+        );
+    }
+
+    #[test]
+    fn a_project_without_security_sources_reads_them_as_empty() {
+        assert!(security_sources("").is_empty());
+        assert!(security_sources(r#","securitySources":[]"#).is_empty());
+    }
+
+    #[test]
+    fn an_unrecognised_or_unfitting_security_state_is_unknown_not_an_error() {
+        let unknown = |state: Option<&str>| SecuritySourceState::Unknown {
+            state: state.map(str::to_string),
+        };
+        let states: Vec<_> = security_sources(
+            r#","securitySources":[
+                {"name":"a","state":"sulking"},
+                {"name":"b","state":"not-due"},
+                {"name":"c","state":7},
+                {"name":"d"}]"#,
+        )
+        .into_iter()
+        .map(|source| source.state)
+        .collect();
+        assert_eq!(
+            states,
+            [
+                unknown(Some("sulking")),
+                unknown(Some("not-due")),
+                unknown(None),
+                unknown(None)
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tolerant_reading_keeps_security_sources_and_drops_a_misshapen_list() {
+        let status = tolerantly(
+            r#"{"projects":[
+                {"name":"a","securitySources":[{"name":"x","state":"due"},7]},
+                {"name":"b","securitySources":"x"}]}"#,
+        );
+        let names: Vec<_> = status.projects[0]
+            .security_sources
+            .iter()
+            .map(|source| source.name.as_str())
+            .collect();
+        assert_eq!(names, ["x"]);
+        assert!(status.projects[1].security_sources.is_empty());
+    }
+
+    #[test]
+    fn a_security_source_entry_that_is_not_an_object_is_dropped_tolerantly_and_fails_strictly() {
+        let status = tolerantly(
+            r#"{"projects":[{"name":"a","securitySources":[
+                {"name":"x","state":"due"},7,{"name":"y","state":"not-known"}]}]}"#,
+        );
+        let names: Vec<_> = status.projects[0]
+            .security_sources
+            .iter()
+            .map(|source| source.name.as_str())
+            .collect();
+        assert_eq!(names, ["x", "y"]);
+        assert!(serde_json::from_str::<Project>(r#"{"name":"a","securitySources":[7]}"#).is_err());
     }
 
     #[test]
