@@ -1899,8 +1899,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   the start of the build that takes effect, so a Project declared again later
   does not come back Paused. A pause that cannot be removed is reported on
   stderr, with the Project's name, and the start goes on. A disabled Project
-  keeps its pause file, which is neither read nor shown while it is disabled;
-  it applies again, if still in force, when the Project is enabled.
+  keeps its pause file, which is neither read nor shown while it is disabled.
+  The program never sends `Event::Configured` to a running core: a Project is
+  enabled again only by the start of the build that takes effect, which reads
+  its pause like any other. The core's own contract, which the program does
+  not reach, is that an `Event::Configured` enabling it again holds the pause
+  kept when it was disabled, so the Project is Paused from the moment it is
+  enabled, not probed first, until the pause ends or a look finds it gone.
 - A pause file this build cannot read whole is honoured as far as it can be
   read. One of a schema this build does not know, with an end time it can read,
   holds the Project until that end and is then removed like any other. One
