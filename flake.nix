@@ -145,6 +145,10 @@
               # Entering a devShell in the Box realises this flake's inputs and
               # the shell derivation, which a read-only store refuses.
               nix.storeWritable = true;
+              # spindrift's 5g default OOM-killed #730's Box during
+              # `nix flake check`; spindrift's own dogfood leaves it unset on
+              # native Linux, where no fixed-RAM VM needs protecting.
+              limits.memory = "";
             };
 
             agents.drivers.claude = {
