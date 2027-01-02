@@ -285,11 +285,14 @@ its button), order, signal.
 **Dashboard**:
 A view of Katabatic across every Project: the Slots and who holds
 each, the state of each Project's work, the recent history, and each
-Child's logs. It reads only Published surfaces and, when actions are turned
-on, may make Requests and pause or resume a Project exactly as Katabatic's
-commands do. It never schedules anything itself, and it reaches Katabatic
-only through the State root. Distinct from spindrift's Dashboard, which
-views one Daemon.
+Child's logs. It reads Published surfaces, every log file the Events
+database names (Child logs, Pass logs, and the output files of Box builds,
+probes and sweeps), the Applied build's description and the pause files,
+and, when actions are turned on, may make Requests and pause or resume a
+Project exactly as Katabatic's commands do, reading the lock first to tell
+whether Katabatic is running to take a Request up. It never schedules
+anything itself, and it reaches Katabatic only through the State root.
+Distinct from spindrift's Dashboard, which views one Daemon.
 _Avoid_: monitor, console, UI, status page.
 
 **Ledger**:
