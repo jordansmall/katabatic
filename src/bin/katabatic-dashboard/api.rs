@@ -19,7 +19,6 @@ use crate::history;
 use crate::http::{Actions, Response};
 use crate::logs::{self, LogState};
 use crate::markup::is_plain;
-use crate::pages::status_projects;
 use crate::query::{MAX_FEED_DEPTH, MAX_HISTORY_DEPTH, Query};
 use crate::read_model::{
     self, FeedEntry, FeedFilter, Outcome, ReadModel, Reading, Reason, RequestAnswer, Unavailable,
@@ -893,6 +892,17 @@ pub(crate) fn events_with_etag(state_root: &Path, query: &Query) -> Option<(Stri
     let etag = version::events(state_root).tag();
     let answer = events(state_root, query);
     (answer.status == 200).then_some((etag, answer.body))
+}
+
+/// The Projects the status file names, none when it cannot be read: the names the Events filter
+/// offers besides those of the rows themselves.
+fn status_projects(state_root: &Path) -> Vec<String> {
+    match status_reader::read(state_root) {
+        status_reader::Reading::Decoded(status) => {
+            status.projects.iter().map(|p| p.name.clone()).collect()
+        }
+        _ => Vec::new(),
+    }
 }
 
 fn events(state_root: &Path, query: &Query) -> Response {
