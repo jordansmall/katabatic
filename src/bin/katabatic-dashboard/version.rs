@@ -342,6 +342,7 @@ mod tests {
                 slot: 1,
                 kind: "work".into(),
                 issue: Some("10".into()),
+                source: None,
                 started: "2027-01-15T07:00:00Z".into(),
                 claimed: None,
                 pin: "0123456789abcdef".into(),

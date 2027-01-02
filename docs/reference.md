@@ -3011,7 +3011,7 @@ made absolute when the program starts, as for the Events database.
 | ------ | ------ |
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build; `build`, the build this program runs from; `applied`, `{build, at}`, the build the Applied-build link named when the program last read it and when the link first named it (its own modification time, unchanged when Nix re-creates the link with the same target); `replacement`, `null` or `{state}` with `state` `waiting` (waiting to replace itself), `waiting-for-turn` (the same, with a Child holding the starting turn) or `failed` (the build `applied` names could not be started, `why` says why; it stays until the link names another build); `logRemoval`, `null` while log removal is disabled, else `{days}`, the configured `logRemoval.days` |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
-| `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`), `issue` and `claimed` (`null` until the claim), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
+| `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`, `security`; `unknown` for a Child handed across by a build whose kind this one does not know), `issue` and `claimed` (`null` until the claim), `source`? (the Security source a `security` Child claimed, left out otherwise), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
 | `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `pause`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
@@ -3047,7 +3047,8 @@ made absolute when the program starts, as for the Events database.
   value. Its Slot in `pool.slots` is `busy`, with its Project and that id. A
   Child that exited within the abort wait is never listed.
 - `demand` is `{}` before the Project's first ask. After it, it has `recover`,
-  `research` and `work`, each `{count, asked, failed}`. `asked` is when the
+  `research` and `work`, and `security` while the last answer had a Security
+  source due (as `demand-changed` leaves it out at `0`), each `{count, asked, failed}`. `asked` is when the
   latest probe began. `count` is that kind's count in the last answer, `null`
   while none has come. `failed` is whether the latest ask yielded no reading:
   it is set when the probe fails, is refused for the rate limit or is refused

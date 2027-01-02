@@ -81,6 +81,9 @@ pub enum Kind {
     Security,
     Research,
     Work,
+    /// A Child a Handoff carried over whose kind this build does not know: it holds its Slot
+    /// but is never demanded, and its end moves no failure count.
+    Unknown,
 }
 
 impl Kind {
@@ -91,6 +94,7 @@ impl Kind {
             Kind::Security => "security",
             Kind::Research => "research",
             Kind::Work => "work",
+            Kind::Unknown => "unknown",
         }
     }
 }
@@ -2256,7 +2260,7 @@ impl Core {
                             c.issue = subject.issue().map(str::to_owned);
                         }
                         c.found_nothing = false;
-                        if !matches!(c.kind, Kind::Recover | Kind::Security) {
+                        if !matches!(c.kind, Kind::Recover | Kind::Security | Kind::Unknown) {
                             let runs = self.empty_exits.entry(c.project.clone()).or_default();
                             runs.exits.retain(|exit| *exit > at);
                             runs.latest_claim = runs.latest_claim.max(Some(at));
@@ -2331,7 +2335,9 @@ impl Core {
                 let spent_kind =
                     (first_end && std::mem::take(&mut c.found_nothing)).then_some(c.kind);
                 let mut entered = self.count_ending(&project, kind, boxed, ending, at);
-                if spent_kind.is_some_and(|kind| !matches!(kind, Kind::Recover | Kind::Security)) {
+                if spent_kind.is_some_and(|kind| {
+                    !matches!(kind, Kind::Recover | Kind::Security | Kind::Unknown)
+                }) {
                     let runs = self.empty_exits.entry(project.clone()).or_default();
                     if runs.latest_claim.is_none_or(|claim| at > claim) {
                         runs.exits.push(at);
@@ -2850,6 +2856,7 @@ impl Core {
             Kind::Security => state.security,
             Kind::Research => state.research,
             Kind::Work => state.work,
+            Kind::Unknown => 0,
         };
         count.saturating_sub(unseen)
     }
@@ -3122,7 +3129,9 @@ impl Core {
         ending: Option<Ending>,
         at: Duration,
     ) -> Vec<Action> {
-        let Some(ending) = ending.filter(|_| !(kind == Kind::Security && boxed)) else {
+        let Some(ending) =
+            ending.filter(|_| kind != Kind::Unknown && !(kind == Kind::Security && boxed))
+        else {
             return Vec::new();
         };
         match ending {

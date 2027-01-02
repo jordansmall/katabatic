@@ -165,6 +165,9 @@ pub struct Child {
     pub kind: String,
     #[serde(default)]
     pub issue: Option<String>,
+    /// The Security source a `security` Child sweeps, in place of an issue.
+    #[serde(default)]
+    pub source: Option<String>,
     #[serde(default)]
     pub waiting: Option<Waiting>,
 }
@@ -564,6 +567,7 @@ pub fn tolerant(document: &Value) -> Status {
         children: list(document, "children")
             .iter()
             .map(|child| Child {
+                source: text(child, "source"),
                 slot: number(child, "slot"),
                 child: number(child, "child"),
                 project: text(child, "project"),

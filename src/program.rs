@@ -2986,6 +2986,11 @@ impl Edge {
                             .as_ref()
                             .and_then(Subject::issue)
                             .map(str::to_owned),
+                        source: live
+                            .subject
+                            .as_ref()
+                            .and_then(Subject::source)
+                            .map(str::to_owned),
                         started: rfc(live.started),
                         claimed: live.claimed.map(rfc),
                         pin: build.pin.clone(),
@@ -3103,16 +3108,7 @@ impl Edge {
         let Some(&(asked, failed)) = self.asks.get(name) else {
             return BTreeMap::new();
         };
-        let reading = |count: Option<usize>| status::DemandReading {
-            count: count.map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
-            asked: rfc3339(asked).unwrap_or_default(),
-            failed,
-        };
-        BTreeMap::from([
-            ("recover".into(), reading(counts.map(|c| c.recover))),
-            ("research".into(), reading(counts.map(|c| c.research))),
-            ("work".into(), reading(counts.map(|c| c.work))),
-        ])
+        demand_map(asked, failed, counts)
     }
 
     /// The causes `name` is Held for, in the core's order. The core says which causes there are
@@ -3342,22 +3338,54 @@ fn watch_a_leftover(
     });
 }
 
+/// The status document's `demand` for a Project that has asked. `security` is left out while
+/// its count is 0 or unread, as the `demand-changed` event leaves it, so a Project that
+/// declares no sources keeps the map it always had.
+fn demand_map(
+    asked: SystemTime,
+    failed: bool,
+    counts: Option<&Demand>,
+) -> BTreeMap<String, status::DemandReading> {
+    let reading = |count: Option<usize>| status::DemandReading {
+        count: count.map(|n| u64::try_from(n).unwrap_or(u64::MAX)),
+        asked: rfc3339(asked).unwrap_or_default(),
+        failed,
+    };
+    let mut map = BTreeMap::from([
+        ("recover".into(), reading(counts.map(|c| c.recover))),
+        ("research".into(), reading(counts.map(|c| c.research))),
+        ("work".into(), reading(counts.map(|c| c.work))),
+    ]);
+    map.extend(
+        counts
+            .filter(|c| c.security > 0)
+            .map(|c| ("security".into(), reading(Some(c.security)))),
+    );
+    map
+}
+
 fn launch_kind(kind: Kind) -> child::Kind {
     match kind {
         Kind::Recover => child::Kind::Recover,
         Kind::Security => child::Kind::Security,
         Kind::Research => child::Kind::Research,
         Kind::Work => child::Kind::Work,
+        // Only a Child taken up from a Handoff has this kind, so nothing is launched with it. The
+        // supervisor reads the kind for a recover Child's claim alone, and Work is the one that
+        // claims on the first Box.
+        Kind::Unknown => child::Kind::Work,
     }
 }
 
 fn kind_from_name(name: &str) -> Kind {
-    // A kind this build does not know holds its Slot all the same.
+    // A kind this build does not know holds its Slot all the same, but as itself: read as Work
+    // its end would count as a failure of work it never was.
     match name {
         "recover" => Kind::Recover,
         "security" => Kind::Security,
         "research" => Kind::Research,
-        _ => Kind::Work,
+        "work" => Kind::Work,
+        _ => Kind::Unknown,
     }
 }
 
@@ -3605,6 +3633,36 @@ fn note_name(note: NoteClass) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_kind_name_this_build_does_not_know_is_never_read_as_work() {
+        assert_ne!(kind_from_name("telepathy"), Kind::Work);
+        assert_ne!(kind_from_name(""), Kind::Work);
+        assert_eq!(kind_from_name("security"), Kind::Security);
+        assert_eq!(kind_from_name("work"), Kind::Work);
+    }
+
+    #[test]
+    fn the_demand_map_has_security_only_when_a_source_is_due() {
+        let at = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+        let counts = |security| Demand {
+            recover: 0,
+            security,
+            research: 2,
+            work: 5,
+        };
+        let keys = |counts: Option<&Demand>| -> Vec<String> {
+            demand_map(at, false, counts).into_keys().collect()
+        };
+        assert_eq!(keys(Some(&counts(0))), ["recover", "research", "work"]);
+        assert_eq!(keys(None), ["recover", "research", "work"]);
+        let with = demand_map(at, false, Some(&counts(3)));
+        assert_eq!(
+            with.keys().collect::<Vec<_>>(),
+            ["recover", "research", "security", "work"]
+        );
+        assert_eq!(with["security"].count, Some(3));
+    }
 
     fn live(child: u64, child_id: Option<&str>) -> Live {
         Live {
@@ -4124,7 +4182,7 @@ mod tests {
     }
 
     #[test]
-    fn a_leftover_carries_its_kind_project_claim_and_issue_and_an_unknown_kind_is_work() {
+    fn a_leftover_carries_its_kind_project_claim_and_issue_and_an_unknown_kind_is_its_own() {
         let survivors = [
             leftover(1, "alpha", "recover", 0, true),
             leftover(2, "beta", "research", 1, false),
@@ -4135,7 +4193,7 @@ mod tests {
         let kinds: Vec<_> = handed.iter().map(|h| h.kind).collect();
         assert_eq!(
             kinds,
-            [Kind::Recover, Kind::Research, Kind::Work, Kind::Work]
+            [Kind::Recover, Kind::Research, Kind::Work, Kind::Unknown]
         );
         let projects: Vec<_> = handed.iter().map(|h| h.project.as_str()).collect();
         assert_eq!(projects, ["alpha", "beta", "gamma", "delta"]);

@@ -107,6 +107,10 @@ pub struct ChildStatus {
     pub kind: String,
     /// `None` until the Child has claimed its issue.
     pub issue: Option<String>,
+    /// The Security source a `security` Child claimed, in place of an issue; left out for any
+    /// other Child, so the document of a Project with no sources is unchanged.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     /// RFC 3339.
     pub started: String,
     /// RFC 3339; `None` until the Child has claimed its issue.
@@ -229,7 +233,7 @@ pub struct ProjectStatus {
     /// Running Children of this Project, live or leftover, whose record names a build other than
     /// the Applied build. Empty once Apply has fully taken effect for the Project.
     pub older_build_children: Vec<OlderBuildChild>,
-    /// Keyed by kind name: `recover`, `research` or `work`.
+    /// Keyed by kind name: `recover`, `research` and `work`, plus `security` when a source is due.
     pub demand: BTreeMap<String, DemandReading>,
     /// The External blocker list as it now stands, in the shape the event writes it.
     pub external_blockers: Vec<BlockedIssue>,
