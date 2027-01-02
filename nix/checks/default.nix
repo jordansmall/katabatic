@@ -352,7 +352,7 @@ let
         "non-empty string"
       ];
     };
-    # The host's git settings are reported even when the Consumer's own flake
+    # The host's settings are reported even when the Consumer's own flake
     # would throw first.
     git-email-missing-before-consumer = {
       configuration = ''
@@ -384,6 +384,74 @@ let
       expect = [
         "git.name"
         "has no value defined"
+      ];
+    };
+    host-awake-window-start-not-a-time-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "Europe/London";
+          awakeWindow = [ { start = "noon"; end = "13:00"; } ];
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "awakeWindow"
+        "start"
+        "time of day as HH:MM"
+      ];
+    };
+    # The timeZone == null test also forces timeZone before any Consumer, so
+    # this case passes even without timeZone in the forced list.
+    time-zone-not-a-name-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          timeZone = "../zoneinfo";
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "timeZone"
+        "is not of type"
+      ];
+    };
+    secrets-file-mistyped-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          secretsFile = 7;
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "secretsFile"
+        "is not of type"
+      ];
+    };
+    extra-var-spindrift-setting-before-consumer = {
+      configuration = ''
+        {
+          pool.size = 2;
+          runtime = "bwrap";
+          extraVars = { LABEL = "x"; };
+          projects.myproj.flake = stubFlake // {
+            legacyPackages = throw "the outputs are broken";
+          };
+        }
+      '';
+      expect = [
+        "extraVars.LABEL"
+        "spindrift setting"
       ];
     };
     pool-option-misspelled = {
