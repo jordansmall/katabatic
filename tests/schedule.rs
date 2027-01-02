@@ -9932,6 +9932,99 @@ fn enabling_a_project_while_starting_is_stopped_asks_no_runtime_check() {
 }
 
 #[test]
+fn a_project_enabled_while_starting_is_stopped_is_checked_when_starting_resumes() {
+    let (mut core, _) = unbuilt(config(2, vec![project("beta"), disabled("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("beta"), project("alpha")]),
+        at: secs(3),
+    });
+
+    let actions = core.handle(Event::ResumeStarting { at: secs(4) });
+
+    let asked = actions
+        .iter()
+        .filter(|action| **action == check_runtime("alpha"))
+        .count();
+    assert_eq!(asked, 1);
+    assert!(!actions.contains(&check_runtime("beta")));
+}
+
+#[test]
+fn the_check_after_a_resume_check_falls_one_check_interval_later() {
+    let (mut core, _) = unbuilt(config(2, vec![disabled("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    let resumed = core.handle(Event::ResumeStarting { at: secs(890) });
+    let early = core.handle(fired(Timer::RuntimeCheck("alpha".into()), secs(903)));
+
+    assert!(resumed.contains(&check_runtime("alpha")));
+    assert!(resumed.contains(&runtime_timer("alpha", secs(1790))));
+    assert_eq!(early, vec![]);
+}
+
+#[test]
+fn an_asleep_project_enabled_while_starting_is_stopped_is_checked_when_it_wakes_not_at_resume() {
+    let (mut core, _) = core_at(daytime_host(2, vec![disabled("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+    core.handle(Event::Configured {
+        config: daytime_host(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    let resumed = core.handle(Event::ResumeStarting { at: secs(4) });
+    let woken = core.handle(fired(window("alpha"), hours(9)));
+
+    assert!(!resumed.contains(&check_runtime("alpha")));
+    assert!(woken.contains(&check_runtime("alpha")));
+}
+
+#[test]
+fn a_project_whose_check_passed_while_starting_was_stopped_is_not_asked_again_at_resume() {
+    let (mut core, _) = unchecked(config(2, vec![project("alpha")]), secs(0));
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(1),
+    });
+    core.handle(Event::StopStarting { at: secs(2) });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+    core.handle(runtime_checked(
+        "alpha",
+        RuntimeCheckResult::Passed,
+        secs(4),
+    ));
+
+    let actions = core.handle(Event::ResumeStarting { at: secs(5) });
+
+    assert!(!actions.contains(&check_runtime("alpha")));
+}
+
+#[test]
+fn a_project_enabled_then_disabled_while_starting_is_stopped_is_not_checked_at_resume() {
+    let (mut core, _) = unbuilt(config(2, vec![disabled("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+    core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+    core.handle(Event::Configured {
+        config: config(2, vec![disabled("alpha")]),
+        at: secs(4),
+    });
+
+    let actions = core.handle(Event::ResumeStarting { at: secs(5) });
+
+    assert!(!actions.contains(&check_runtime("alpha")));
+}
+
+#[test]
 fn a_runtime_check_is_asked_for_while_a_child_holds_the_starting_turn_and_takes_no_slot() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
     core.handle(box_built("alpha", BoxResult::Passed, secs(0)));
