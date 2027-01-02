@@ -5412,7 +5412,29 @@ nix build .#checks.x86_64-linux.dashboard-in-a-browser -L
 
 The page's refresh is fixed at five seconds, so a run takes about twenty
 seconds once the package is built. A new test is a `test_...(harness)` function
-in `nix/checks/browser/driver.py`, added to its `TESTS` list.
+in `nix/checks/browser/driver.py`, added to its `TESTS` list. The check always
+runs the whole list.
+
+To iterate on one test, run `bash nix/checks/browser/run` from the flake's dev
+shell (`nix develop`, or the `ci` shell) with the names of the tests to run,
+each an exact test function name. It goes through `bash` because the script's
+`/usr/bin/env` shebang does not resolve where there is no `/usr/bin`, such as
+inside a Box:
+
+```sh
+bash nix/checks/browser/run test_the_ledger_loads_at_320_pixels_with_reduced_motion
+```
+
+It builds the Dashboard with `cargo build --bin katabatic-dashboard`, so
+`build.rs` type-checks the app's TypeScript as the package build does, and after
+a one-line Dashboard edit only the crate recompiles, so the first test starts
+within seconds. It prints the same `ok:` and `FAILED:` lines as the
+full run and exits 1 when any test fails. A name that matches no test is
+reported as `unknown test: <name>`, and a run with no names prints its usage;
+both exit 2 before any test runs. The driver's Python, Playwright and Chromium
+are the check's own, from `nix/checks/browser/environment.nix`, and `nix build`
+fetches them on first use, so nothing is added to the dev shells. `run` is for
+iterating and does not replace the check.
 
 The job caches the Nix store, keyed on the runner OS and a hash of
 `flake.lock` and every `.nix` file. When the key misses, the job restores the
