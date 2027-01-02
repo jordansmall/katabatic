@@ -5287,7 +5287,8 @@ gate would then wait for a required check that never reports.
 
 A pull request that changes only the program, meaning files under `src/`
 other than Nix files (which run the full check), Rust tests (`.rs`) under
-`tests/` but not under `tests/fixtures/`, and documentation, builds only
+`tests/` but not under `tests/fixtures/`, the Dashboard browser test
+driver `nix/checks/browser/driver.py`, and documentation, builds only
 the `program-checks` group
 (`nix build .#checks.x86_64-linux.program-checks`), which skips
 `nix flake check` and the evaluation of the other systems. The fixtures run
