@@ -1005,7 +1005,7 @@ impl Edge {
                 in_progress,
                 held,
                 held_on_route,
-                ..
+                security,
             }) => {
                 let seen = self.probe_began.remove(&project).unwrap_or(at);
                 if let Some(ask) = self.asks.get_mut(&project) {
@@ -1017,7 +1017,7 @@ impl Edge {
                     seen,
                     demand: Demand {
                         recover: usize::try_from(recover).unwrap_or(usize::MAX),
-                        security: 0,
+                        security: security.iter().filter(|source| source.is_due()).count(),
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },

@@ -64,6 +64,8 @@ pub enum Reading {
         held: Vec<Held>,
         /// Issues waiting on a blocker on the Project's own route.
         held_on_route: u64,
+        /// One entry per enabled Security source; empty from a launcher that predates them.
+        security: Vec<SecuritySource>,
     },
     CouldNotAsk {
         project: String,
@@ -108,6 +110,32 @@ pub struct Held {
 pub enum BlockerState {
     Open,
     Unreadable,
+}
+
+/// One enabled Security source as the launcher read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SecuritySource {
+    pub name: String,
+    pub state: SecurityState,
+}
+
+impl SecuritySource {
+    pub fn is_due(&self) -> bool {
+        self.state == SecurityState::Due
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SecurityState {
+    Due,
+    /// `next_due` is `None` when only a tip move lifts it.
+    NotDue {
+        next_due: Option<SystemTime>,
+    },
+    /// Neither Demand nor a failed probe.
+    Unreadable {
+        reason: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -157,6 +185,55 @@ struct Kinds {
     work: WorkKind,
     research: Kind,
     recover: Kind,
+    /// Absent from an older spindrift.
+    #[serde(default, deserialize_with = "lenient_security")]
+    security: Vec<SecurityEntry>,
+}
+
+/// A null or malformed section, or an entry that does not decode, must not lose the Demand of
+/// every other kind: such a source is skipped.
+fn lenient_security<'de, D: serde::Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Vec<SecurityEntry>, D::Error> {
+    let value = Option::<serde_json::Value>::deserialize(deserializer)?;
+    let Some(serde_json::Value::Array(entries)) = value else {
+        return Ok(Vec::new());
+    };
+    Ok(entries
+        .into_iter()
+        .filter_map(|entry| serde_json::from_value(entry).ok())
+        .collect())
+}
+
+#[derive(Deserialize)]
+struct SecurityEntry {
+    name: String,
+    #[serde(default)]
+    due: bool,
+    next_due: Option<String>,
+    #[serde(default)]
+    unreadable: bool,
+    reason: Option<String>,
+}
+
+impl From<SecurityEntry> for SecuritySource {
+    fn from(entry: SecurityEntry) -> Self {
+        let state = if entry.unreadable {
+            SecurityState::Unreadable {
+                reason: entry.reason,
+            }
+        } else if entry.due {
+            SecurityState::Due
+        } else {
+            SecurityState::NotDue {
+                next_due: entry.next_due.as_deref().and_then(parse_instant),
+            }
+        };
+        SecuritySource {
+            name: entry.name,
+            state,
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -248,6 +325,7 @@ fn reading_for(report: Report, path: &Path) -> Option<Reading> {
                 ]),
                 held: kinds.work.held,
                 held_on_route: kinds.work.held_on_route,
+                security: kinds.security.into_iter().map(Into::into).collect(),
             }
         }
         Some(Record {
@@ -290,6 +368,20 @@ fn decode(text: &str) -> Option<Record> {
     text.lines()
         .rev()
         .find_map(|line| serde_json::from_str(line).ok())
+}
+
+/// An RFC 3339 UTC instant, fraction dropped. Anything else, such as `on_tip_move`, is no instant.
+fn parse_instant(text: &str) -> Option<SystemTime> {
+    match text.split_once('.') {
+        Some((whole, fraction)) => {
+            let digits = fraction.strip_suffix('Z')?;
+            if digits.is_empty() || !digits.bytes().all(|c| c.is_ascii_digit()) {
+                return None;
+            }
+            parse_reset(&format!("{whole}Z"))
+        }
+        None => parse_reset(text),
+    }
 }
 
 /// spindrift writes `reset` as `time.RFC3339` of a UTC time: `YYYY-MM-DDTHH:MM:SSZ`.
