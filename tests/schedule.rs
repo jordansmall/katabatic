@@ -9916,6 +9916,21 @@ fn no_runtime_check_is_asked_once_starting_has_stopped() {
     assert_eq!(actions, vec![]);
 }
 
+// Production never sends `Event::Configured` after startup, so the core
+// holds this rule itself.
+#[test]
+fn enabling_a_project_while_starting_is_stopped_asks_no_runtime_check() {
+    let (mut core, _) = unbuilt(config(2, vec![disabled("alpha")]), secs(0));
+    core.handle(Event::StopStarting { at: secs(2) });
+
+    let actions = core.handle(Event::Configured {
+        config: config(2, vec![project("alpha")]),
+        at: secs(3),
+    });
+
+    assert!(!actions.contains(&check_runtime("alpha")));
+}
+
 #[test]
 fn a_runtime_check_is_asked_for_while_a_child_holds_the_starting_turn_and_takes_no_slot() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
