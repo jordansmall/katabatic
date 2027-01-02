@@ -123,7 +123,6 @@ struct Live {
 struct LiveVersions {
     /// The Events page's list, which is the same whatever its query.
     events: String,
-    /// The Projects resource, which the Projects page reads.
     projects: String,
     /// The History resource, which the Ledger's History reads, the same whatever its query.
     history: String,
@@ -162,7 +161,7 @@ struct Projects {
 
 #[derive(Serialize)]
 struct NotRead {
-    /// What the page gives after "The status file cannot be read:" or "is shown raw, not interpreted.".
+    /// The reader's own words for why, which the app puts after its own sentence.
     why: String,
     /// The file's text when it was read but is not JSON; `null` when it could not be read at all.
     text: Option<String>,
@@ -266,7 +265,7 @@ pub(crate) fn projects(state_root: &Path) -> Response {
                 .collect()
         })
         .unwrap_or_default();
-    // The tolerant read has no wording, so the page's own reading is asked only when it failed.
+    // The tolerant read has no wording, so the strict read is asked for it only on failure.
     let unread = match read {
         Err(Unread::Unreadable | Unread::NotJson) => match status_reader::read(state_root) {
             status_reader::Reading::Unreadable(why) => Some(NotRead { why, text: None }),
@@ -372,7 +371,8 @@ struct SlotHolder {
     id: Option<String>,
     /// `null` until the Child has claimed one, or when the tracker's id is not a number.
     issue: Option<u64>,
-    /// The Security source a security Child sweeps; `null` for every other kind, and before it has claimed.
+    /// The Security source a security Child sweeps; `null` for every other kind, and before it
+    /// has claimed.
     source: Option<String>,
     /// One an earlier Katabatic left, still holding the Slot until its process is gone.
     leftover: bool,
@@ -426,9 +426,8 @@ impl SlotHolder {
                 .and_then(|c| c.issue.as_deref())
                 .or_else(|| leftover.and_then(|l| l.issue.as_deref()))
                 .and_then(|issue| issue.parse().ok()),
-            // `issue` stays status-file-only so research and work Slots render as before; `source`
-            // also falls back to the Child's claim Event, so a security Child whose status entry
-            // lacks it still shows it, never "claiming".
+            // Unlike `issue`, `source` falls back to the Child's claim Event, so a security Child
+            // whose status entry lacks it never shows as claiming.
             source: match live {
                 Some(c) => c.source.clone(),
                 None => leftover.and_then(|l| l.source.clone()),
@@ -768,7 +767,7 @@ pub fn paused(project: &str, found: Option<&pauses::Found>) -> Response {
     ))
 }
 
-/// A page of the feed, with the selection the Events page would have applied to the query.
+/// A page of the feed, with the filter as applied to the query.
 #[derive(Serialize)]
 struct Page<'a> {
     events: Vec<Entry>,
@@ -781,8 +780,8 @@ struct Page<'a> {
     /// The id to ask `before` with for the next older page; present when older rows remain past the
     /// page, capped or not.
     older: Option<String>,
-    /// The Projects the page knew and those of every row read, kept or not, so the app can offer
-    /// a filter for each.
+    /// The Projects the status file names and those of every row read, kept or not, so the app
+    /// can offer a filter for each.
     projects: BTreeSet<String>,
     /// Whether any row was read, kept or not; false only for a feed with nothing in it.
     #[serde(rename = "readAny")]
@@ -793,7 +792,7 @@ struct Page<'a> {
     cap: usize,
 }
 
-/// The filter as applied: a project or kind nothing names is left out, as the page leaves it out.
+/// The filter as applied: a project or kind nothing names is left out.
 #[derive(Serialize)]
 struct Applied<'a> {
     project: Option<&'a str>,
@@ -902,7 +901,7 @@ fn events(state_root: &Path, query: &Query) -> Response {
         Err(why) => return unavailable(&why),
     };
     let size = query.page_size();
-    // The strict read the Events page makes, so a project filter selects what the page selects.
+    // The strict read: a status that reads only tolerantly names no Projects here.
     let projects = status_projects(state_root);
     let page = match model.feed(
         FeedFilter::from_query(query),
@@ -1060,8 +1059,7 @@ fn child_id(path: &str) -> Option<&str> {
         .filter(|id| is_plain(id))
 }
 
-/// One Child's facts: what its page shows, and where its logs are. The Live view's Child has no
-/// outcome or logs, which only an ended or logging Child has.
+/// One Child's facts: what its page shows, and where its logs are.
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 struct ChildFacts {
@@ -1113,8 +1111,8 @@ impl<T: Serialize> From<&Open<T>> for Word {
     }
 }
 
-/// How an ended Child went, with the words today's page gives it as its outcome: the verdict of
-/// a research Child, else the outcome, else the reason; none of the three is `none recorded`.
+/// How an ended Child went, and what the app words its outcome from: the verdict of a research
+/// Child, else the outcome, else the reason. With none of the three it says `none recorded`.
 #[derive(Serialize)]
 struct Ended {
     went: Went,
@@ -1271,7 +1269,7 @@ struct HistoryPage<'a> {
     /// is a page of. Empty when there is no status to read it from.
     trackers: BTreeMap<String, LiveTracker>,
     size: usize,
-    /// The `through` Child the query named, as the page's shape allows it; whether it names a row
+    /// The `through` Child the query named, as the id's shape allows it; whether it names a row
     /// is for `older` and `capped` to say.
     through: Option<&'a str>,
     /// The id to ask `before` with for the next older page; present exactly when the section
@@ -1285,7 +1283,7 @@ struct HistoryPage<'a> {
     cap: usize,
 }
 
-/// The filter as applied, as the section would have applied it to the query.
+/// The filter as applied to the query.
 #[derive(Serialize)]
 struct HistoryApplied<'a> {
     project: Option<&'a str>,
@@ -1383,7 +1381,7 @@ fn history(state_root: &Path, query: &Query) -> Response {
                 }))
             }));
         } else if let Some(event) = events.next() {
-            // A line that is not an interpreted event has no row, as in the section.
+            // A line that is not an interpreted event has no row.
             if events::shown_fields(&event.reading).is_some() {
                 rows.push(HistoryRow::Event {
                     at: unix_seconds(&event.at),
@@ -1581,7 +1579,7 @@ fn newer<T>(open: &Open<T>) -> bool {
     matches!(open, Open::Unknown(_))
 }
 
-/// Which of the read model's cases there is no page for. The reason the library gives for an
+/// Which of the read model's cases left no answer. The reason the library gives for an
 /// unopenable or unreadable database is the database's own text, not a fact, so it is left out.
 #[derive(Serialize)]
 #[serde(rename_all = "kebab-case")]

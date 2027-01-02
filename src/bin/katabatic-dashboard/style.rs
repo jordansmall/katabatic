@@ -1,8 +1,8 @@
-//! The Dashboard's stylesheet: one `<style>` block shared by every page, and the palettes behind it.
+//! The Dashboard's stylesheet, which `build.rs` writes out as an asset, and the palettes behind it.
 
-/// The Project colours repeat in each variant so that a look's block is complete on its own;
-/// each `--project-text-N` is its `--project-N`, or that colour moved along its own hue just far
-/// enough to read as text (4.5:1) on both grounds, since the identity colour itself must not change.
+/// The Project colours repeat in each variant so that a look's block is complete on its own.
+/// Each `--project-text-N` is its `--project-N`, or that colour moved along its own hue just far
+/// enough to read as text (4.5:1) on both grounds: the identity colour itself must not change.
 macro_rules! ledger_light {
     () => {
         "\
@@ -70,7 +70,7 @@ macro_rules! solarized_dark {
 
 // Catppuccin's official palettes; Latte is the light variant of all three flavours. Hairline,
 // dash and soft take the surface0, surface1 and crust steps, none of which is --bg or --faint.
-// Latte's muted takes subtext1; its faint is darkened from the palette to stay readable on a light base.
+// Latte's muted takes subtext1; its faint is darkened to stay readable on a light base.
 macro_rules! catppuccin_latte {
     () => {
         "\
@@ -229,14 +229,11 @@ macro_rules! tokyo_night_moon {
     };
 }
 
-// Dracula's official spec: Classic is the dark side, Alucard the light. It publishes seven accents,
-// so Project 0 borrows a blue: Classic's Comment, its blue-grey, and Alucard's Functional Cyan, the
-// bluest published colour, as Alucard's Comment is an olive brown. Classic grounds are Background
-// Dark, Background, Background Light, Selection and Background Lighter; Alucard's are Background
-// Lighter, Background, Floating, Background Light and Background Dark. No published neutral sits
-// between Classic's Foreground and Comment, so its muted shares text's Foreground. Alucard's
-// Comment is the one neutral close to readable on its Background, so muted and faint share it there,
-// darkened a step to reach 4.5:1 on a tinted Slot card.
+// Dracula's official spec: Classic is the dark side, Alucard the light. It publishes seven
+// accents, so Project 0 borrows a blue: Classic's Comment and Alucard's Functional Cyan, as
+// Alucard's Comment is an olive brown. Classic has no neutral between Foreground and Comment, so
+// its muted shares text's Foreground. Alucard's muted and faint share its Comment, darkened a
+// step to reach 4.5:1 on a tinted Slot card.
 macro_rules! alucard {
     () => {
         "\
@@ -288,9 +285,9 @@ macro_rules! nord {
 
 // Nord Snow Storm: Nord's Snow Storm shades as the ground, as its documentation suggests for
 // bright designs, with Polar Night text. Frost and Aurora are too pale on #eceff4, so every
-// accent under 3:1 there is darkened in its own hue to 3:1; nord11 already passes. Project 4
-// goes deeper than nord10, which passes, to stay apart from Project 0's darkened nord9. Soft is nord5,
-// which stays visible on the surface; hairline, dash and faint step down from the ground.
+// accent under 3:1 there is darkened in its own hue to 3:1. Project 4 goes deeper than nord10
+// to stay apart from Project 0's darkened nord9. Soft is nord5, which stays visible on the
+// surface; hairline, dash and faint step down from the ground.
 macro_rules! nord_snow_storm {
     () => {
         "\
@@ -994,7 +991,7 @@ mod tests {
     }
 
     /// Text colours must reach 4.5:1 (WCAG 1.4.3) on both grounds and on every tinted Slot card;
-    /// each Project's ring shade must reach 3:1 (WCAG 1.4.11) on the chart track and the tinted cards.
+    /// each Project's ring shade must reach 3:1 (WCAG 1.4.11) on the chart track and those cards.
     fn contrast_failures(name: &str, block: &str, tint: f64) -> Vec<String> {
         let tokens: std::collections::HashMap<&str, &str> = block
             .split(';')
@@ -1062,7 +1059,7 @@ mod tests {
 
     #[test]
     fn every_project_mark_carries_a_text_shade_ring() {
-        // The busy Slot card is a tinted ground (its text is checked above); its border is decorative.
+        // The busy Slot card is a tinted ground, and its border is decorative.
         let exempt = "section[data-part=\"slots\"] li[data-colour] {";
         let marks: Vec<&str> = STYLE
             .split('}')
@@ -1396,7 +1393,8 @@ mod tests {
         }
         assert!(!layout.contains("transition"), "{layout}");
 
-        // The Readable tab's entries set their own colours, so they take the peek's muted look by a rule of their own.
+        // The Readable tab's entries set their own colours, so a rule of their own gives them the
+        // peek's muted look.
         let entry = format!("{fold} ol[data-readable] > li[data-kind]");
         let muted = rule_at(&format!("{entry} {{"));
         assert!(muted.contains("color: var(--muted)"), "{muted}");
@@ -1418,8 +1416,8 @@ mod tests {
                 timed += 1;
             }
         }
-        // Shrink, padding, colour and mask on the Panel; padding, border width and colour, and background on the log
-        // view; then the colour of the Readable entries.
+        // Shrink, padding, colour and mask on the Panel; padding, border width and colour, and
+        // background on the log view; then the colour of the Readable entries.
         assert_eq!(timed, 10);
         assert!(STYLE.contains(&format!(
             "{entry} {{\n    transition: color 0.26s cubic-bezier(0.3, 0, 0.2, 1); }}"
@@ -1471,8 +1469,8 @@ mod tests {
                 timed += 1;
             }
         }
-        // Height, padding, colour and mask on the Panel; padding, border width and colour, and background on the log
-        // view; then the colour of the Readable entries.
+        // Height, padding, colour and mask on the Panel; padding, border width and colour, and
+        // background on the log view; then the colour of the Readable entries.
         assert_eq!(timed, 10);
         let tabs = STYLE
             .find("[data-grow] .tabs { transition: opacity 0.16s ease-out 0.14s; }")
@@ -1972,7 +1970,7 @@ mod tests {
         // Pointer events pass through so the tip cannot take the hover from a neighbour.
         assert_eq!(declared(rule, "pointer-events"), "none");
         assert_eq!(declared(rule, "white-space"), "nowrap");
-        // The tip reads like the chart's: ink on the page ground, so the Looks' text contrast holds.
+        // Like the chart's tip: ink on the page ground, so the Looks' text contrast holds.
         assert_eq!(declared(rule, "color"), "var(--text)");
         assert_eq!(declared(rule, "background"), "var(--bg)");
     }
@@ -2074,11 +2072,11 @@ mod tests {
         // A mouse click focuses the bar too; plain :focus would pin its figures open.
         assert!(!reveal.contains("li:focus:not("), "{reveal}");
         assert!(reveal.contains("clip-path: none"), "{reveal}");
-        // The bars sit 3px apart; a 2px ring with no offset fits that gap instead of covering a neighbour.
+        // The bars sit 3px apart, so a 2px ring with no offset fits the gap and hides no neighbour.
         let ring = rule_at("section[data-part=\"last-24-hours\"] li:focus-visible {");
         assert!(ring.contains("outline: 2px solid"), "{ring}");
         assert!(ring.contains("outline-offset: 0;"), "{ring}");
-        // Both reveals use z-index 1, so a hovered bar needs a higher layer than a focused neighbour.
+        // Both reveals use z-index 1, so a hovered bar needs a layer above a focused neighbour.
         let hovered =
             rule_at("section[data-part=\"last-24-hours\"] li:hover:not([data-dismissed]) span {");
         assert!(hovered.contains("z-index: 2;"), "{hovered}");

@@ -17,7 +17,7 @@ use crate::read_model;
 use crate::slots;
 use crate::usage;
 
-/// A version, as the text of a strong entity tag.
+/// A version, which `tag` writes as a strong entity tag.
 pub struct Version(u64);
 
 impl Version {
@@ -45,8 +45,8 @@ fn of_build() -> DefaultHasher {
     hasher
 }
 
-/// What the file at `path` is, without reading it: its length, change time and inode, so a file
-/// replaced by a rename (as the status writer does) moves it even when the clock did not. A
+/// What the file at `path` is, without reading it: its length, modification time and inode, so a
+/// file replaced by a rename (as the status writer does) moves it even when the clock did not. A
 /// missing file is a value too, so one that appears moves it.
 fn stat_of(path: &Path, hasher: &mut DefaultHasher) {
     let stat = fs::metadata(path).ok().map(|meta| {
@@ -60,8 +60,7 @@ fn stat_of(path: &Path, hasher: &mut DefaultHasher) {
 }
 
 /// The version of the events list. It is the same whatever the query, which the URL tells apart.
-///
-/// Reading it never writes under the State root: it only looks at what is there.
+/// Reading it never writes under the State root.
 pub fn events(state_root: &Path) -> Version {
     let mut hasher = of_build();
     let _ = events_inputs(state_root, &mut hasher);
@@ -69,7 +68,6 @@ pub fn events(state_root: &Path) -> Version {
 }
 
 /// What the events list is read from, which every resource that reads the Events database rests on.
-///
 /// Returns the Read model it opened, so a caller that reads more of it need not open it again.
 fn events_inputs(state_root: &Path, hasher: &mut DefaultHasher) -> Option<read_model::ReadModel> {
     stat_of(&state_root.join(status::FILE), hasher);
@@ -174,21 +172,16 @@ fn peeked_logs(state_root: &Path, hasher: &mut DefaultHasher) {
 /// no part: the body holds no time.
 pub fn projects(state_root: &Path) -> Version {
     let mut hasher = of_build();
-    // Told apart from the other versions, which hash some of the same inputs.
     "projects".hash(&mut hasher);
     stat_of(&state_root.join(status::FILE), &mut hasher);
     Version(hasher.finish())
 }
 
-/// The version of the Live view: the events list's inputs, whether actions are on (the body says
-/// so, and a restart can switch it on the same build), the pause file of each Project the
-/// status names, the log each running Child's peek is read from, and the clock's part in the usage.
-///
-/// The usage's window moves with each half hour, and its current bucket is averaged over the
-/// part of it that has passed, so while any Child's span reaches that bucket the figures move
-/// every second. With none, they hold for the half hour. The ages the body also carries are left
-/// out: the app counts them itself. A pause file written or removed moves it though the status
-/// has not yet been rewritten to say so.
+/// The version of the Live view: the events list's inputs, whether actions are on (a restart can
+/// switch that on the same build), each named Project's pause file, each peeked log, and the
+/// clock's part in the usage. The usage window moves each half hour and its current bucket
+/// averages over the part that has passed, so the figures move every second while any Child's
+/// span reaches that bucket. The ages in the body are left out: the app counts them itself.
 pub fn live(state_root: &Path, now: SystemTime, actions: bool) -> Version {
     let mut hasher = DefaultHasher::new();
     events(state_root).0.hash(&mut hasher);
@@ -202,7 +195,7 @@ pub fn live(state_root: &Path, now: SystemTime, actions: bool) -> Version {
         .unwrap_or_default();
     let bucket = now.div_euclid(usage::BUCKET_SECS) * usage::BUCKET_SECS;
     bucket.hash(&mut hasher);
-    // An unreadable database makes no usage, so only an answer of yes or an unknown one moves it.
+    // An unreadable database makes no usage, so only an answer of yes moves it.
     let moving = read_model::open(state_root)
         .and_then(|model| model.has_span_since(bucket))
         .unwrap_or(false);
@@ -223,7 +216,7 @@ mod tests {
     }
 
     /// A State root whose Events database holds a Child that started at `started` and, when
-    /// `ended` says, ended; its `child-ended` event is `ended`.
+    /// `ended` is given, ended then.
     fn root_with(label: &str, started: &str, ended: Option<&str>) -> std::path::PathBuf {
         root_with_log(label, started, ended, "/l/child-7.log")
     }

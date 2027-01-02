@@ -9,6 +9,7 @@ use katabatic::requests;
 
 use crate::api;
 use crate::http::{Actions, Head, Response};
+
 /// Why a Request was not made: the status to answer with and the word the API names it by.
 struct NotMade {
     status: u16,
@@ -109,7 +110,8 @@ pub fn api_action(
     let body = match read_body() {
         Ok(body) => body,
         Err(failure) => {
-            // The body that did not arrive in time is the one 400 `read_body` gives with a length.
+            // `read_body` gives 400 for no usable length and for a body that did not arrive; the
+            // length tells them apart.
             return match (failure.status, head.content_length) {
                 (413, _) => refused(413, "too-large"),
                 (_, None) => refused(400, "no-length"),

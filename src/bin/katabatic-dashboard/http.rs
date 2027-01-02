@@ -47,7 +47,7 @@ impl Actions {
 
 /// A request head larger than this is dropped.
 const MAX_HEAD: usize = 8 * 1024;
-/// The one form the Dashboard accepts is a Child's id and a token; anything larger is not it.
+/// An action's JSON body names one Child or Project and a length; anything larger is not one.
 const MAX_BODY: usize = 4096;
 /// Bounds the whole head, not each read: a per-read timeout lets a client sending one byte
 /// every few seconds hold its thread indefinitely.
@@ -318,20 +318,17 @@ fn answer(
     false
 }
 
-/// What `handle` needs of a request head.
+/// What answering a request needs of its head.
 pub struct Head {
     pub line: String,
     pub range: Option<String>,
-    /// The `Accept-Encoding` header's value.
     pub accept_encoding: Option<String>,
-    /// The `If-None-Match` header's value.
     pub if_none_match: Option<String>,
     /// Whether a `Log-View: readable` header came.
     pub readable: bool,
     pub host: Option<String>,
     pub origin: Option<String>,
     pub referer: Option<String>,
-    /// The `Content-Type` header's value.
     pub content_type: Option<String>,
     /// The `X-Katabatic-Token` header's value: how the API's actions carry the token.
     pub token: Option<String>,

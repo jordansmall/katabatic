@@ -167,10 +167,8 @@ enum Inline {
 }
 
 /// The page the app draws: the Live view as an inert JSON block, the stylesheet, the blocking
-/// first-frame script and the bundle, with nothing inline that runs. It names its build on
-/// `<html>`, and carries the list its page draws, with that list's `ETag`, as a second block
-/// (`events`, `projects` or `history`), so the first view arrives filled in. The Ledger also
-/// carries the `child` block of the Child it has open.
+/// first-frame script and the bundle, with nothing inline that runs. `inline` names the further
+/// blocks it carries, each with its `ETag`, so the first view arrives filled in.
 fn app_page(
     state_root: &Path,
     query: &Query,
