@@ -1225,6 +1225,9 @@ pub struct Core {
     runtime_due: BTreeMap<String, Duration>,
     /// Enabled Projects whose latest Runtime check passed; a Box is built only for these.
     runtime_passing: BTreeSet<String>,
+    /// Projects enabled while starting is stopped: none was asked a check then, so resuming asks
+    /// it and times the next check from that resume.
+    enabled_while_stopped: BTreeSet<String>,
     /// Projects whose Runtime check was asked for and has not ended. Kept through a disable:
     /// the result of a check asked before it still arrives, and only then is another asked.
     runtime_checking: BTreeSet<String>,
@@ -1328,6 +1331,7 @@ impl Core {
             box_due: BTreeMap::new(),
             runtime_due: BTreeMap::new(),
             runtime_passing: BTreeSet::new(),
+            enabled_while_stopped: BTreeSet::new(),
             runtime_checking: BTreeSet::new(),
             pause_stuck: BTreeSet::new(),
             last_runtime_check: BTreeMap::new(),
@@ -1549,7 +1553,9 @@ impl Core {
             });
             // An asleep Project is checked when it wakes, like its probe; none
             // is asked while starting is stopped.
-            if !asleep && !self.stopping {
+            if self.stopping {
+                self.enabled_while_stopped.insert(p.name.clone());
+            } else if !asleep {
                 actions.extend(self.ask_check(&p.name));
             }
             let runtime_due = at.saturating_add(self.check_interval);
@@ -1659,6 +1665,19 @@ impl Core {
                     timer: Timer::Trial(name.clone()),
                     at: due,
                 });
+            }
+        }
+        // An asleep Project is left to `wake_checks`. Asked before the timers below so the
+        // next check falls from now, not from the enabling.
+        for name in std::mem::take(&mut self.enabled_while_stopped) {
+            if !self.is_asleep(&name) && !self.runtime_passing.contains(&name) {
+                let Some(ask) = self.ask_check(&name) else {
+                    continue;
+                };
+                actions.push(ask);
+                if let Some(due) = self.runtime_due.get_mut(&name) {
+                    *due = at.saturating_add(self.check_interval);
+                }
             }
         }
         // A check due and unanswered would otherwise never fire again.
@@ -1842,6 +1861,8 @@ impl Core {
                 self.runtime_due
                     .retain(|name, _| self.projects.contains_key(name));
                 self.runtime_passing
+                    .retain(|name| self.projects.contains_key(name));
+                self.enabled_while_stopped
                     .retain(|name| self.projects.contains_key(name));
                 self.pause_stuck
                     .retain(|name| self.projects.contains_key(name));
