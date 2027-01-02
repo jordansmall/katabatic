@@ -18,6 +18,7 @@ use crate::report::{self, Record};
 pub use crate::report::{Event, NoteClass, Outcome, RecoverOutcome};
 use crate::secrets::FileProblem;
 use crate::state_root;
+use crate::subject::Subject;
 
 /// Keeps names unique when the wall clock repeats a stamp (it can step back).
 static SEQUENCE: AtomicU64 = AtomicU64::new(0);
@@ -751,7 +752,7 @@ impl Watch {
                     pass_log,
                 });
                 self.claim = Some(Claim {
-                    issue,
+                    subject: Subject::Issue(issue),
                     at,
                     record_id,
                 });
@@ -761,7 +762,11 @@ impl Watch {
                 phase,
                 pass_log,
                 ..
-            }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+            }) if self
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.subject.issue() == Some(issue.as_str())) =>
+            {
                 let pass_log = pass_log.map(|p| self.state_dir.join(p));
                 self.pass_logs.extend(pass_log.clone());
                 let _ = self.messages.send(Message::Event {
@@ -784,7 +789,11 @@ impl Watch {
                 issue,
                 pr_url,
                 run_url,
-            })) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+            })) if self
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.subject.issue() == Some(issue.as_str())) =>
+            {
                 let _ = self.messages.send(Message::Event {
                     project: project.clone(),
                     slot,
@@ -812,7 +821,11 @@ impl Watch {
                 record_id,
                 recover,
                 reason,
-            }) if self.claim.as_ref().is_some_and(|c| c.issue == issue) => {
+            }) if self
+                .claim
+                .as_ref()
+                .is_some_and(|c| c.subject.issue() == Some(issue.as_str())) =>
+            {
                 // Only the first `settled` decides `pr-merged`, even if a later one differs: that dedupes
                 // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`. The
                 // reason stays the first's so `settleReason` agrees with it.
@@ -864,7 +877,9 @@ impl Watch {
             project: self.project,
             slot: self.slot,
             kind: self.kind,
-            issue: claim.as_ref().map(|c| c.issue.clone()),
+            issue: claim
+                .as_ref()
+                .and_then(|c| c.subject.issue().map(str::to_owned)),
             start: self.start,
             claim: claim.as_ref().map(|c| c.at),
             exit,
@@ -937,7 +952,7 @@ impl Stop {
 
 #[derive(Debug, Clone)]
 pub struct Claim {
-    pub issue: String,
+    pub subject: Subject,
     pub at: SystemTime,
     pub record_id: Option<String>,
 }

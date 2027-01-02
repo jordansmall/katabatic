@@ -887,7 +887,7 @@ fn stop_cancels_wait(replacing: bool, resuming: bool) -> bool {
 fn take_claim(record: &mut child_record::Record, child: &child::Released) {
     if let Some(claim) = &child.claim {
         record.claimed = true;
-        record.issue = Some(claim.issue.clone());
+        record.issue = claim.subject.issue().map(str::to_owned);
     }
 }
 
@@ -1780,7 +1780,10 @@ impl Edge {
         for (record, released, minted) in crossed {
             let kind = kind_from_name(&record.kind);
             let claim = released.claim.as_ref().map(|c| c.at);
-            let issue = released.claim.as_ref().map(|c| c.issue.clone());
+            let issue = released
+                .claim
+                .as_ref()
+                .and_then(|c| c.subject.issue().map(str::to_owned));
             let waiting = released.waiting;
             let launch = Child {
                 slot: record.slot,
