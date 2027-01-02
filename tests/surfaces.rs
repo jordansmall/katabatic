@@ -14,7 +14,8 @@ use katabatic::requests::Origin;
 use katabatic::status::{
     self, Applied, AwakeSpan, BackingOffStatus, ChildStatus, DemandReading, Katabatic, LastSweep,
     LeftoverState, LeftoverStatus, LogRemoval, OlderBuildChild, PauseStatus, Pool, ProjectStatus,
-    Replacement, Slot, SlotState, StartingTurn, Status, TrackerStatus, WaitingStatus,
+    Replacement, SecuritySourceState, SecuritySourceStatus, Slot, SlotState, StartingTurn, Status,
+    TrackerStatus, WaitingStatus,
 };
 use katabatic::status_command;
 
@@ -350,7 +351,24 @@ fn sample_status() -> Status {
                     ),
                     (s("work"), reading(Some(5), "2026-01-02T03:04:00Z", false)),
                 ]),
-                security_sources: Vec::new(),
+                security_sources: vec![
+                    SecuritySourceStatus {
+                        name: s("osv"),
+                        state: SecuritySourceState::Due,
+                    },
+                    SecuritySourceStatus {
+                        name: s("nvd"),
+                        state: SecuritySourceState::NotDue {
+                            until: s("2026-01-03T00:00:00Z"),
+                        },
+                    },
+                    SecuritySourceStatus {
+                        name: s("feed"),
+                        state: SecuritySourceState::Unreadable {
+                            reason: some("no such file"),
+                        },
+                    },
+                ],
                 external_blockers: blocked_sample(),
                 held_on_route: 3,
                 pin: some(pin),

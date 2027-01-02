@@ -151,6 +151,22 @@
           "failed": false
         }
       },
+      "securitySources": [
+        {
+          "name": "osv",
+          "state": "due"
+        },
+        {
+          "name": "nvd",
+          "state": "not-due",
+          "until": "2026-01-03T00:00:00Z"
+        },
+        {
+          "name": "feed",
+          "state": "unreadable",
+          "reason": "no such file"
+        }
+      ],
       "externalBlockers": [
         {
           "issue": "152",
