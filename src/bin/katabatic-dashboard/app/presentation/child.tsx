@@ -1,6 +1,5 @@
-// The Child page's panels: the Child's facts, the Box image's events, and the open Child's logs.
-// Each draws what the meaning layer says of the Child; only the open log reaches out, to follow its file
-// (data/log.ts says what to ask and what each answer adds), into the element the meaning leaves empty.
+// The Child page's panels. Each draws what the meaning layer says of the Child. Only the open log fetches,
+// to follow its file (data/log.ts) into the element the meaning leaves empty.
 
 import { Fragment, type ComponentChild } from 'preact';
 import { useEffect, useRef } from 'preact/hooks';

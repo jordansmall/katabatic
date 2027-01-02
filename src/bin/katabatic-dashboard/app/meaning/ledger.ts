@@ -13,7 +13,7 @@ import { cardMoment, clockMoment, type Moment } from './times.ts';
 import { ciHref, repositoryOf } from './tracker.ts';
 import { compactDuration } from '../wording.ts';
 
-/** A busy card's `holder` is the Child's number and id, each null while unread, and whether it is a leftover; `holderChanged` compares them, for a card's fade. */
+/** A busy card's `holder` is the Child's number and id, each null while unread, and whether it is a leftover. */
 export type SlotItem =
   | { key: string; kind: 'free'; text: string }
   | {
@@ -44,9 +44,9 @@ export type RunningCard = {
   peek: string | null;
   /** How long it has run, with the instant it started behind it; none when no start reads. */
   since: { text: string; moment: Moment } | null;
-  /** The run line's link to the Child's logs on the Ledger, when its id can be linked: it opens them, or closes them while `shown`. */
+  /** Opens the Child's logs on the Ledger, or closes them while `shown`; `null` when its id cannot be linked. */
   log: { text: string; href: string; shown: boolean } | null;
-  /** The id to ask an abort of the Child by, only when the Dashboard has actions on: an offer, not a state of the Child. */
+  /** The id to abort the Child by, only when the Dashboard has actions on: an offer, not a state of the Child. */
   abortOffer: string | null;
 };
 
@@ -102,7 +102,6 @@ function headline(live: Live): string {
   return capitalised(busy === 0 ? `all ${count(size)} slots are free.` : `${count(busy)} of ${count(size)} slots in use.`);
 }
 
-/** The Live Child that holds `slot`. */
 const childOf = (live: Live, slot: LiveSlot): LiveChild | undefined => live.children.find((child) => child.slot === slot.slot);
 
 const optional = (text: string | null): string[] => (text === null ? [] : [text]);
@@ -128,7 +127,7 @@ function progress(child: LiveChild | undefined): string | null {
   return child.kind === 'recover' || child.phase === null || child.phase === 'recover' ? null : passWords(child.phase);
 }
 
-/** The issue, Security source and kind of the work in a Slot; a Child with neither issue nor Security source has not claimed yet. A leftover has no kind. */
+/** The work in a Slot. A Child with neither issue nor Security source has not claimed yet. A leftover has no kind. */
 function held(slot: LiveSlot, child: LiveChild | undefined): { issue: number | null; source: string | null; kind: string | null } {
   return {
     issue: child?.issue ?? slot.holder?.issue ?? null,
@@ -137,7 +136,7 @@ function held(slot: LiveSlot, child: LiveChild | undefined): { issue: number | n
   };
 }
 
-/** An upper bound on the width of a character in tenths of `ch` (a regular "0") across common `system-ui` fonts, bold included; anything outside ASCII counts a full CJK em plus margin. */
+/** A character's widest width in tenths of `ch` across common `system-ui` fonts, bold too. Non-ASCII counts as CJK. */
 function glyphWidth(c: string): number {
   if ("ijlIftr.,:;'!|()[]{} ".includes(c)) return 8;
   if ('mwMW@%'.includes(c)) return 18;
@@ -148,10 +147,9 @@ function glyphWidth(c: string): number {
 const lineWidth = (text: string): number => [...text].reduce((sum, c) => sum + glyphWidth(c), 0);
 
 /**
- * The width in `ch` of the widest card, for the CSS to size every card from: it cannot make wrapping
- * cards share the width of the widest one's content. The strip is set in proportional `system-ui`, so
- * the estimate errs wide: too narrow would wrap the text. The bold name counts 1.15x: 1.04 for its
- * 0.78rem against the 0.75rem work line, and about 1.1 for weight 600. At least the free card's width.
+ * The width in `ch` every card takes, since CSS cannot make wrapping cards share the widest one's
+ * content width. It errs wide, as too narrow would wrap the text. The bold name counts 1.15x: 1.04
+ * for its 0.78rem against the 0.75rem work line, and about 1.1 for weight 600.
  */
 function slotWidth(items: SlotItem[]): number {
   const widest = items.reduce(
@@ -220,9 +218,9 @@ function projectLine(project: LiveProject, settings: string, now: number, zone: 
 const knownAndDiffer = <T>(a: T | null, b: T | null): boolean => a !== null && b !== null && a !== b;
 
 /**
- * Whether a Slot's card now holds something else: a known number or id that differs is a new Child (the number catches a handover
- * before the new id reads, the id a new Katabatic's Child reusing a number), as is a leftover turning live, which never happens to
- * one Child (api.rs SlotHolder::of). An unknown on either side is no change, or a card would fade into itself once its id reads.
+ * Whether a Slot's card holds another Child. The number catches a handover before the new id reads, the id a new
+ * Katabatic's Child reusing a number. A leftover turning live never happens to one Child (api.rs SlotHolder::of).
+ * An unknown on either side is no change, or a card would fade into itself once its id reads.
  */
 export function holderChanged(before: SlotItem, after: SlotItem): boolean {
   if (before.kind !== after.kind) return true;
@@ -251,7 +249,6 @@ function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
   };
 }
 
-/** A value with one decimal. */
 const valueText = (value: number): string => value.toFixed(1);
 
 /** `HH:MM–HH:MM`, on the clock in `zone`. */
@@ -285,7 +282,7 @@ function usageView(live: Live, zone: string | undefined): UsageView {
   const first = buckets[0]?.start ?? 0;
   const busiest = summary?.total ?? 0;
   const size = live.pool?.size ?? 0;
-  // The Pool's size when there is one; a Pool that shrank below the busiest half hour gives way to it, so no bar spills out of the chart.
+  // A Pool that shrank below the busiest half hour gives way to it, so no bar spills out of the chart.
   const scale = size > 0 ? Math.max(size, busiest) : busiest;
   return {
     kind: 'usage',

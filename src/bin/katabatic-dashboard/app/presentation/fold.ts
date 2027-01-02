@@ -5,16 +5,16 @@ const noop = (): void => {};
 const px = (n: number): string => `${n}px`;
 
 /**
- * The one open or close in motion on a card. A newer motion on the same logs takes it over, and only the motion that
- * is still `owner` tidies up. A close `moving` can be run backwards by `reverseClose`; once its logs have landed on
- * the peek it is in `handover`. A close's `result` is what `foldClose` resolved it with, for a repeat of the close to
- * wait on.
+ * The one open or close in motion on a card. A newer motion on the same logs takes it over, and only the
+ * motion that is still `owner` tidies up. A close is `moving`, when `reverseClose` can run it backwards,
+ * until its logs land on the peek, and then in `handover`.
  */
 interface Motion {
   kind: 'open' | 'close';
   logs: HTMLElement;
   phase: 'moving' | 'handover';
   undone: boolean;
+  // What `foldClose` resolved the close with, for a repeat of the close to wait on.
   result?: Promise<() => void>;
   // Starts a moving close backwards in place, and settles when the card is back as it was before the close.
   reverse?: () => Promise<void>;
@@ -24,10 +24,9 @@ interface Motion {
 let owner: Motion | null = null;
 
 /**
- * Runs the close in motion backwards from where it is, so the card grows back to open with no jump, and the close
- * resolves undone once it gets there. Does nothing when no close is moving (none, or already over the peek), which
- * leaves the card to the undo the close returned. A close whose logs have landed on the peek and are crossfading with
- * it is ended there: the close tidies up and the logs open again from the peek.
+ * Runs the moving close backwards from where it is, so the card grows back to open with no jump, and the
+ * close resolves undone. A close crossfading over the peek is ended there, and its logs open again from
+ * the peek. Otherwise it does nothing, which leaves the card to the undo the close returned.
  */
 export function reverseClose(): void {
   const motion = owner;
@@ -45,16 +44,12 @@ export function reverseClose(): void {
 
 const lastThree = (text: string): string => text.trimEnd().split('\n').slice(-3).map((line) => line.trimEnd()).join('\n');
 
-/** Whether the last three lines of `logs` read the same as `peek`'s, so the pixels of one already are the other's. */
 export const sameLastLines = (logs: string, peek: string): boolean => lastThree(logs) === lastThree(peek);
 
 /**
- * Opens the logs of a Running card out of its peek, the reverse of `foldClose`: the Panel starts at the peek's height
- * with the log view's text on the peek's text box, and grows to where the log view rests. The starts are set here with
- * transitions off and then removed, so the stylesheet's `[data-grow]` transitions draw the way to the resting styles.
- * A card with no peek, and reduced motion, open as `shadeOpen` does.
- * With `resume`, the values to start from are those it names, as the card is not at its peek: a close taken back that
- * had taken over an open under way ends there, and the open goes on from it.
+ * Opens the logs of a Running card out of its peek, the reverse of `foldClose`. The starts are set with
+ * transitions off and then removed, so the stylesheet's `[data-grow]` transitions draw to the resting
+ * styles. `resume` names the starts when a close taken back left the card away from its peek.
  */
 export async function foldOpen(logs: HTMLElement, resume?: Array<[HTMLElement, string, string]>): Promise<void> {
   const card = logs.parentElement;
@@ -143,7 +138,7 @@ export async function foldOpen(logs: HTMLElement, resume?: Array<[HTMLElement, s
     return shadeOpen(logs);
   }
 
-  // The log view's height at rest, as a hidden copy of it laid out with its resting padding and border: they grow during
+  // The log view's height at rest, from a hidden copy laid out with its resting padding and border: they grow during
   // the open, and with them the text box its lines wrap in, so the live view's own height is not its resting one.
   // It rests with a scrollbar only if it overflows, and then its text box is the narrower one. The copy's own mutations
   // are dropped from `growth`, so measuring does not wake it.
@@ -179,7 +174,7 @@ export async function foldOpen(logs: HTMLElement, resume?: Array<[HTMLElement, s
     const live = scrollerOf();
     if (live === null) return Math.max(from, span);
     const rest = restHeight(live);
-    // Hidden overflow takes no width, so the padding holds the scrollbar's share, if it will keep one, and no line re-wraps.
+    // Hidden overflow takes no width, so the padding holds the share of a scrollbar it will keep, and no line re-wraps.
     live.style.paddingRight = px(restRight + (rest.scrollbar ? bar : 0));
     return Math.max(from, span - live.getBoundingClientRect().height + rest.height);
   };
@@ -241,7 +236,7 @@ async function transitionsEnd(root: HTMLElement, seconds: number): Promise<void>
   clearTimeout(ceiling);
 }
 
-/** Each running transition of `own` under `root` with the value it started from: the values to set back to run them backwards. */
+/** Each running transition of `own` under `root` with its start value, to set back to run it backwards. */
 function startsOf(root: HTMLElement, own: Set<HTMLElement | null>): Array<[HTMLElement, string, string]> {
   const starts: Array<[HTMLElement, string, string]> = [];
   for (const a of root.getAnimations({ subtree: true })) {
@@ -269,18 +264,12 @@ function measurePeek(peek: HTMLElement): { height: number; padding: { left: numb
 }
 
 /**
- * Closes the open logs of a Running card by drawing them down into the card's peek, so the card goes from its open
- * size to its closed one without dipping under it. Resolves when the logs are ready to be swapped for the peek, with
- * the undo of what was done to the page, for a move that a newer one has overtaken. A card with no peek draws its logs
- * up to nothing; with reduced motion nothing is drawn, and the swap is one draw.
- *
- * The Panel keeps its sides: only its height and bottom padding move, and the log view's own padding carries its text
- * onto the peek's text box. Every duration is the stylesheet's, read from the computed style of `[data-fold]`.
+ * Draws the open logs of a Running card down into its peek, so the card never dips under its closed size.
+ * Resolves when the logs can be swapped for the peek, with the undo of what was done to the page.
  */
 export function foldClose(logs: HTMLElement): Promise<() => void> {
   const running = logs.hasAttribute('data-fold') && owner?.kind === 'close' && owner.logs === logs ? owner : null;
-  // The same close asked for again is not folded a second time: it waits on the one under way. One that was taken
-  // back and is still turning round is closed again from where it has got to.
+  // A repeat of the close waits on the one under way. One taken back closes again from where it is.
   if (running?.result !== undefined && !running.undone) return running.result.then(() => noop);
   const before = owner;
   const result = close(logs, running !== null);
@@ -388,7 +377,7 @@ async function close(logs: HTMLElement, restarting: boolean): Promise<() => void
   let reversal: Promise<void> | undefined;
   me.reverse = () => {
     // Each value is set back to where it started, so the transitions it replaces turn round from where they are.
-    // Not CSSTransition.reverse()+commitStyles, which left the end value inline and snapped a frame.
+    // Not CSSTransition.reverse() with commitStyles, which leaves the end value inline and snaps a frame.
     for (const [el, name, value] of starts) el.style.setProperty(name, value);
     reversal = transitionsEnd(logs, seconds);
     return reversal;
@@ -487,7 +476,7 @@ async function crossfade(logs: HTMLElement, peek: HTMLElement, stopped: Promise<
  * transitions are stopped, and `data-grow` goes, which is what keeps the open from tidying the Panel mid-close.
  */
 function freeze(logs: HTMLElement): void {
-  // Read first: `commitStyles` leaves a transition's end value inline, so the values are set by hand once it is cancelled.
+  // Read first: `commitStyles` leaves a transition's end value inline, so values are set by hand after the cancel.
   const held: Array<[HTMLElement, string, string]> = [];
   for (const a of logs.getAnimations({ subtree: true })) {
     const target = a instanceof CSSTransition && a.effect instanceof KeyframeEffect ? a.effect.target : null;

@@ -1,4 +1,4 @@
-// The Live view, as `GET /api/live` answers it (`Live` in api.rs). The fixture
+// The Live view, as `GET /api/v0/live` answers it (`Live` in api.rs). The fixture
 // tests/fixtures/dashboard-api/live.json is written by the Rust tests from the same structs.
 
 import {

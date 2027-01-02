@@ -59,7 +59,7 @@ const SettingsBlock = ({ settings }: { settings: Settings }) => (
   </div>
 );
 
-/** What the cards need to offer pause and resume: where each Project's has got to, the length typed, and how to change. */
+/** What the cards need to offer pause and resume: each Project's stage, the length typed, and how to change. */
 export type PausesView = {
   stages: ReadonlyMap<string, PauseState>;
   lengths: ReadonlyMap<string, string>;
@@ -67,7 +67,7 @@ export type PausesView = {
   change: (action: PauseAction, project: string) => void;
 };
 
-/** What the cards need to offer their actions: where each Project's Request has got to, and how to ask; and its pauses. */
+/** What the cards need to offer their actions: each Project's Request stage, how to ask, and its pauses. */
 export type RequestsView = {
   stages: ReadonlyMap<string, Pending>;
   /** Where each running Child's abort has got to, by the Child's id. */
@@ -210,7 +210,6 @@ export function PoolPanel({ page }: { page: ProjectsPage | null }) {
   );
 }
 
-/** The cards, or the sentence that stands in for them. */
 export function ProjectsPanel({ page, requests }: { page: ProjectsPage | null; requests: RequestsView | null }) {
   if (page === null) return null;
   if (page.kind === 'sentence') return <p>{page.text}</p>;

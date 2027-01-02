@@ -1,11 +1,11 @@
-// The facts the Projects page needs beyond the Live view, asked for from the API and decoded before anything draws them.
+// The facts the Projects page needs beyond the Live view, asked of the API and decoded before anything draws them.
 
 import { DecodeError } from '../meaning/decode.ts';
 import { decodeProjects, type Projects } from '../meaning/projects.ts';
 import { BUILD_HEADER, realFetch, type Fetch } from './fetch.ts';
 import type { Heard } from './feed.ts';
 
-/** What the page was told: the facts (`etag`: their version as the server named it, `null` if it named none), or none it can draw. */
+/** What the page was told. `etag` is the facts' version as the server named it, `null` if it named none. */
 export type ProjectsAnswer =
   | { kind: 'page'; more: Projects; etag: string | null }
   // `unreadable`: it answered in a shape this page does not know; `failed`: it did not answer.

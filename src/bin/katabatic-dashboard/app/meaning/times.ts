@@ -3,7 +3,6 @@
 // browser's own when absent.
 
 export type Moment = {
-  /** What the page shows. */
   text: string;
   /** The instant as `YYYY-MM-DD HH:MM:SS` and the zone's name. */
   exact: string;

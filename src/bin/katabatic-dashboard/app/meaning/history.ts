@@ -68,7 +68,7 @@ export type ChildRow = {
     kind: string | null;
     /** The settled record's note, only for a security Child (one with a source); `null` for every other row. */
     note: string | null;
-    /** The link that opens the Child's logs on the Ledger, or closes them while `shown`; none when its id cannot be linked. */
+    /** Opens the Child's logs on the Ledger, or closes them while `shown`; `null` when its id cannot be linked. */
     log: { text: string; href: string; shown: boolean } | null;
   };
   outcome: { text: string; settle: Settle | null; title: string | null };
@@ -105,7 +105,7 @@ export type HistoryView = {
   capped: string | null;
   /** Said at the end of History, when no Child is older than the last one shown. */
   noOlder: string | null;
-  /** The last Child shown while an older page may still be loaded beneath it, else `null`; it changes with each load. */
+  /** The last Child shown while an older page may still load beneath it, else `null`. It changes with each load. */
   loadBelow: string | null;
 };
 
@@ -113,7 +113,7 @@ const VERDICTS: Record<string, Settle> = { recommend: 'success', unclear: 'warni
 
 const isComplete = (child: ChildEntry): boolean => child.result.outcome?.case === 'known' && child.result.outcome.word === 'complete';
 
-/** What became of a completed Child's pull request, from the reason its settle gave; none for a reason this build has no label for. */
+/** What became of a completed Child's pull request, by its settle reason; `null` for a reason with no label here. */
 function settleLabel(child: ChildEntry): { text: string; settle: Settle } | null {
   if (!isComplete(child)) return null;
   switch (child.settleReason) {
@@ -146,7 +146,7 @@ function outcomeOf(child: ChildEntry): ChildRow['outcome'] {
   return label === null ? { text, settle: null, title } : { text: label.text, settle: label.settle, title };
 }
 
-/** The end time, with the start behind it: its day and month too when the Child began on an earlier day than it ended. */
+/** The end time with the start behind it, which carries its day and month when the Child began on an earlier day. */
 function timeOf(child: ChildEntry, zone: string | undefined): ChildRow['time'] {
   const moment = child.ended === null ? null : clockMoment(child.ended, zone);
   if (child.started === null) return { text: moment?.text ?? 'unknown', moment, started: null };
@@ -184,7 +184,7 @@ function childRow(child: ChildEntry, page: History, longest: number, zone: strin
   };
 }
 
-/** The Project an event is under: its own, or for a Request the one it targets. None, as for a line too little is known of, draws no row. */
+/** An event's row under its Project: its own, or the one a Request targets. With none, or an unread line, no row. */
 function eventRow(row: Extract<History['rows'][number], { row: 'event' }>, zone: string | undefined): EventRow | null {
   const { event } = row;
   if (event.kind === 'not-json' || event.kind === 'not-built-for') return null;
@@ -242,7 +242,7 @@ function emptyOf(page: History, query: PageQuery): EmptyHistory {
   return { text: page.filter.project === null && !page.filter.failed ? 'No Child has finished yet.' : 'No finished Child matches.', link: null };
 }
 
-/** The link that opens or closes `id`'s logs on the Ledger, for a History row or a Running card; `shown` is for the one place whose logs are drawn. */
+/** The link that opens or closes `id`'s logs on the Ledger. `shown` is true for the one place whose logs are drawn. */
 export function childLogLink(id: string | null, query: PageQuery, shown: boolean): ChildRow['work']['log'] {
   if (id === null || !isPlain(id)) return null;
   if (shown) return { text: 'Close Child log', href: ledgerWithoutChild(query), shown: true };
@@ -275,7 +275,7 @@ export function historyView(page: History, query: PageQuery, now: number, zone?:
   };
 }
 
-/** The Child that the address should run `through` once `older` is on show: the last Child it lists with a plain id, `null` when none. */
+/** What the address should run `through` once `older` is on show: its last Child with a plain id, `null` when none. */
 export function nextThrough(older: History): string | null {
   return older.rows.flatMap((row) => (row.row === 'child' && row.id !== null && isPlain(row.id) ? [row.id] : [])).at(-1) ?? null;
 }
@@ -290,7 +290,7 @@ export function mayLoadOlder(page: History): boolean {
 
 const cappedSentence = (page: History): string => `History shows at most ${page.cap} Children at once.`;
 
-/** What one older-History load did, for a polite announcement: how many Children it added, then why no more will load. */
+/** What one older-History load did, for a polite announcement: how many Children it added, then why no more load. */
 export function olderLoaded(added: number, page: History, exhausted = false): string {
   const count = added === 0 ? null : `Loaded ${added} older ${added === 1 ? 'Child' : 'Children'}.`;
   const end = page.capped ? cappedSentence(page) : page.older === null || exhausted ? 'No older Child.' : null;

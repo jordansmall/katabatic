@@ -1,14 +1,11 @@
-// The marker that asks for the next older page of a list (History or Events) when it comes near the view.
-
 import { useEffect, useRef } from 'preact/hooks';
 
-/** How far below the view the end of a list starts a load. */
 const LOAD_MARGIN = '400px';
 
 /**
- * An empty marker after the last row that asks for the next older page when it comes near the view. An observer
- * reports only a change of intersection, so the marker is keyed by the last row: each load mounts a fresh
- * one, which reports at once and so fills a page that is still short. It is neither focusable nor announced.
+ * An empty marker after the last row of History or Events that asks for the next older page when it comes
+ * near the view. An observer reports only a change of intersection, so callers key the marker by the last
+ * row: each load mounts a fresh one, which reports at once and so fills a page that is still short.
  */
 export function LoadMarker({ onOlder }: { onOlder: () => void }) {
   const element = useRef<HTMLDivElement>(null);

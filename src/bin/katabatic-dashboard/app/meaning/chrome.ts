@@ -29,8 +29,6 @@ export function navLinks(query: PageQuery, current: NavEntry | null): NavLink[] 
   return pages.map(([entry, path, text, settings]) => ({ text, href: `${path}${settings}`, current: entry === current }));
 }
 
-// `value` is what the `look` parameter says; the Ledger's own is also the default of a page that
-// names none, so it is the one a description can name.
 const LOOK_NAMES: Record<(typeof LOOK_VALUES)[number], string> = {
   ledger: 'Ledger',
   solarized: 'Solarized',
@@ -141,7 +139,7 @@ export const eventsRefused = (why: 'unreadable' | 'failed'): string =>
 /** Said in the header while the page cannot reach the server and shows what it last knew. */
 export const notCurrent = 'Not current: the Dashboard cannot be reached, so this is what was last known.';
 
-/** Said in place of `notCurrent` once a newer build is serving, or the server answers in a form this build cannot read. */
+/** Said in place of `notCurrent` once a newer build serves, or the server answers in a form this build cannot read. */
 export const updated =
   'Updated: the Dashboard has changed, or answered in a form this page cannot read, so this page shows what was last known until it is reloaded.';
 

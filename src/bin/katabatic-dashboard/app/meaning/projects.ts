@@ -59,11 +59,11 @@ export type Fact = Part[];
 
 const NO_MORE: HoldMore = { reason: null, written: null, stampedAt: null };
 
-/** A time as the Live view's seconds, else as the status file wrote it when that did not parse; null when neither has it. */
+/** A time as the Live view's seconds, else as the status file wrote it when that did not parse; null with neither. */
 const timeOf = (seconds: number | null, written: string | null | undefined, now: number, zone: string | undefined): Part | null =>
   seconds !== null ? { moment: cardMoment(seconds, now, zone) } : (written ?? null);
 
-/** One Held cause as a sentence. Only the causes this Dashboard knows are spelled out; any other shows by its name alone. */
+/** One Held cause as a sentence. A cause this Dashboard does not know shows by its name alone. */
 function heldCause(hold: Hold, more: HoldMore, now: number, zone: string | undefined): Fact {
   switch (hold.cause) {
     case 'credentials': {
@@ -91,9 +91,7 @@ function heldCause(hold: Hold, more: HoldMore, now: number, zone: string | undef
   }
 }
 
-/** The facts a card lists, in the order the page has always listed them. */
 export function cardFacts(project: LiveProject, more: ProjectMore | undefined, now: number, zone?: string): Fact[] {
-  // A time the status file wrote in a form that is not a timestamp reaches the Live view as null; the Projects answer then has it as written.
   const when = (seconds: number | null, written: string | null | undefined): Part => timeOf(seconds, written, now, zone) ?? 'an unknown time';
   const facts: Fact[] = project.held.map((hold, at) => heldCause(hold, more?.held[at] ?? NO_MORE, now, zone));
   if (project.pause !== null) facts.push(['Paused until ', when(project.pause.ends, more?.pauseEnds)]);
@@ -167,7 +165,6 @@ export type Settings = { sentence: string; snippet: string };
 
 const SET_IN_FLAKE = 'set in your Configuration flake, so change';
 
-/** The Pool's sentence and flake text. */
 export function poolSettings(size: number): Settings {
   const slots = size === 1 ? '1 Slot' : `${size} Slots`;
   return {
@@ -176,7 +173,7 @@ export function poolSettings(size: number): Settings {
   };
 }
 
-/** A Project's sentence and flake text; none while the status file does not say whether it is enabled. */
+/** None while the status file does not say whether the Project is enabled. */
 export function projectSettings(project: LiveProject): Settings | null {
   if (project.enabled === null) return null;
   if (!project.enabled) {

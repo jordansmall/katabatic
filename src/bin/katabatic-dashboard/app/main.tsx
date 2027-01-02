@@ -28,7 +28,7 @@ import { pageView } from './view.ts';
 
 const root = document.getElementById('app');
 let query = parseQuery(location.search);
-// Only `/`, `/events`, `/projects` and a Child's are pages; at any other address the server has none and the app says so.
+// Only `/`, `/events`, `/projects` and a Child's are pages. At any other address the app says there is none.
 // The page on show changes as the app moves between them.
 let shownPath: PagePath | null = pagePath(location.pathname);
 // The list the page was served with; only when it carries none this build can read is it asked for, before anything
@@ -39,14 +39,13 @@ const answer = shownPath === '/events' && inlined === null ? loadEvents(query) :
 const projectsBlock = shownPath === '/projects' ? document.getElementById('projects') : null;
 const inlinedProjects = readProjects(projectsBlock?.textContent ?? null, projectsBlock?.dataset.etag ?? null);
 const projectsAnswer = shownPath === '/projects' && inlinedProjects === null ? loadProjects() : null;
-// A Child's facts come with its page, and with the Ledger's when one is open there; only when the page carries none this
-// build can read are they asked for (by the Child page at once, by the Ledger's first Live round).
+// A Child's facts come with its page, and with the Ledger's when one is open there. They are asked for only when the
+// page carries none this build can read: by the Child page at once, by the Ledger's first Live round.
 const bootChild = shownPath === null ? null : childId(shownPath);
 const openedOnLedger = shownPath === '/' ? openedChild(query) : null;
 const childBlock = bootChild === null && openedOnLedger === null ? null : document.getElementById('child');
 const inlinedChild = readChild(childBlock?.textContent ?? null, childBlock?.dataset.etag ?? null);
 const childAnswer = bootChild === null || inlinedChild !== null ? null : loadChild(bootChild);
-// The Ledger's History comes with the page too, as a block named `history`.
 const historyBlock = shownPath === '/' ? document.getElementById('history') : null;
 const inlinedHistory = readHistory(historyBlock?.textContent ?? null, historyBlock?.dataset.etag ?? null);
 const historyAnswer = shownPath === '/' && inlinedHistory === null ? loadHistory(query) : null;
@@ -62,8 +61,8 @@ const visible = (): boolean => document.visibilityState === 'visible';
 const reloadKey = 'katabatic-reloaded-from';
 const ownBuild = document.documentElement.dataset.build ?? null;
 
-// A deeper History or Events feed is written into the address in place, never pushed, so Back still leaves the page. `shownSearch`
-// follows it, or the popstate to this entry would look like a move to another page.
+// A deeper History or Events feed is written into the address in place, never pushed, so Back still leaves the page.
+// `shownSearch` follows it, or the popstate to this entry would look like a move to another page.
 function deepened(next: PageQuery): void {
   const url = new URL(location.href);
   url.search = `${rawQuery(location.search).with('through', next.get('through'))}`;
@@ -232,7 +231,7 @@ function reload(trigger: Moment['trigger']): void {
   };
   if (!reloadNow(moment)) return;
   // Updated again on the very build it reloaded from means the server still cannot be read; reloading again would loop.
-  // Known limit: behind a rolling deploy a reload can get the old build's HTML and the new build's answers, so the page stays as it is.
+  // Known limit: a reload behind a rolling deploy can get the old build's HTML again, so the page stays as it is.
   if (reloadedBefore(storedReload(), ownBuild)) {
     if (watching !== null) clearInterval(watching);
     return;
@@ -245,7 +244,7 @@ function reload(trigger: Moment['trigger']): void {
   location.reload();
 }
 
-// The idle wait counts from the moment the page became updated; a check that finds a menu open or text typed tries again.
+// The idle wait counts from when the page became updated. A check that finds a menu open or text typed tries again.
 function watchForReload(): void {
   if (watching !== null) return;
   lastActivity = Date.now();
@@ -286,7 +285,7 @@ const shownChild = (): { answer: ChildAnswer; at: string | null } | null =>
 // The address the page on show is of; Back and Forward change `location` before the page follows it.
 let shownSearch = location.search;
 
-// The browser would restore the scroll before a page that was waited for is drawn, and clamp it to the page then on show.
+// The browser would restore the scroll before a waited-for page is drawn, and clamp it to the page then on show.
 history.scrollRestoration = 'manual';
 // Each history entry is told apart by a key in its state, so Back can find where its page was left. A page left by
 // Back or Forward cannot be written to (its entry is no longer the current one), so the positions are kept here too.
@@ -330,20 +329,19 @@ function waitOver(): void {
 // The Ledger address the latest click is bound for, until it is shown.
 let pending: string | null = null;
 
-/** Takes back the move still on its way: it gets a new move number, so the old one never commits, and nothing is pushed. */
+/** Takes back the move on its way: the new move number keeps the old one from committing, and nothing is pushed. */
 function undoMove(): void {
   moves++;
   pending = null;
   waitOver();
   // A close still moving runs backwards and its move finds the card back; one over the peek is undone by its own move.
   reverseClose();
-  // Drops the open's fetch.
   router.cancel();
 }
 
 // The page drawn stays usable until the next is whole; then both appear in one draw. `href` is where a click pushes
 // the history to; `null` is Back or Forward, which have already moved it. `undoes` is true only for a Running card's
-// toggle; a repeat of any other link to the address on its way (a History row's, a tab's, Close) leaves that move to run.
+// toggle. A repeat of any other link to the address on its way (a History row's, a tab's, Close) lets that move run.
 async function moveTo(path: PagePath, search: string, href: string | null, revealing = false, undoes = false): Promise<void> {
   // The card's links are drawn from what is shown, so while a move that opens or closes a Child is still on its way, a
   // second click on the toggle names that same address again. It is the reader turning the Child back.
@@ -364,7 +362,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   if (arrival === null) return;
   // Undone while it was answered: the router's own check cannot see an undo that asked it for nothing.
   if (mine !== moves) return;
-  // A list that could not be read is the browser's to try as an ordinary load; a Child that is not there is the app's to say.
+  // An unreadable list is the browser's to try as an ordinary load. A Child that is not there is the app's to say.
   if (arrival.list.kind === 'refused' && !(childId(arrival.path) !== null && arrival.list.why === 'not-found')) {
     if (href === null) location.reload();
     else location.assign(href);
@@ -403,7 +401,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   }
   const leftAt = scrollY;
   if (shownKey !== null) scrolls.set(shownKey, leftAt);
-  // Opening, closing or switching the Child open on the Ledger keeps the page where it is; any other pushed link starts at the top.
+  // Opening, closing or switching the Ledger's open Child keeps the scroll. Any other pushed link starts at the top.
   const inPlace =
     href !== null && path === '/' && shownPath === '/' && search !== shownSearch && differsOnlyInOpenChild(parseQuery(shownSearch), parseQuery(search));
   if (href !== null && path === shownPath && search === shownSearch && keyOf(history.state) === shownKey) {
@@ -434,7 +432,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   // A move between tabs of one Child brings the very same answer, which tells no one; the query is what changed.
   draw();
   if (revealing) {
-    // The Child's facts are asked for as the page moves, so the logs are usually drawn by a later answer, not this draw.
+    // The Child's facts are asked for as the page moves, so a later answer usually draws the logs, not this draw.
     revealPending = true;
     revealOpenChild();
     return;
@@ -445,7 +443,7 @@ async function moveTo(path: PagePath, search: string, href: string | null, revea
   scrollTo(0, inPlace ? leftAt : href !== null ? 0 : (wasAt ?? history.state?.scroll ?? 0));
 }
 
-/** Brings the Running card a Slot card's click opened into view, and its logs into focus, once they are drawn; gives up if the Child cannot be shown. */
+/** Scrolls to the Running card a Slot card's click opened and focuses its logs, once they are drawn. */
 function revealOpenChild(): void {
   if (!revealPending) return;
   const logs = root?.querySelector('[data-part="open-child"]');
@@ -457,15 +455,15 @@ function revealOpenChild(): void {
   revealPending = false;
   // Focus is told not to scroll so the glide below is the only motion, and honours reduced motion.
   logs.querySelector<HTMLElement>('[data-log], [data-readable]')?.focus({ preventScroll: true });
-  // The nearest `li` is the Running card (or its History row, once the Child has settled), so its run line stays in sight.
+  // The nearest `li` is the Running card (its History row once the Child settles), so the run line stays in sight.
   (logs.closest('li') ?? logs).scrollIntoView({ block: 'start', behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'instant' : 'smooth' });
 }
 
 /** The page and query string of the address `target` is in a link to, if the app would move to it itself. */
 function movingLink(target: EventTarget | null): { anchor: Element; path: PagePath; search: string } | null {
-  // A page with no list has nothing to move to in place; its links load whole.
+  // An address with no page has nothing to move to in place; its links load whole.
   const anchor = shownPath !== null && target instanceof Element ? target.closest('a[href]') : null;
-  // The Look menu's entries are chosen by the header's own handler, which cancels the click; a fetch would never be used.
+  // The header's own handler picks the Look menu's entries and cancels the click, so a fetch would never be used.
   if (anchor?.closest('[data-part="look"]')) return null;
   if (anchor === null || (anchor.getAttribute('target') ?? '_self') !== '_self' || anchor.hasAttribute('download')) return null;
   const moved = movedPage(anchor.getAttribute('href') ?? '', document.baseURI);
@@ -485,7 +483,7 @@ root?.addEventListener('click', (event) => {
 });
 
 addEventListener('popstate', () => {
-  // On a page with no list a popstate can only be a move within the document (a fragment): nothing to load.
+  // At an address with no page a popstate can only be a move within the document (a fragment): nothing to load.
   const path = pagePath(location.pathname);
   if (shownPath === null) return;
   if (path === null) {

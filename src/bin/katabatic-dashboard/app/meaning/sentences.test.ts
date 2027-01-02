@@ -16,8 +16,7 @@ const spoken = (phrase: Phrase): string =>
 
 const said = (entry: Entry, zone = 'UTC'): string => spoken(sentence(entry, { zone }).words);
 
-// What the server's old Events page said of the fixture's entries, by event id (its last two digits are
-// distinct), taken from the page the server drew for the same State root.
+// An entry of the fixture, by the last two digits of its event id, which are distinct.
 const id = (tail: string): string => `01945f2c-0000-7000-8000-0000000000${tail}`;
 const ofFixture = (tail: string): Entry => {
   const entry = fixture.events.find((entry) => entry.id === id(tail));
@@ -86,9 +85,9 @@ const pr = 'https://forge.test/o/r/pull/41';
 const run = 'https://forge.test/o/r/actions/runs/907';
 const link = (href: string, text = href): string => `[${text}](${href})`;
 
-// The API carries no tool's own text and no URLs ("No field carries wording, markup or a URL",
-// #615), so the app says the rest of today's sentence and gives a PR or run as its number. Each
-// `swaps` pair is a stretch of `today` the app words differently or leaves out.
+// The API carries no tool's own text and no URLs (#615), so the app leaves that text out and
+// gives a PR or run as its number. `today` is the sentence with them, and each `swaps` pair is
+// a stretch of it the app words differently or leaves out.
 const leftOut: Record<string, { today: string; app: string; swaps: [string, string][] }> = {
   '0c': {
     today: 'Child 10 not started: launch-failed · no such image',

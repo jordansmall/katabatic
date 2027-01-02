@@ -35,7 +35,6 @@ test('a History with a renamed field, in the page or a row, is rejected by its p
   assert.throws(() => decodeHistory(row), (error) => error instanceof DecodeError && error.path === '$.rows[1].row');
 });
 
-// 2026-12-23T00:00:30Z, as the Rust tests have it.
 const T = (iso: string): number => Date.parse(iso) / 1000;
 const known = (text: string) => ({ case: 'known', word: text });
 

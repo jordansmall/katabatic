@@ -3,18 +3,12 @@ import type { Held } from './arrival.ts';
 
 export type HeadingItem = { kind: 'heading'; day: { key: string; heading: string } };
 export type RowItem = { kind: 'row'; row: HistoryRow };
-/** What the History list holds: a day's heading or one of its rows, in one flat list so that a day leaves with its last row. */
+/** One flat list of day headings and rows, so that a day leaves with its last row. */
 export type HistoryItem = HeadingItem | RowItem;
 
 /**
- * The items `hold` takes for `days`, and the keys of those that may arrive. A row is keyed by its day as well as its
- * own id, so a row that moves to another day leaves the one and arrives in the other instead of being regrouped
- * under the wrong heading. The key parts are JSON because day keys hold `#`, and a heading's `day:` cannot equal
- * a row's `[`.
- *
- * `opened` removes an item without a fade. A keyless Child has no identity to leave by, and a row with its logs
- * open must not fade under them; neither arrives. A heading is opened when all of its rows are, as they go at
- * once and a heading left leaving alone would linger over nothing.
+ * The items `hold` takes for `days`. A row's key holds its day, so a row that moves day leaves one and arrives in the
+ * other. `opened` items go without a fade: a row with no id or with its logs open, a heading whose rows all are.
  */
 export function heldItems(days: readonly HistoryDay[], logsOpen: boolean): { cards: { key: string; card: HistoryItem; opened: boolean }[]; keys: string[] } {
   const cards: { key: string; card: HistoryItem; opened: boolean }[] = [];
@@ -22,6 +16,7 @@ export function heldItems(days: readonly HistoryDay[], logsOpen: boolean): { car
   for (const day of days) {
     const rows = day.rows.map((row, at) => {
       const id = row.id;
+      // JSON, as day keys hold `#`, and a row's `[` cannot equal a heading's `day:`.
       const key = JSON.stringify([row.type, day.key, id ?? at]);
       const opened = id === null || (row.type === 'child' && row.work.log?.shown === true && logsOpen);
       return { key, card: { kind: 'row', row } as RowItem, opened };

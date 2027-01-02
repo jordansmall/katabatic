@@ -6,10 +6,9 @@ export function unstyle(el: HTMLElement): void {
 }
 
 /**
- * Draws `el` from one height to another with the stylesheet's height transition, then drops the inline style.
- * The stylesheet is the only source of the duration; a zero one (reduced motion) draws nothing. The timer is a
- * ceiling over it, so a transitionend that never comes cannot leave the height set. With `follow`, the target
- * moves to the content's height as that grows under the draw, so logs that load after it starts are drawn in.
+ * Draws `el` from one height to another with the stylesheet's height transition, then drops the inline
+ * style. A zero duration (reduced motion) draws nothing. With `follow`, the target follows the content's
+ * height as it grows under the draw, so logs that load after it starts are drawn in.
  */
 export function draw(el: HTMLElement, from: string, to: string, follow = false): Promise<void> {
   const seconds = parseFloat(getComputedStyle(el).transitionDuration);
@@ -35,6 +34,7 @@ export function draw(el: HTMLElement, from: string, to: string, follow = false):
     };
     el.addEventListener('transitionend', done);
     el.addEventListener('transitioncancel', done);
+    // A transitionend that never comes must not leave the height set.
     ceiling = setTimeout(done, 2 * seconds * 1000 + 100);
     el.style.height = from;
     el.style.overflow = 'hidden';
@@ -44,7 +44,7 @@ export function draw(el: HTMLElement, from: string, to: string, follow = false):
   });
 }
 
-/** Draws the logs down from closed (only their padding showing) to the size they have, which grows as their text loads. */
+/** Draws the logs down from closed, only their padding showing, to their size, which grows as their text loads. */
 export function shadeOpen(el: HTMLElement): Promise<void> {
   const height = parseFloat(getComputedStyle(el).height);
   return height > 0 ? draw(el, '0px', `${height}px`, true) : Promise.resolve();

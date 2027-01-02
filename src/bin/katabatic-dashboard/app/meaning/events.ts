@@ -1,9 +1,7 @@
 // The Events page, as `GET /api/v0/events` answers it (`Page` in api.rs). The fixture
 // tests/fixtures/dashboard-api/events.json is written by the Rust tests from the same structs.
-//
 // A known event's fields are the library's `Event` (src/events.rs) as `typed` in api.rs reshapes
-// them: times as epoch seconds, `issue` as a number, a PR or run URL as `pr` or `run`, an event's
-// own `kind` as `childKind` or `requestKind`, and the text of tools and the OS left out.
+// them, with its own `kind` as `childKind` or `requestKind`.
 
 import {
   array,

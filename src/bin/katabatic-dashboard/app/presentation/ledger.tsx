@@ -1,5 +1,5 @@
 // The Ledger's panels: the headline, the Slots, the Projects' lines, the Last 24 hours and the running Children.
-// Each draws what the meaning layer says (meaning/ledger.ts) with the old page's parts, which the stylesheet keys on.
+// Each draws what the meaning layer says (meaning/ledger.ts). The stylesheet keys on their `data-part` names.
 
 import type { ComponentChild } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -320,7 +320,7 @@ function useAbort(card: RunningCard, requests: RequestsView | null): { glyph: Co
 
 function Card({ card, requests, logs, fresh, leaving, onGone }: { card: RunningCard; requests: RequestsView | null; logs: ChildLogs | null; fresh: boolean; leaving: boolean; onGone: () => void }) {
   const item = useRef<HTMLLIElement>(null);
-  // Only the draw that adds the card arrives it, and only the one that keeps it leaving starts the leave: both are read on mounting, and a later draw of the card is an update.
+  // `fresh` and `leaving` are read on mounting only: a later draw of the card is an update.
   useLayoutEffect(() => {
     if (item.current === null) return;
     if (!leaving) {
@@ -337,7 +337,7 @@ function Card({ card, requests, logs, fresh, leaving, onGone }: { card: RunningC
   const line = <RunLine card={card} abort={abort.glyph} />;
   let body: ComponentChild = line;
   if (card.log !== null) {
-    // An anchor cannot nest in the card's own link, so with an issue, CI link or Abort button in the line the card's link is stretched over it from beside.
+    // Anchors cannot nest, so with an issue, CI link or Abort button in the line the card's link is stretched over it.
     const inner = card.issue.href !== null || card.ci?.href != null || abort.glyph !== null;
     body = inner ? (
       <div class="card">

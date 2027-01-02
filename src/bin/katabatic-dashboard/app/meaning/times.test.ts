@@ -24,7 +24,7 @@ test('a day is headed Today, Yesterday, or by its weekday and date, in the zone'
     ['2026-12-21T09:30:00Z', 'UTC', 'Monday 21 December'],
     ['2026-01-02T23:30:00Z', 'UTC', 'Friday 2 January'],
     ['2026-01-02T23:30:00Z', 'Europe/Berlin', 'Saturday 3 January'],
-    // Berlin is already on the 23rd at now, so the 22nd is Yesterday and not Today.
+    // 23:30Z on the 22nd is already the 23rd in Berlin, so it is Today and not Yesterday.
     ['2026-12-22T23:30:00Z', 'Europe/Berlin', 'Today'],
     ['2026-12-24T12:00:00Z', 'UTC', 'Thursday 24 December'],
     ['1970-01-01T00:00:00Z', 'UTC', 'Thursday 1 January'],

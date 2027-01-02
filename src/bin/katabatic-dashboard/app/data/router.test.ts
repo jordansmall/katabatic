@@ -275,7 +275,7 @@ test('a Child page arrives with the query it asked for, and is held for the vers
   assert.equal(arrived?.path, '/child/abc');
   assert.deepEqual(arrived?.query.segments, ['tab=1']);
   assert.equal(arrived?.list.kind, 'page');
-  // Another tab of the same Child is the same page: nothing is asked while the events are at the version it was current at.
+  // Another tab of the same Child is the same page, so nothing is asked while the events stay at its version.
   await router.navigate('?tab=2', '"events-1"', '/child/abc');
   assert.equal(server.urls.length, 1);
   await router.navigate('', '"events-2"', '/child/abc');

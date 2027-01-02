@@ -40,7 +40,6 @@ async function failureOf(response: Response): Promise<Failure> {
 export async function askRequest(kind: RequestKind, target: string, token: string, get: Fetch = realFetch): Promise<Asked> {
   let response;
   try {
-    // Abort names a Child by its id; the others name a Project.
     response = await post(`/api/v0/${kind}`, token, kind === 'abort' ? { child: target } : { project: target }, get);
   } catch {
     return { failed: { failed: 'network' } };
@@ -91,9 +90,8 @@ export type FollowDeps = {
 const FOLLOW_PERIOD_MS = 1000;
 
 /**
- * Follows a Request Katabatic was asked to take up, and tells `onStage` once of how it ended: `taken-up`, `refused`, or
- * `stale` when `maxAgeSeconds` have gone by since it was written with no answer. It reports what the answer says and
- * nothing before it. The returned function stops the following, for when the page is left.
+ * Follows a Request and tells `onStage` once how it ended: `taken-up`, `refused`, or `stale` when
+ * `maxAgeSeconds` go by with no answer. The returned function stops the following.
  */
 export function followRequest(id: string, maxAgeSeconds: number, onStage: (stage: RequestStage) => void, deps: FollowDeps): () => void {
   const get = deps.get ?? realFetch;

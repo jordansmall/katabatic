@@ -1,4 +1,4 @@
-// The Ledger's History panel: the filters, the finished Children and the Projects' own events by day, or why there are none.
+// The Ledger's History panel: the filters, then finished Children and the Projects' own events by day, or why none.
 
 import { Fragment } from 'preact';
 import { useLayoutEffect, useRef, useState } from 'preact/hooks';
@@ -33,7 +33,7 @@ function Filters({ filters }: { filters: HistoryFilters }) {
 function Work({ work }: { work: ChildRow['work'] }) {
   const { issue, kind, note, log } = work;
   const issueText = issue.href === null ? issue.text : <ExternalLink href={issue.href} text={issue.text} />;
-  // The row's link is stretched over it, so an issue link cannot sit inside it: it sits beside the link, which then holds only the kind.
+  // An anchor cannot nest in the row's stretched link, so an issue link sits beside it and it holds only the kind.
   if (log !== null && issue.href !== null) {
     return (
       <span data-work="">
@@ -54,14 +54,14 @@ function Work({ work }: { work: ChildRow['work'] }) {
   return log === null ? <span>{text}</span> : <a data-open="" href={log.href} aria-label={log.text}>{text}</a>;
 }
 
-/** What a list's rows and headings draw with: whether the draw adds the item, or keeps it leaving, and the call that removes it once it has left. */
+/** Whether this draw adds the item or keeps it leaving, and the call that removes it once it has left. */
 interface Motion {
   fresh: boolean;
   leaving: boolean;
   onGone: () => void;
 }
 
-// Only the draw that adds the item arrives it, and only the one that keeps it leaving starts the leave: both are read on mounting, and a later draw of the item is an update.
+// `fresh` and `leaving` are read on mounting only: a later draw of the item is an update.
 function useMotion<E extends HTMLElement>({ fresh, leaving, onGone }: Motion) {
   const item = useRef<E>(null);
   useLayoutEffect(() => {
@@ -123,7 +123,7 @@ function Child({ row, logs, motion }: { row: ChildRow; logs: ChildLogs | null; m
         {pr === null ? (
           <span></span>
         ) : pr.href === null ? (
-          // No page to link to: the cell stays as narrow as it is today, and the words are still read out.
+          // No page to link to: the words are read out but not drawn, which keeps the cell narrow.
           <span class="visually-hidden">{pr.text}</span>
         ) : (
           <ExternalLink data-pr="" href={pr.href} text={pr.text} />
@@ -187,10 +187,11 @@ const Empty = ({ empty }: { empty: EmptyHistory }) => (
 );
 
 export function HistoryPanel({ page, onOlder }: { page: LedgerPage | null; onOlder: () => void }) {
-  // The keys of every item the last draw of the view held, and the items it put in the list, those leaving among them, which stay until their motion is over.
+  // What the last draw of the view held: every item's key, and the items in the list, leaving ones too.
   const drawn = useRef<ReadonlySet<string> | null>(null);
   const shown = useRef<Held<HistoryItem>[]>([]);
-  // The generation of that draw. Only a Live refresh keeps it: a filter move, a first or older load or a return to the page is no refresh, so it arrives and leaves nothing, and drops a row still part way through leaving at once (`hold` gets `[]` as the previous list).
+  // The generation of that draw. Only a Live refresh keeps it, so a filter move, a load or a return to the
+  // page arrives and leaves nothing, and drops a row part way through leaving (`hold` gets `[]`).
   const settled = useRef<number | null>(null);
   const [, redraw] = useState(0);
   const view = page?.history.kind === 'view' ? page.history.view : null;

@@ -40,31 +40,26 @@ const statusOf = (live: Live, now = NOW) => {
 };
 const headlineOf = (live: Live): string => statusOf(live).headline;
 
-// the_headline_counts_the_busy_slots_in_words
 test('the headline counts the busy Slots in words', () => {
   const slots = [busy(0), idle(1), busy(2), busy(3), idle(4), idle(5)];
   assert.equal(headlineOf(withSlots(6, slots)), 'Three of six slots in use.');
 });
 
-// the_headline_says_all_when_no_slot_is_busy
 test('the headline says all when no Slot is busy', () => {
   assert.equal(headlineOf(withSlots(6, [0, 1, 2, 3, 4, 5].map(idle))), 'All six slots are free.');
 });
 
-// a_pool_above_twelve_is_counted_in_digits
 test('a Pool above twelve is counted in digits', () => {
   const slots = [...Array.from({ length: 13 }, (_, at) => busy(at)), idle(13)];
   assert.equal(headlineOf(withSlots(14, slots)), '13 of 14 slots in use.');
   assert.equal(headlineOf(withSlots(13, Array.from({ length: 13 }, (_, at) => idle(at)))), 'All 13 slots are free.');
 });
 
-// a_pool_of_one_uses_the_same_sentences
 test('a Pool of one uses the same sentences', () => {
   assert.equal(headlineOf(withSlots(1, [busy(0)])), 'One of one slots in use.');
   assert.equal(headlineOf(withSlots(1, [idle(0)])), 'All one slots are free.');
 });
 
-// a_missing_status_file_is_said_so_with_a_200_and_no_ledger
 test('a status file that is not there is said so in place of the Ledger', () => {
   const none = (word: string) => ledgerView(liveOf({ status: { unreadable: word }, pool: null, children: [], projects: [] }), query, NOW, 'UTC').status;
   assert.deepEqual(none('missing'), { kind: 'no-status', message: 'No status file in this State root; Katabatic may not have run yet.' });
@@ -85,7 +80,6 @@ const childOf = (slot: number, project: string, kind: string | null, issue: numb
   ...over,
 });
 
-// each_slot_gets_a_card_naming_its_project_issue_and_kind, an_occupied_slot_has_its_project_in_bold_and_its_work_on_a_second_line
 test('each Slot is a card naming its Project, issue and kind, or says free', () => {
   const live = withSlots(3, [busy(0, 'demo', { issue: 42 }), idle(1), busy(2, 'other')], {
     children: [childOf(0, 'demo', 'work', 42), childOf(2, 'other', 'research', null)],
@@ -133,7 +127,6 @@ test('a Slot card changes holder when its kind, or a known Child number or id, c
   assert.equal(holderChanged(a, child(1, 'a', true)), false);
 });
 
-// a_leftover_holds_its_slot_and_shows_its_issue_even_when_a_live_child_shares_its_id, the_fixture_leftover_shows_its_issue_in_its_slot
 test('a leftover holds its Slot and shows its issue, with no kind', () => {
   const live = withSlots(2, [busy(0, 'demo', { issue: 17, leftover: true }), busy(1, 'demo', { leftover: true })], {
     children: [childOf(0, 'demo', 'work', 17, { leftover: true }), childOf(1, 'demo', null, null, { leftover: true })],
@@ -154,7 +147,6 @@ test('a Slot whose Child id cannot go in an address has no link', () => {
   );
 });
 
-// the_slot_strip_carries_the_width_of_its_widest_card_in_ch, an_all_free_pool_still_sets_the_slot_width_to_the_free_card
 test('the Slots carry the width of the widest card in ch', () => {
   // Bold name "twenty-char-project!" = 20.6ch * 1.15 = 23.69, so 24ch; "#42 · research" is 15.4ch.
   const live = withSlots(3, [busy(0, 'twenty-char-project!'), idle(1), busy(2, 'demo')], {
@@ -165,7 +157,6 @@ test('the Slots carry the width of the widest card in ch', () => {
   assert.equal(statusOf(withSlots(2, [idle(0), idle(1)])).slots.width, 4);
 });
 
-// a_name_of_wide_glyphs_sets_the_slot_width_from_their_widths, a_name_of_symbols_..., a_cjk_name_...
 test('a name of wide glyphs sets the width from their widths', () => {
   const widthOf = (project: string): number => statusOf(withSlots(1, [busy(0, project)], { children: [childOf(0, project, 'work', 1)] })).slots.width;
   // 20 glyphs of M/W at 1.8ch = 36ch, times 1.15 is 41.4.
@@ -176,7 +167,6 @@ test('a name of wide glyphs sets the width from their widths', () => {
   assert.equal(widthOf('日本語プロジェクト'), 21);
 });
 
-// the_slot_width_counts_the_pass_text, a_slot_card_numbers_a_fix_pass_and_words_a_conflict_resolve, ...
 test('a Slot card names the pass after the issue and kind, and the width counts it', () => {
   const phased = (phase: string | null, over: object = {}): Live =>
     withSlots(1, [busy(0, 'demo', { issue: 10 })], { children: [childOf(0, 'demo', 'work', 10, { phase, ...over })] });
@@ -192,9 +182,6 @@ test('a Slot card names the pass after the issue and kind, and the width counts 
   assert.equal(line(phased('recover')), '#10 · work');
 });
 
-// a_slot_card_says_a_claiming_child_is_building_its_box_image, a_slot_card_says_waiting_on_ci_after_the_pass,
-// a_slot_card_with_no_pass_still_says_waiting_on_ci, the_slot_width_counts_the_waiting_on_ci_text,
-// a_finished_build_or_a_first_box_takes_the_building_words_off_both_cards, a_slot_card_of_a_recover_child_or_one_with_no_box_names_no_pass
 test('a Slot card says building the Box image in the pass place, and waiting on CI last', () => {
   const lineOf = (over: object, issue: number | null = 10, kind: string | null = 'work'): string | undefined => {
     const live = withSlots(1, [busy(0, 'demo', { issue })], { children: [childOf(0, 'demo', kind, issue, over)] });
@@ -215,13 +202,11 @@ test('a Slot card says building the Box image in the pass place, and waiting on 
 
 const runningOf = (live: Live) => statusOf(live).running;
 
-// running_says_plainly_that_nothing_is_running_when_no_slot_is_busy
 test('Running says plainly that nothing is running when no Slot is busy', () => {
   const running = runningOf(withSlots(2, [idle(0), idle(1)]));
   assert.deepEqual(running, { cards: [], empty: 'Nothing is running.', unavailable: null });
 });
 
-// running_is_ordered_by_start_oldest_first
 test('Running orders the busy Slots by start, oldest first, and keeps Slot order for the rest', () => {
   const live = withSlots(5, [busy(0), busy(1), idle(2), busy(3), busy(4)], {
     children: [
@@ -240,8 +225,6 @@ const cardOf = (child: object, project = 'busy', now = NOW): ReturnType<typeof r
   return statusOf(live, now).running.cards[0];
 };
 
-// a_card_says_how_long_ago_its_child_started, a_running_card_carries_the_epoch_second_it_started,
-// a_live_child_with_no_events_falls_back_to_the_start_its_status_record_gives
 test('a Running card says how long its Child has run, and the instant behind it', () => {
   const card = cardOf({ startedAt: NOW - 300 });
   assert.equal(card?.since?.text, '5m');
@@ -257,8 +240,6 @@ test('a Running card never shows a fraction of a second, whatever moment the pag
   assert.equal(cardOf({ startedAt: started }, 'busy', drawn)?.since?.text, '7s');
 });
 
-// a_running_card_says_waiting_on_ci_after_the_pass_and_links_the_run, a_running_card_links_the_pr_while_no_run_is_known,
-// a_running_card_links_no_url_that_is_not_http, neither_card_says_waiting_on_ci_once_the_next_box_starts
 test('a Running card says waiting on CI, linking the run, else the pull request, on a GitHub Tracker', () => {
   const repository = 'https://github.com/owner/repo';
   assert.deepEqual(cardOf({ ciWait: { pr: 7, run: 9 } })?.ci, { text: 'waiting on CI', href: `${repository}/actions/runs/9` });
@@ -269,13 +250,11 @@ test('a Running card says waiting on CI, linking the run, else the pull request,
   assert.equal(cardOf({ ciWait: null })?.ci, null);
 });
 
-// a_github_projects_child_links_its_issue_and_another_trackers_does_not
 test('a GitHub Project\'s Child links its issue, and another Tracker\'s does not', () => {
   assert.deepEqual(cardOf({})?.issue, { text: '#212', href: 'https://github.com/owner/repo/issues/212' });
   assert.deepEqual(cardOf({}, 'quiet')?.issue, { text: '#212', href: null });
 });
 
-// a_running_card_chip_shows_the_phase_of_its_latest_box_started, a_running_card_chip_says_the_child_is_building_its_box_image
 test('a Running card carries the kind and the chip', () => {
   const card = cardOf({ phase: 'fix-pass-3' });
   assert.equal(card?.kind, 'work');
@@ -314,7 +293,6 @@ test('a busy Slot card opens its Child on the Ledger, keeping the query but the 
   assert.equal(slotAt(''), `/?open=${CHILD_ID}`);
 });
 
-// a_card_peeks_at_the_last_three_lines_of_its_child_log, a_child_with_no_child_log_has_no_peek
 test('a Running card carries its Child log peek as the lines it is, and none when Live gives none', () => {
   assert.equal(cardOf({ peek: 'three\nfour\nfive' })?.peek, 'three\nfour\nfive');
   assert.equal(cardOf({ peek: null })?.peek, null);
@@ -327,7 +305,6 @@ test('a Running card says it is waiting out a limit, and when the limit resets',
   assert.equal(cardOf({ waiting: null })?.waiting, null);
 });
 
-// running_has_a_card_per_busy_slot... with the Events database unavailable: the cards hold what the status file gives, and the page says why
 test('Running explains an unavailable Events database below its cards, and not in place of "Nothing is running."', () => {
   const events = { unavailable: 'unopenable' };
   const busyLive = withSlots(1, [busy(0)], { events, children: [childOf(0, 'demo', 'work', 1)] });
@@ -342,7 +319,6 @@ const linesOf = (live: Live, search = '') => {
   return (view.status as Extract<typeof view.status, { kind: 'status' }>).projects;
 };
 
-// a_project_says_the_first_word_that_holds, a_plain_project_links_to_its_card_keeping_only_the_settings, a_projects_colour_stays_the_same_when_another_project_is_added
 test('a Project line names the Project, its state word and its colour, linked to its card with only the settings', () => {
   const lines = linesOf(liveOf(), '?look=x&open=y&tz=3');
   assert.deepEqual(
@@ -361,7 +337,6 @@ test('a Project whose name a link cannot carry has no link', () => {
   assert.equal(live.projects.length, 6);
 });
 
-// a_paused_project... shows its end only while the word is Paused
 test('a Paused Project line says until when, and a disabled or asleep one shows no end', () => {
   const lines = linesOf(liveOf());
   const until = lines.map((line) => line.until?.text ?? null);
@@ -389,7 +364,6 @@ const usageOf = (segments: (Array<[string, number]> | null)[], summary: object |
 /** 48 half hours, `first` being the oldest; the rest are empty with data. */
 const day = (first: Array<[string, number]> | null, second: Array<[string, number]> | null = []) => [first, second, ...Array.from({ length: 46 }, () => [] as Array<[string, number]>)];
 
-// labels_shift_to_the_offset_while_buckets_stay_on_utc_half_hours, values_show_one_decimal
 test('the Last 24 hours says its busiest half hour and average, a bar per half hour, and an axis', () => {
   const buckets = day([['alpha', 1.5], ['beta', 0.04]]);
   const usage = usageOf(buckets, { busiest: 0, total: 1.54, mean: 0.0325 });
@@ -409,7 +383,6 @@ test('the Last 24 hours reads its half hours on the clock in the page\'s zone', 
   assert.deepEqual(usage.axis, ['05:30', '11:30', '17:30', '23:30', 'now']);
 });
 
-// heights_scale_to_the_pool_size_else_the_busiest_bucket, heights_stay_inside_the_bar_when_the_pool_is_smaller_than_the_busiest_bucket
 test('a bar fills as a share of the Pool, else of the busiest half hour, and never spills out', () => {
   const heights = (size: number | null, total: number): number[] | undefined =>
     usageOf(day([['a', 1], ['b', 2]]), { busiest: 0, total, mean: 0 }, size).bars[0]?.fills.map((fill) => fill.height);
@@ -425,7 +398,6 @@ test('a bar fills as a share of the Pool, else of the busiest half hour, and nev
   assert.deepEqual(fill, { project: 'a', colour: paletteSlot('a'), height: 25 });
 });
 
-// buckets_ending_before_the_oldest_event_have_no_data
 test('a half hour the Events database does not reach back over says no data, not nothing', () => {
   const usage = usageOf([null, null, ...Array.from({ length: 46 }, () => [] as Array<[string, number]>)], { busiest: 47, total: 0, mean: 0 });
   assert.deepEqual(usage.bars[0], { start: FIRST, label: '00:00–00:30: no data', noData: true, fills: [] });

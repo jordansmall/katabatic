@@ -28,7 +28,7 @@ function fakeServer() {
     historyVersion: 1,
     down: false,
     build: 'build-1' as string | null,
-    /** Replaces the body of a 200 from the Live view or the list: how a test says "this build answers in another shape". */
+    /** Replaces the body of a 200 from the Live view or the list, for a build that answers in another shape. */
     bodies: {} as Record<string, unknown>,
     requests: [] as Array<{ url: string; ifNoneMatch: string | undefined }>,
     // History's version joins the tag only once it has moved, so the tags of the other tests stay as they read.
@@ -676,7 +676,7 @@ test('Projects facts still in flight when the page left for Events and came back
 });
 
 const seededChild = (etag: string): ChildAnswer => ({ kind: 'page', child: decodeChild(fixture('child.running')), etag });
-// The Live view the page was served with, at the versions the stub server first answers: what a real page carries beside its Child.
+// The Live view a real page is served with beside its Child, at the versions the stub server first answers.
 const servedLive = (): Live => decodeLive({ ...fixture('live'), versions: { events: '"list-1"', projects: '"projects-1"', history: '"history-1"' } });
 
 test('a Child is asked for when Live says the events moved, naming the version held, and not before', async () => {

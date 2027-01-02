@@ -109,7 +109,7 @@ export function sentence(entry: Entry, options: Options = {}): Sentence {
       );
     case 'waiting-out-a-limit-ended':
       return said(...subject(entry.child, entry.childId, entry), ' stopped waiting out a limit');
-    // The API gives a pull request or run by its number, not the URL today's page links.
+    // The API gives a pull request or run by its number, not a URL, so neither is a link.
     case 'waiting-on-ci':
       return said(
         ...subject(entry.child, entry.childId, entry),
