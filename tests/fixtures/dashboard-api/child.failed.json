@@ -30,6 +30,7 @@
     "went": "failed"
   },
   "slot": 2,
+  "source": null,
   "started": 1767402600,
   "tracker": {
     "name": "github",

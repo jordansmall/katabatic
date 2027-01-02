@@ -1071,6 +1071,8 @@ struct ChildFacts {
     kind: Option<Word>,
     /// `null` when none, or when it is not a number.
     issue: Option<u64>,
+    /// The Security source a security Child swept; `null` for every other kind.
+    source: Option<String>,
     slot: Option<u64>,
     note: Option<String>,
     why: Option<String>,
@@ -1220,6 +1222,7 @@ fn child_facts(state_root: &Path, id: &str, now: SystemTime) -> Response {
         number: child.number,
         kind: child.kind.as_ref().map(Word::from),
         issue: child.issue.as_deref().and_then(|issue| issue.parse().ok()),
+        source: child.source.clone(),
         slot: child.slot.as_deref().and_then(|slot| slot.parse().ok()),
         note: child.note.clone(),
         why: child.why.clone(),
@@ -1313,6 +1316,10 @@ struct HistoryChild {
     kind: Option<Word>,
     /// As written; the Child resource gives only one that is a number.
     issue: Option<String>,
+    /// The Security source a security Child swept; `null` for every other kind.
+    source: Option<String>,
+    /// The note its end recorded, as written.
+    note: Option<String>,
     /// Epoch seconds; `null` when no start reads.
     started: Option<i64>,
     /// Epoch seconds; `null` when no end reads.
@@ -1364,6 +1371,8 @@ fn history(state_root: &Path, query: &Query) -> Response {
                     number: child.number,
                     kind: child.kind.as_ref().map(Word::from),
                     issue: child.issue.clone(),
+                    source: child.source.clone(),
+                    note: child.note.clone(),
                     started: child.started.as_deref().and_then(unix_seconds),
                     ended: child.ended_at.as_deref().and_then(unix_seconds),
                     duration: history::duration(&child),

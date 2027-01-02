@@ -22,6 +22,7 @@
         "word": "work"
       },
       "mergedLater": false,
+      "note": null,
       "number": 3,
       "pr": null,
       "project": "other",
@@ -36,6 +37,7 @@
       },
       "row": "child",
       "settleReason": null,
+      "source": null,
       "started": 1767402660
     },
     {
@@ -48,6 +50,7 @@
         "word": "research"
       },
       "mergedLater": false,
+      "note": null,
       "number": 2,
       "pr": null,
       "project": "demo",
@@ -62,6 +65,7 @@
       },
       "row": "child",
       "settleReason": "verdict",
+      "source": null,
       "started": 1767402600
     },
     {
@@ -74,6 +78,7 @@
         "word": "work"
       },
       "mergedLater": false,
+      "note": null,
       "number": 1,
       "pr": 41,
       "project": "demo",
@@ -88,6 +93,7 @@
       },
       "row": "child",
       "settleReason": "merged",
+      "source": null,
       "started": 1767402000
     },
     {
@@ -100,6 +106,7 @@
         "word": "work"
       },
       "mergedLater": true,
+      "note": null,
       "number": 5,
       "pr": 43,
       "project": "demo",
@@ -114,6 +121,7 @@
       },
       "row": "child",
       "settleReason": "manual",
+      "source": null,
       "started": 1767401760
     },
     {
@@ -126,6 +134,7 @@
         "word": "work"
       },
       "mergedLater": false,
+      "note": null,
       "number": 4,
       "pr": null,
       "project": "demo",
@@ -140,7 +149,36 @@
       },
       "row": "child",
       "settleReason": null,
+      "source": null,
       "started": 1767401400
+    },
+    {
+      "duration": 300,
+      "ended": 1767401100,
+      "id": "01945f2c-0000-7000-8000-000000000006",
+      "issue": null,
+      "kind": {
+        "case": "known",
+        "word": "security"
+      },
+      "mergedLater": false,
+      "note": "filed 3 findings",
+      "number": 6,
+      "pr": null,
+      "project": "demo",
+      "result": {
+        "outcome": {
+          "case": "known",
+          "word": "complete"
+        },
+        "reason": null,
+        "verdict": null,
+        "went": "succeeded"
+      },
+      "row": "child",
+      "settleReason": null,
+      "source": "dependabot",
+      "started": 1767400800
     }
   ],
   "size": 100,

@@ -22,6 +22,7 @@
         "word": "research"
       },
       "mergedLater": false,
+      "note": null,
       "number": 2,
       "pr": null,
       "project": "demo",
@@ -36,6 +37,7 @@
       },
       "row": "child",
       "settleReason": "verdict",
+      "source": null,
       "started": 1767402600
     },
     {
@@ -58,6 +60,7 @@
         "word": "work"
       },
       "mergedLater": false,
+      "note": null,
       "number": 1,
       "pr": 41,
       "project": "demo",
@@ -72,6 +75,7 @@
       },
       "row": "child",
       "settleReason": "merged",
+      "source": null,
       "started": 1767402000
     }
   ],
