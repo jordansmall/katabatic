@@ -1,12 +1,8 @@
-//! The State root lock: one Katabatic per State root.
-//!
-//! A POSIX record lock on `katabatic.lock`, not `flock(2)`: `F_GETLK` lets a reader ask who holds
-//! it without taking it, and names the holder, so nothing is written into the file. The operating
-//! system drops the lock when the holder dies.
-//!
-//! A record lock is dropped when the process closes any descriptor to the file, so nothing else
-//! in Katabatic may open the lock file for as long as a `Lock` lives. Children do not inherit it:
-//! the standard library opens files close-on-exec.
+//! The State root lock: one Katabatic per State root. It is a POSIX record lock on
+//! `katabatic.lock`, not `flock(2)`: `F_GETLK` names the holder without taking the lock, and the
+//! operating system drops it when the holder dies. Closing any descriptor to the file also drops
+//! it, so nothing else in Katabatic may open the lock file while a `Lock` lives. Children do not
+//! inherit it, because the standard library opens files close-on-exec.
 
 use std::fs::{File, OpenOptions};
 use std::io;
@@ -182,9 +178,8 @@ pub enum Running {
     CannotTell(io::Error),
 }
 
-/// Whether Katabatic is running with `state_root`, by who holds its lock. Takes no lock, like
-/// `holder`, so it has the same caveat: it cannot see a lock this process holds itself, and
-/// closing its descriptor would drop that lock: call it only from a process that holds none.
+/// Whether Katabatic is running with `state_root`, by who holds its lock. It asks `holder`, so
+/// call it only from a process that holds no lock.
 pub fn running(state_root: &Path) -> Running {
     Running::from_holder(holder(state_root))
 }

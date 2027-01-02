@@ -4,11 +4,10 @@ use std::fmt::Write as _;
 use std::io;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-/// Issues UUIDv7 identities that strictly increase within this generator.
-///
-/// The 12-bit counter in `rand_a` (RFC 9562 §6.2 method 1) orders identities within one
-/// millisecond. A clock that stands still or steps back keeps counting from the last identity,
-/// and a counter overflow borrows the next millisecond, so the clock never reorders identities.
+/// Issues UUIDv7 identities that strictly increase within this generator. The 12-bit counter in
+/// `rand_a` (RFC 9562 §6.2 method 1) orders identities within one millisecond. A clock that
+/// stands still or steps back keeps counting from the last identity, and a counter overflow
+/// borrows the next millisecond.
 #[derive(Default)]
 pub struct Generator {
     /// Greatest identity issued or seeded.

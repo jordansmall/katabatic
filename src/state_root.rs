@@ -128,12 +128,10 @@ const PROBE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 /// The most descriptors the probe's child marks close-on-exec, however high the limit is set.
 const PROBE_FD_CAP: libc::rlim_t = 65536;
 
-/// Whether `build` takes up Children handed across a Handoff. `Some(true)` when it says so,
-/// `Some(false)` when it refuses (a build that predates the Handoff of Children answers with its
-/// usage error) or has no `bin/katabatic` to ask. `None` when no answer could be had this time: the
-/// build could not be started, or did not exit within [`PROBE_TIMEOUT`] and was killed. A caller
-/// should not remember `None`. Touches nothing of the State root, and the probe inherits none of
-/// this process's descriptors.
+/// Whether `build` takes up Children handed across a Handoff. `Some(false)` when it refuses, as a
+/// build that predates that Handoff does, or has no `bin/katabatic` to ask. `None` when it could
+/// not be started or did not exit within [`PROBE_TIMEOUT`]: a caller should not remember that.
+/// The probe touches nothing of the State root and inherits none of this process's descriptors.
 pub fn takes_up_children(build: &Path) -> Option<bool> {
     match ask_takes_up_children(build) {
         Ok(answer) => answer,

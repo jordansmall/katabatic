@@ -26,8 +26,7 @@ const USAGE: &str = "usage: katabatic --description <path>\n       \
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    // A build's own program always passes its description first; Apply and status don't read it,
-    // and stats reads the Applied build's own instead.
+    // A build's own program always passes its description first; these commands never read it.
     let args = match args.as_slice() {
         [flag, _, command, ..]
             if flag == "--description"
@@ -68,7 +67,8 @@ fn main() -> ExitCode {
                 return ExitCode::from(2);
             }
         },
-        // One build is no earlier build: matched first so `compare <new> --json` is not two builds.
+        // The one-build forms come before the two-build one, so `compare <new> --json` is not
+        // read as two builds. A flag is never taken for a build.
         [command, flag] if command == "compare" && flag.to_string_lossy().starts_with("--") => {
             eprintln!("{USAGE}");
             return ExitCode::from(2);
@@ -252,9 +252,9 @@ fn read_only(path: &Path) -> ExitCode {
     }
 }
 
-/// What Apply asks of the build it is about to make Applied: its description reads, and so does
-/// every Child record under the State root. Read-only: no lock, no launcher, nothing created or
-/// written, so it is safe beside a running Katabatic. One line per problem.
+/// What Apply asks of the build it is about to make Applied: its description and time zone file
+/// read, and so does every Child record under the State root. Read-only: no lock, no launcher,
+/// nothing created or written, so it is safe beside a running Katabatic. One line per problem.
 fn check(path: &Path, state_root: &Path) -> ExitCode {
     let mut problems = Vec::new();
     match description::read(path) {
@@ -338,8 +338,7 @@ fn run(
         ));
     };
     // Before this program's own description is read: the Applied build must run even when this
-    // one's description is unreadable, and nothing is locked or started yet to undo. The exception
-    // is a Handoff to a build that takes up no Children.
+    // one's description is unreadable, and nothing is locked or started yet to undo.
     // Through the link itself, so a relative target is taken from the State root, not the cwd.
     let applied_build = root.join(state_root::APPLIED).canonicalize().map_err(|e| {
         format!(
@@ -391,7 +390,7 @@ fn run(
     program::run(&description, root, running, handoff).map_err(|e| e.to_string())
 }
 
-/// Makes `build` the Applied build of the State root, once the build has vouched for itself.
+/// Makes `given` the Applied build of the State root, once the build has vouched for itself.
 /// Nothing is created or changed before the self-check passes.
 fn apply(given: &Path, setting: Option<&Path>) -> Result<(), String> {
     let root = state_root::from_env(setting).map_err(|e| e.to_string())?;

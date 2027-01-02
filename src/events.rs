@@ -205,15 +205,11 @@ impl<T> From<T> for Open<T> {
     }
 }
 
-/// One thing the program reports. Value words (`kind`, `why`, `exit`, `reason`, `outcome`, ...)
-/// are the words the text log already uses; paths are absolute and lossily converted to text, and
-/// no credential value is ever a field, only names, paths and line numbers.
-///
-/// A field that is `None` is left out of the line, never written as `null`.
-///
-/// A field added to an existing kind needs a default (an `Option`, or `#[serde(default)]`), because
-/// lines written before it existed must still read as their own kind. A field's wire name is never
-/// changed: keep it with `#[serde(rename)]`, as `acct` does.
+/// One thing the program reports. No credential value is ever a field, only names, paths and
+/// line numbers. A field that is `None` is left out of the line, never written as `null`.
+/// A field added to an existing kind needs a default (an `Option`, or `#[serde(default)]`), so
+/// lines written before it existed still read as their own kind. Never change a field's wire
+/// name: keep it with `#[serde(rename)]`, as `acct` does.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "event",
@@ -230,7 +226,7 @@ pub enum Event {
         /// `recover`, `research`, `security` or `work`.
         kind: String,
         child_log: String,
-        // Defaulted, not required: the Dashboard's sentence never reads `pin` or `spindriftVersion`.
+        // Defaulted, not required: the Dashboard's sentence reads neither `pin` nor the version.
         #[serde(default)]
         pin: String,
         #[serde(default)]
@@ -604,7 +600,7 @@ pub enum Event {
     RequestAccepted {
         request: String,
         kind: Open<crate::requests::Kind>,
-        /// The Project's name.
+        /// The Project's name; for an abort, the Child's `child_id`.
         target: String,
         origin: Open<crate::requests::Origin>,
     },
@@ -676,7 +672,6 @@ pub enum Event {
         running: String,
         /// The build the program could not be replaced by.
         applied: String,
-        /// What went wrong.
         why: String,
     },
     /// A program started by a Handoff: Katabatic was replaced by this build, in the same process.
@@ -691,7 +686,6 @@ pub enum Event {
     /// The database queue dropped its oldest entries during an outage, so the history lacks them;
     /// this records the missing span.
     EventsLost {
-        /// How many events were dropped.
         count: u64,
         /// RFC 3339: the `at` of the first event dropped.
         from: String,
@@ -741,7 +735,7 @@ pub enum HoldEndedCause {
     ForeignClaim {
         issues: Vec<ClaimedIssue>,
     },
-    /// `reason` is what the Hold said when it began.
+    /// `reason` is what the latest failed Runtime check said.
     Runtime {
         reason: String,
     },
@@ -888,10 +882,9 @@ pub struct Writer<W: Write> {
     /// nothing but its rows. One connection per process: SQLite's locks are the process's own.
     database: Option<rusqlite::Connection>,
     identities: Generator,
-    /// Events not yet in the database, with their identities and lines (no newline), in the
-    /// order they were made. An entry leaves only when a transaction holding it commits, so a
-    /// failed write loses nothing until the queue passes `QUEUE_LIMIT`, when the oldest entry
-    /// goes instead; a repeat of one is a no-op by its identity.
+    /// Events not yet in the database, in the order they were made. An entry leaves only when a
+    /// transaction holding it commits, or as the oldest once the queue passes `QUEUE_LIMIT`; a
+    /// repeat of one is a no-op by its identity.
     queue: VecDeque<Queued>,
     /// Set by the first entry dropped since the queue was last written.
     lost: Option<Lost>,
@@ -906,7 +899,7 @@ pub struct Writer<W: Write> {
 }
 
 impl<W: Write> Writer<W> {
-    /// Absolutizes `state_root` now so a later change of working directory cannot move the database.
+    /// Absolutizes `state_root` now so a later change of working directory cannot move it.
     pub fn new(state_root: &Path, out: W) -> io::Result<Self> {
         let state_root = std::path::absolute(state_root)?;
         Ok(Writer {
@@ -963,12 +956,10 @@ impl<W: Write> Writer<W> {
         Ok(())
     }
 
-    /// Writes the `events-lost` for what the queue has dropped, if anything, through the usual
-    /// path so it has an identity, is queued until it lands, and reaches stdout.
-    /// `lost` is taken first so the write's own flush finds nothing to record. Errors once the
-    /// line is queued are dropped, as it stays queued for the next flush. Earlier ones would lose
-    /// the span, but `at` is one the triggering write accepted or is now, so only the OS
-    /// randomness behind the identity can fail.
+    /// Writes the `events-lost` for what the queue has dropped, through the usual path so it has
+    /// an identity, is queued until it lands, and reaches stdout. `lost` is taken first so the
+    /// write's own flush finds nothing to record. The write's error is dropped: once queued the
+    /// line waits for the next flush, and before that only the identity's OS randomness can fail.
     fn record_loss(&mut self, at: SystemTime) {
         if let Some(lost) = self.lost.take() {
             let _ = self.write(

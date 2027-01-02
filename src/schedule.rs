@@ -69,7 +69,8 @@ pub struct Config {
     pub requests_max_age: Duration,
     /// The host's window of the week, in `time_zone`; empty is always awake.
     pub awake_window: Vec<Span>,
-    // Boxed so `Event::Configured`, which carries `Config`, stays small (clippy `large_enum_variant`).
+    // Boxed so `Event::Configured`, which carries `Config`, stays small (clippy
+    // `large_enum_variant`).
     pub time_zone: Box<Zone>,
     pub projects: Vec<ProjectConfig>,
 }
@@ -166,7 +167,6 @@ impl ChildEnd {
                     unclaimed: Some(Unclaimed::NothingToDo | Unclaimed::NoneDispatchable),
                     ..
                 } => None,
-                // A clean exit with no claim: the claim was lost or already in flight.
                 ChildExit::Exited { code: 0, .. } if !self.claimed => Some(Ending::Excused),
                 ChildExit::Unwatched => Some(Ending::Excused),
                 _ => Some(Ending::Failed),
@@ -414,7 +414,7 @@ pub struct ProjectStatus {
     /// The Project's Stranded claims, sorted; empty when it has none. They
     /// never Hold the Project.
     pub stranded_claims: Vec<StrandedClaim>,
-    /// `None` before the first reading, while a probe is in flight, or while the Project is disabled.
+    /// `None` while a probe is in flight, while none is placed, or while the Project is disabled.
     pub next_probe: Option<Duration>,
     /// The interval in force: the gap the latest reading timed, or the base since a
     /// reset. A probe already set may stay due on an older, shorter gap, or, after a
@@ -438,7 +438,8 @@ pub struct ProjectStatus {
     pub last_box_build: Option<BoxBuild>,
     /// When the next Box build falls due; `None` while a build runs.
     pub next_box_build: Option<Duration>,
-    /// When the Project's latest Runtime check ended, whatever its result; `None` before the first ends.
+    /// When the Project's latest Runtime check ended, whatever its result; `None` before the
+    /// first ends.
     pub last_runtime_check: Option<Duration>,
     /// The reason of the failing check while the Project is Held for its Runtime; opaque to the
     /// core.
@@ -645,12 +646,9 @@ pub enum Event {
     StopStarting {
         at: Duration,
     },
-    /// Sent only after `StopStarting`, when the edge took back its stop because the replacement
-    /// did not happen. While stopped the edge ended every probe and sweep the core had asked for
-    /// and dropped every non-Turn timer that fired and every reading and sweep result, so the
-    /// core heard none of them. The core starts again: it treats those probes and sweeps as gone,
-    /// probes every Project afresh, sets a timer for each due time it holds, then starts
-    /// whatever is due. Failure counts, Holds and Backing off are kept.
+    /// The edge takes back a `StopStarting`. While stopped it ended every probe and sweep the
+    /// core had asked for and dropped every non-Turn timer, reading and sweep result, so the
+    /// core heard none of them. Failure counts, Holds and Backing off are kept.
     ResumeStarting {
         at: Duration,
     },
@@ -692,9 +690,8 @@ pub enum Event {
 /// completely and publishes it as `Action::Publish`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Record {
-    /// The Program adds the Child's id, its log, the Pin, the Spindrift version, the
-    /// configuration revision and the Model account from the build, and the Slot it holds the
-    /// Child in.
+    /// The Program adds the Child's id, its log, the configuration revision, and the build's
+    /// Pin, Spindrift version and Model account.
     ChildStarted {
         child: ChildId,
         project: String,
@@ -846,9 +843,8 @@ fn owning_project(owners: &[Owner], holder: &str, blocker: &str) -> Option<Strin
 /// core does not schedule, neither forgets nor repeats a report.
 #[derive(Default)]
 struct Reports {
-    /// A failing period is open: a probe failure was published and no answer has come
-    /// since. Unlike `ProjectState::failing`, a stale failure opens it too, and a refusal
-    /// leaves it alone.
+    /// A probe failure was published and no answer has come since. Unlike
+    /// `ProjectState::failing`, a stale failure sets it too, and a refusal leaves it alone.
     probe_failure_open: bool,
     /// The latest probe was refused for the rate limit; a repeat is not published again.
     refused: bool,
@@ -875,8 +871,7 @@ struct ProjectState {
     sweeping: bool,
     /// The latest sweep failed; only a sweep that succeeds ends it.
     sweep_failing: bool,
-    /// The interval in force: the gap the latest reading timed, or the base since a
-    /// reset. A probe already set may stay due on an older, shorter gap.
+    /// See `ProjectStatus::probe_interval`.
     interval: Duration,
     /// The last reading was empty and nothing has reset `interval` since, so the
     /// next empty reading doubles it.
@@ -895,13 +890,11 @@ struct ProjectState {
     awake_window: Vec<Span>,
     /// Outside its own window or the host's; kept in step with them by `sync_window`.
     asleep: bool,
-    /// The pause it is under; `None` when it is not Paused. A Paused Project starts no Child and
-    /// is not probed, while its Children and sweeps go on. Kept apart from `asleep` and from
-    /// Backing off, which a pause leaves as they are.
+    /// The pause it is under. A Paused Project starts no Child and is not probed, while its
+    /// Children, its sweeps, `asleep` and Backing off go on as they are.
     pause: Option<Pause>,
-    /// The ended pause an `Action::RemovePause` is out for. Looks and the pause timer are
-    /// ignored until `Event::PauseRemoved` answers. It may differ from `pause`, or be set while
-    /// the Project is not Paused.
+    /// The ended pause an `Action::RemovePause` is out for; looks and the pause timer are
+    /// ignored until `Event::PauseRemoved` answers. It may be set while `pause` is not.
     removing: Option<Pause>,
     /// When the timer for its next window change fires; `None` when neither window changes.
     window_due: Option<Duration>,
@@ -914,7 +907,7 @@ struct ProjectState {
     /// Every issue the latest clean reading listed in any group, traced or not.
     listed: BTreeSet<String>,
     /// Kinds whose latest Child found nothing, with its exit time. Only a reading that
-    /// began after the exit and shows Demand for the kind lifts one.
+    /// began after the exit lifts one.
     spent: BTreeMap<Kind, Duration>,
 }
 
@@ -970,7 +963,7 @@ struct Child {
     /// Its Project's Model account when it started: the Project may be reconfigured or
     /// disabled while the Child runs, and the limit is the account's.
     acct: Option<String>,
-    /// It is waiting out a limit of `account`, whatever model it was using.
+    /// It is waiting out a limit of `acct`, whatever model it was using.
     waiting: bool,
     /// The reset time it reported, for display only.
     reset: Option<String>,
@@ -1168,14 +1161,11 @@ fn from_nanos(nanos: u128) -> Duration {
     Duration::new(secs, (nanos % 1_000_000_000) as u32)
 }
 
-/// A Child already running, handed over by the Katabatic this core replaces.
-/// `child` is the id the old core gave it: the edge reports its claim and end by it.
-/// `waiting` is whether it is Waiting out a limit; its Model account is limited from the start.
-/// `account` is the Model account the Child started under (`None` is the host's), not the one
-/// its Project has in the new description.
-/// The caller gives each Handed Child its own `child` and its own `slot`.
+/// A Child already running, handed over by the Katabatic this core replaces. The caller gives
+/// each its own `child` and its own `slot`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Handed {
+    /// The id the old core gave it: the edge reports its claim and end by it.
     pub child: ChildId,
     pub project: String,
     pub kind: Kind,
@@ -1183,7 +1173,10 @@ pub struct Handed {
     pub claimed: bool,
     /// The Issue the Child claimed; only read when `claimed`.
     pub issue: Option<String>,
+    /// It is Waiting out a limit, so its Model account is limited from the start.
     pub waiting: bool,
+    /// The Model account it started under (`None` is the host's), not the one its Project has
+    /// in the new description.
     pub acct: Option<String>,
 }
 
@@ -1206,10 +1199,9 @@ pub struct Core {
     /// Per Project, when it last started a Child. Survives disabling, like `holds`;
     /// kept here, not read off the Children, because a reading prunes ended ones.
     last_starts: BTreeMap<String, Duration>,
-    /// Per Project, the counted found-nothing exits and the latest claim seen, recover
-    /// Children left out. Events may arrive out of stamp order, so a claim drops only the
-    /// exits stamped at or before it, and an exit stamped at or before a seen claim is
-    /// not counted. Survives disabling, like `last_starts`.
+    /// Per Project, the counted found-nothing exits and the latest claim seen, recover and
+    /// security Children left out. Events may arrive out of stamp order, so a claim drops only
+    /// the exits stamped at or before it. Survives disabling, like `last_starts`.
     empty_exits: BTreeMap<String, EmptyRuns>,
     /// Per Project, consecutive failed Children. Survives disabling, like `empty_exits`.
     failures: BTreeMap<String, u32>,
@@ -1239,7 +1231,8 @@ pub struct Core {
     /// Projects whose ended pause could not be removed and were reported for it, so a look that
     /// finds it again does not report it every time.
     pause_stuck: BTreeSet<String>,
-    /// When each Project's latest Runtime check ended. Kept through a disable, as `runtime_held` is.
+    /// When each Project's latest Runtime check ended. Kept through a disable, like
+    /// `runtime_held`.
     last_runtime_check: BTreeMap<String, Duration>,
     /// The undrawn retry wait a Project's last failed build was given; absent once a build
     /// passes, a new configuration arrives, or the core starts.
@@ -1260,7 +1253,7 @@ pub struct Core {
     /// is disabled, so the reports survive a reload and cover Projects the core does not schedule.
     reports: BTreeMap<String, Reports>,
     /// Each Project's latest reading, whatever its age; kept for a Project the core does not
-    /// schedule too, as the Program wrote these changes for any name it read.
+    /// schedule too, whose changes are still published.
     latest: BTreeMap<String, LatestReading>,
     /// The enabled Projects a blocker reference is matched against.
     owners: Vec<Owner>,
@@ -1284,9 +1277,7 @@ pub struct Core {
     starting: Option<ChildId>,
     /// Set by `StopStarting`; only `ResumeStarting` clears it.
     stopping: bool,
-    /// The Unix time of the instant `at` counts from.
     wall_origin: Duration,
-    /// The longest age a Request may have before it is refused as stale.
     requests_max_age: Duration,
     host_window: Vec<Span>,
     zone: Box<Zone>,
@@ -1303,8 +1294,8 @@ impl Core {
     }
 
     /// `new` with Projects already Paused, each until its time on the core's clock. A pause must
-    /// be given here rather than as an `Event::Paused` after, which would come once the first
-    /// probe was already asked for.
+    /// be given here rather than as an `Event::PauseLooked` after, which would come once the
+    /// first probe was already asked for.
     pub fn new_paused(
         config: Config,
         at: Duration,
@@ -1482,8 +1473,7 @@ impl Core {
     }
 
     /// Probes each enabled Project not yet known, once however often it is listed.
-    /// A known Project only has its scope, Code Forge flag, weight, Cap and idle ceiling
-    /// refreshed.
+    /// A known Project only has its settings refreshed.
     fn enable(
         &mut self,
         projects: &[ProjectConfig],
@@ -1504,7 +1494,6 @@ impl Core {
                 actions.extend(self.sync_window(&p.name, at));
                 continue;
             }
-            // Readings taken before this enabling are stale.
             let asleep = !self.awake_at(&p.awake_window, at);
             // A pause already over is asked to be removed, and the Project starts as if it had
             // never been paused.
@@ -1524,6 +1513,7 @@ impl Core {
                 tracker: p.tracker.clone(),
                 weight: p.weight.max(1),
                 cap: p.cap,
+                // Readings taken before this enabling are stale.
                 read_at: at,
                 interval: self.base_interval,
                 idle_ceiling: p.idle_ceiling,
@@ -1584,8 +1574,7 @@ impl Core {
     }
 
     /// Takes back `StopStarting`. The edge dropped every probe, sweep and timer meanwhile, so each
-    /// Project is probed afresh as at a start and every stored due time gets a timer again. A
-    /// due already past needs none: `start_due_builds` and `fill_all` act on it directly.
+    /// Project is probed afresh as at a start and every stored due time gets a timer again.
     fn resume(&mut self, at: Duration) -> Vec<Action> {
         if !self.stopping {
             return Vec::new();
@@ -1764,11 +1753,8 @@ impl Core {
     }
 
     /// Asks for each build that is due while a build place is free, one build per Project. The
-    /// next place goes to the first Project in this order: one a Child found with no Box; a Box
-    /// not ready whose last build did not fail, or not yet built since the start; then a Project
-    /// whose last build failed; then a ready Box whose routine rebuild is due. Within each group
-    /// a Project with Demand comes first, then configuration order. A build never takes a Slot or
-    /// the starting turn, so nothing here looks at either.
+    /// next place goes by `build_group`, then to a Project with Demand, then in configuration
+    /// order. A build never takes a Slot or the starting turn, so nothing here looks at either.
     fn start_due_builds(&mut self, at: Duration) -> Vec<Action> {
         let mut actions = Vec::new();
         if self.stopping {
@@ -1803,8 +1789,7 @@ impl Core {
         actions
     }
 
-    /// Where a due build stands in the queue; a lower group goes first. Ordered so that a group
-    /// can be added ahead of the first.
+    /// Where a due build stands in the queue; a lower group goes first.
     fn build_group(&self, project: &str) -> BuildGroup {
         if self.box_absent.contains(project) {
             return BuildGroup::BoxAbsent;
@@ -2175,10 +2160,9 @@ impl Core {
                 state.research = 0;
                 state.work = 0;
                 state.read_at = seen;
-                // A reset not after `at` is no use as a wait: the tracker would be asked again at once.
-                // A wait to a reset is lengthened too, so Projects sharing one do not all ask at the same moment.
-                // A near reset is floored at the base interval, not the backed-off interval: the reset is the
-                // tracker's own answer, and the floor only keeps the events bound.
+                // A reset not after `at` is no wait at all. A wait to a reset is lengthened too, so
+                // Projects sharing one do not all ask at once, and floored at the base interval,
+                // not the backed-off one: the reset is the tracker's own answer.
                 let wait = match reset.filter(|reset| *reset > at) {
                     Some(reset) => (reset - at).max(self.base_interval),
                     None => state.interval,
@@ -2256,7 +2240,7 @@ impl Core {
                     if c.ended_at.is_none_or(|ended| at <= ended) {
                         if c.claimed_at.is_none() {
                             c.claimed_at = Some(at);
-                            // Only an issue enters the list Foreign, Stranded, held and late-merge facts read.
+                            // Only an issue is traced; any other subject is left out.
                             c.issue = subject.issue().map(str::to_owned);
                         }
                         c.found_nothing = false;
@@ -2432,10 +2416,8 @@ impl Core {
                 timer: Timer::Probe(project),
                 at,
             } => match self.projects.get_mut(&project) {
-                // The core cannot cancel a timer it set, so one from an older reading
-                // still fires.
-                // Asleep, the due stays as it is, for waking to find.
-                // Paused, likewise for the resume.
+                // The core cannot cancel a timer it set, so one from an older reading still
+                // fires. Asleep or Paused, the due stays for the wake or the resume to find.
                 Some(state)
                     if !state.asleep
                         && state.pause.is_none()
@@ -2464,7 +2446,7 @@ impl Core {
                 }
                 self.sweep_now(&project, at)
             }
-            // Early or stale, the timer is harmless: the start gate compares `at` with the due time.
+            // Early or stale, the timer is harmless: the start gate compares `at` with the due.
             Event::TimerFired {
                 timer: Timer::Trial(_) | Timer::Retry(_),
                 at,
@@ -2832,10 +2814,9 @@ impl Core {
             .count()
     }
 
-    /// The latest reading's count of `kind` less the Children of that kind it
-    /// could not have seen as claimed: those claimed after the reading's `seen`
-    /// time, not its `at`. Such a Child still counts once it
-    /// has ended, because the reading counted the issue it took.
+    /// The latest reading's count of `kind` less the Children of that kind it could not
+    /// have seen as claimed: those claimed after the reading's `seen` time, not its `at`.
+    /// Such a Child still counts once it has ended, because the reading counted its issue.
     fn remaining(&self, project: &str, kind: Kind) -> usize {
         // A disabled Project has no state and so no Demand.
         let Some(state) = self.projects.get(project) else {
@@ -2922,12 +2903,10 @@ impl Core {
             .map(|(name, _, kind)| (name.clone(), kind))
     }
 
-    /// The kind a Project may start now, if it may start a Child at all: it is
-    /// enabled (it has state), awake, not Held, past the gap a counted failure leaves, and has
-    /// remaining Demand for a kind. Demand is only ever above zero after a reading, so that covers a Project
-    /// whose latest probe gave one: a failed probe clears Demand.
-    /// While Backing off it starts only a Trial Child: once the wait is due, none
-    /// is running, and never recover.
+    /// The kind a Project may start now, if it may start a Child at all: it is under its Cap,
+    /// awake, not Paused, not Held, past the gap a counted failure leaves, and has remaining
+    /// Demand for a kind, which a disabled Project or one whose latest probe failed never has.
+    /// While Backing off it starts only a Trial Child, once the wait is due and none is running.
     fn may_start(&self, project: &str, at: Duration) -> Option<Kind> {
         let capped = self
             .projects
@@ -2949,15 +2928,10 @@ impl Core {
         }
     }
 
-    /// Recover while none runs for the Project; then security while none runs;
-    /// then research while none runs, so a long work queue never starves any
-    /// of them; then work; then research again and recover again while their
-    /// Demand remains. There is no security again: a Project has at most one
-    /// security Child at a time. `None` when no kind has Demand left.
-    /// A Trial Child never recovers and never runs security: it is there to
-    /// show whether new work succeeds.
-    /// A Project whose Code Forge has no pull requests never recovers: the
-    /// operator relabels its Stranded claims.
+    /// Recover, security and research each go ahead of work while none of that kind runs, so a
+    /// long work queue starves none of them; research and recover may follow work again, security
+    /// may not. A Trial Child is never recover or security: it shows whether new work succeeds.
+    /// A Project whose Code Forge has no pull requests never recovers.
     fn next_kind(&self, project: &str, trial: bool) -> Option<Kind> {
         let running = |kind| {
             self.children
@@ -3054,7 +3028,7 @@ impl Core {
         if try_again {
             return self.bring_trial_forward(request, at);
         }
-        // A failing Project's interval is the failure back-off's; only a reading that works ends it.
+        // A failing Project's interval is the failure back-off's; only a working reading ends it.
         if !state.failing {
             state.interval = base;
             state.growing = false;
@@ -3114,13 +3088,10 @@ impl Core {
         .collect()
     }
 
-    /// Folds a Child's ending into its Project's failure count; the actions when the count
-    /// newly reaches the threshold, when a failure doubles the wait (a re-armed Trial timer),
-    /// or when a `Complete` ends Backing off. A recover Child's settle counts neither way: it
-    /// settles what an earlier Child left, so its outcome says nothing of the Project's health.
-    /// A security Child whose Box started (`boxed`) counts neither way whatever its ending: its
-    /// sweep of a source says nothing of the Project's work. One that failed before its Box
-    /// started counts as any Child does.
+    /// Folds a Child's ending into its Project's failure count. A recover Child's settle counts
+    /// neither way: it settles what an earlier Child left, which says nothing of the Project's
+    /// health. Nor does any ending of a security Child whose Box started (`boxed`): its sweep
+    /// of a source says nothing of the Project's work.
     fn count_ending(
         &mut self,
         project: &str,
@@ -3413,9 +3384,9 @@ impl Core {
         ]
     }
 
-    /// Ends a Project's pause. It is probed as when it wakes, which is what an asleep or stopped
-    /// core would do for it later, and may start Children again. Its sweeps never stopped and
-    /// Backing off was kept, so nothing else needs redoing.
+    /// Ends a Project's pause: it may start Children again and is probed as when it wakes. An
+    /// asleep Project or a stopped core leaves the probe to the wake or the resume. Its sweeps
+    /// never stopped and Backing off was kept, so nothing else needs redoing.
     fn lift_pause(&mut self, project: &str, at: Duration) -> Vec<Action> {
         let Some(state) = self.projects.get_mut(project) else {
             return Vec::new();
@@ -3595,7 +3566,7 @@ impl Core {
                 at: at.saturating_add(self.turn_bound),
             },
         ];
-        // Explicit so the rule survives Demand no longer coming only from the latest reading.
+        // Pulls in a probe slowed while the Pool was full.
         actions.extend(self.reset_interval(project, at));
         actions
     }

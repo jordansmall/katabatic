@@ -9,11 +9,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::subject::Subject;
 
-/// The version markers of the pinned spindrift's breaking series (0.39.x). A
-/// marker bump is a breaking change, so a minor release before 1.0
-/// (spindrift VERSIONING.md, ADR 0074 section 6): every build in the series
-/// stamps markers from this range, and today that is only v=1 (report.go). A
-/// marker outside it must not be interpreted (ADR 0074 section 4).
+/// The version markers of the pinned spindrift's breaking series, today only v=1 (report.go).
+/// A marker outside it must not be interpreted (spindrift ADR 0074 section 4).
 const SERIES: RangeInclusive<u64> = 1..=1;
 
 /// The most a report line may hold, newline included: spindrift's `report.MaxLine`.
@@ -42,9 +39,10 @@ pub enum Record {
         why: Option<String>,
         pr_url: Option<String>,
         record_id: Option<String>,
-        /// Only a recover run's settled record carries one; `None` for a value this reader does not know.
+        /// Only a recover run's settled record has one; `None` for a value this reader does not
+        /// know.
         recover: Option<RecoverOutcome>,
-        /// Why spindrift settled the issue, as reported; absent from a launcher that predates the field.
+        /// Why spindrift settled the issue, as reported; absent from an older launcher.
         reason: Option<String>,
     },
     /// The Child began waiting out a limit. Names no issue: a wait is never a claim.
@@ -282,11 +280,9 @@ fn recover_outcome(outcome: &str) -> Option<RecoverOutcome> {
     }
 }
 
-/// By prefix, since the text after it is free-form. Both prefixes are
-/// spindrift's: `budget-exhausted:` from settle/pr_lander.go, and
-/// `limit-exhausted:` from `ErrLimitExhausted` wrapped with `%w: ` in
-/// dispatch/retry.go and carried to the note by `FailureNote`
-/// (dispatch/result.go). A clipped note keeps its start, so the prefix survives.
+/// By prefix, since the text after it is free-form and a clipped note keeps its start. Both
+/// prefixes are spindrift's: `budget-exhausted:` from settle/pr_lander.go and `limit-exhausted:`
+/// from `ErrLimitExhausted` in dispatch/retry.go.
 fn note_class(note: &str) -> Option<NoteClass> {
     if note.starts_with("budget-exhausted:") {
         Some(NoteClass::BudgetExhausted)

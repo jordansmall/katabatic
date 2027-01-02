@@ -24,21 +24,18 @@ pub enum Kind {
     CheckNow,
     /// Start the target Project's Trial Child now rather than when its Backing-off wait ends.
     TryAgain,
-    /// Abort the target Child. The target is the Child's durable identity (its `child_id` in the
-    /// Events database), not a Project name.
+    /// Abort the target Child, which the target names in place of a Project.
     Abort,
 }
 
-/// Why a Request was refused. A closed list that later tickets extend; each word is written to the
-/// Events database, so a reason once named keeps its word.
+/// Why a Request was refused. Each word is written to the Events database, so a reason once named
+/// keeps its word.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Refusal {
     /// The target names no configured Project.
     NoSuchProject,
-    /// The target Project is disabled.
     Disabled,
-    /// The target Project is outside its Awake window.
     Asleep,
     /// The target Project's probe is rate limited.
     RateLimited,
@@ -46,7 +43,6 @@ pub enum Refusal {
     Stale,
     /// The Request could not be read, or its schema is not one this build knows.
     Unreadable,
-    /// The target Project is not Backing off.
     NotBackingOff,
     /// The target names no running Child: it has ended or never ran.
     NoSuchChild,
@@ -58,8 +54,8 @@ pub enum Refusal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "via", rename_all = "kebab-case")]
 pub enum Origin {
-    /// The command, run by this Unix user. `user` is whatever the writer put in the file, unverified:
-    /// anyone who can write `requests/` can name any user, so it is not authenticated.
+    /// The command, run by this Unix user. `user` is what the writer put in the file, unverified:
+    /// anyone who can write `requests/` can name any user.
     Cli { user: String },
     /// The Dashboard. It names no user: the Dashboard has no sign-in, so there is none to record.
     Dashboard,

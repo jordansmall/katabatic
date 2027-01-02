@@ -7,9 +7,7 @@ use std::path::{Path, PathBuf};
 
 use crate::gc_root;
 
-/// A directory directly in the State root, one symlink per rooted older build. Beside
-/// `children/`, `projects/`, `events/`, `status.json`, `katabatic.lock` and `applied`, none of
-/// which it may collide with.
+/// A directory directly in the State root, one symlink per rooted older build.
 pub const DIR: &str = "roots";
 
 /// The builds that need a root: those the Children run from, but not the Applied build, which

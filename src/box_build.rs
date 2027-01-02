@@ -10,8 +10,7 @@ use crate::schedule::StateDirectory;
 pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
 
 /// Asks the Project's launcher to `build` its Box image, with `nix_dir` last on its `PATH`.
-/// Started uncredentialed, so a Project whose Secrets file is missing still builds. A replacement
-/// waits for it.
+/// Started uncredentialed, so a Project whose Secrets file is missing still builds.
 pub struct BuildBox {
     nix_dir: PathBuf,
     began: Instant,
@@ -96,7 +95,6 @@ pub struct BoxBuilt {
     pub project: String,
     pub output: PathBuf,
     pub result: Outcome,
-    /// How long the build ran.
     pub elapsed: Duration,
 }
 
