@@ -11,6 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 
 use crate::child::{self, NoteClass, Outcome, RecoverOutcome};
+use crate::subject::Subject;
 
 /// Beside `projects/`, `events/`, `roots/`, `status.json`, `katabatic.lock` and `applied`, none of
 /// which it may collide with.
@@ -87,11 +88,23 @@ pub struct Crossing {
 }
 
 /// `child::Claim`, which is not itself a Serde type.
+///
+/// An issue claim serializes as `"issue":"<n>"` ahead of `at` and `record_id`, as it did when
+/// `issue` was a plain field: the previous build reads `issue` as a required String.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimRecord {
-    pub issue: String,
+    #[serde(flatten)]
+    pub subject: SubjectRecord,
     pub at: SystemTime,
     pub record_id: Option<String>,
+}
+
+/// `subject::Subject`, which is not itself a Serde type.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SubjectRecord {
+    Issue(String),
+    Source(String),
 }
 
 /// `child::Settled`.
@@ -254,7 +267,10 @@ impl Record {
             start: crossing.start,
             child_log: self.log.clone(),
             claim: crossing.claim.map(|c| child::Claim {
-                issue: c.issue,
+                subject: match c.subject {
+                    SubjectRecord::Issue(issue) => Subject::Issue(issue),
+                    SubjectRecord::Source(source) => Subject::Source(source),
+                },
                 at: c.at,
                 record_id: c.record_id,
             }),
@@ -291,7 +307,10 @@ impl Crossing {
             skipping: released.skipping,
             start: released.start,
             claim: released.claim.as_ref().map(|c| ClaimRecord {
-                issue: c.issue.clone(),
+                subject: match &c.subject {
+                    Subject::Issue(issue) => SubjectRecord::Issue(issue.clone()),
+                    Subject::Source(source) => SubjectRecord::Source(source.clone()),
+                },
                 at: c.at,
                 record_id: c.record_id.clone(),
             }),
@@ -719,7 +738,7 @@ mod tests {
             skipping: true,
             start: stamp(1_700_000_000, 123_456_789),
             claim: Some(ClaimRecord {
-                issue: "187".into(),
+                subject: SubjectRecord::Issue("187".into()),
                 at: stamp(1_700_000_050, 7),
                 record_id: Some("r-1".into()),
             }),
@@ -751,7 +770,7 @@ mod tests {
             start: stamp(1_700_000_000, 123_456_789),
             child_log: "/logs/child.log".into(),
             claim: Some(child::Claim {
-                issue: "187".into(),
+                subject: Subject::Issue("187".into()),
                 at: stamp(1_700_000_050, 7),
                 record_id: Some("r-1".into()),
             }),
@@ -801,6 +820,53 @@ mod tests {
         assert_eq!(after.aborted, before.aborted);
         assert_eq!(after.exit, before.exit);
         assert!(after.waiting);
+    }
+
+    /// The previous build reads `issue` as a required String, so an issue claim keeps this exact shape.
+    const ISSUE_CLAIM_JSON: &str = r#"{"issue":"187","at":{"secs_since_epoch":1700000050,"nanos_since_epoch":7},"record_id":"r-1"}"#;
+
+    #[test]
+    fn an_issue_claim_record_keeps_its_on_disk_shape() {
+        let claim = ClaimRecord {
+            subject: SubjectRecord::Issue("187".into()),
+            at: stamp(1_700_000_050, 7),
+            record_id: Some("r-1".into()),
+        };
+        assert_eq!(serde_json::to_string(&claim).unwrap(), ISSUE_CLAIM_JSON);
+        assert_eq!(
+            serde_json::from_str::<ClaimRecord>(ISSUE_CLAIM_JSON).unwrap(),
+            claim
+        );
+        let bare = r#"{"issue":"187","at":{"secs_since_epoch":1700000050,"nanos_since_epoch":7},"record_id":null}"#;
+        let no_id = ClaimRecord {
+            record_id: None,
+            ..claim
+        };
+        assert_eq!(serde_json::to_string(&no_id).unwrap(), bare);
+        assert_eq!(serde_json::from_str::<ClaimRecord>(bare).unwrap(), no_id);
+    }
+
+    #[test]
+    fn a_source_claim_crosses_a_handoff_as_a_source() {
+        let mut before = released();
+        before.claim = Some(child::Claim {
+            subject: Subject::Source("ci-failures".into()),
+            at: stamp(1_700_000_050, 7),
+            record_id: None,
+        });
+        let crossing = Crossing::of(&before, 1234, Token(5678));
+        let json = serde_json::to_value(&crossing).unwrap();
+        assert_eq!(json["claim"]["source"], "ci-failures");
+        assert!(json["claim"].get("issue").is_none());
+        let crossing: Crossing = serde_json::from_value(json).unwrap();
+        let mut r = record(1);
+        r.crossing = Some(Box::new(crossing.clone()));
+        let fd = std::fs::File::open("/dev/null").unwrap().into();
+        let after = r.released(crossing, fd);
+        assert_eq!(
+            after.claim.map(|c| c.subject),
+            Some(Subject::Source("ci-failures".into()))
+        );
     }
 
     #[test]
