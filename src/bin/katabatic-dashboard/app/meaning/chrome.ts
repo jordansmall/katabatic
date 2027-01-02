@@ -114,8 +114,8 @@ export function pageHeader(
 ): PageHeader {
   return {
     nav: navLinks(query, current),
-    // The Events, Projects, Child and Ledger pages read their theme from storage, so a `theme` in a link would be dead.
-    look: lookMenu(path, current === 'events' || current === 'projects' || path.startsWith('/child/') || current === 'ledger' ? query.without('theme') : query, inForce.look, defaultLook),
+    // No page reads its theme from the link (it comes from storage), so a `theme` in a Look link would be dead.
+    look: lookMenu(path, query.without('theme'), inForce.look, defaultLook),
     theme: themeControl(inForce),
   };
 }

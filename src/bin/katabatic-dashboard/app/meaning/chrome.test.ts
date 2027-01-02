@@ -128,6 +128,14 @@ test('the Ledger reads no look or theme from its query either, nor does its link
   assert.equal(header.look.entries[1]?.href, '/?live=off&look=solarized');
   assert.equal(header.nav[0]?.href, '/?live=off');
 });
+
+test('a page that is none of the nav entries reads no theme from its query either', () => {
+  const inForce = { look: 'nord', theme: 'dark' } as const;
+  const header = pageHeader('/nowhere', parseQuery('?theme=dark&live=off'), null, inForce, 'ledger');
+  assert.equal(header.look.entries[1]?.href, '/nowhere?live=off&look=solarized');
+  assert.deepEqual(header.nav.map((link) => link.href), ['/?live=off', '/projects?live=off', '/events?live=off']);
+});
+
 test('a feed that is loading, unreadable or not answered says so in a plain sentence', () => {
   assert.equal(eventsLoading, 'Loading events.');
   assert.equal(
