@@ -1,6 +1,6 @@
 //! The Dashboard: a web view over a State root's status file and Events database, which can ask
-//! Katabatic to abort a Child when actions are on. A separate program from Katabatic, so the
-//! unattended loop never holds a network listener.
+//! Katabatic to act on a Child or a Project when actions are on. A separate program from
+//! Katabatic, so the unattended loop never holds a network listener.
 
 mod actions;
 mod api;

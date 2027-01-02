@@ -72,15 +72,11 @@ fn parse_range(value: &str) -> Option<ByteRange> {
     }
 }
 
-/// The log `request` names: `Ok(None)` when it is not under `/log` or the database names no such
-/// log, and `Err` when there is no database to ask, so nothing is served.
-///
-/// The request is compared as received against the encoded form of each named path. It is
-/// never decoded, joined or normalised: any such step could turn a request into a path the
-/// database never named.
-///
-/// `readable` asks for the rows of a satisfiable range instead of its bytes; it changes nothing
-/// without a range this understands, and never which log is served.
+/// The log `request` names: `Ok(None)` when it is not under `/log`, the database names no such
+/// log or the file cannot be read, and `Err` when there is no database to ask. The request is
+/// compared as received against the encoded form of each named path, never decoded or
+/// normalised, so it cannot become a path the database never named. `readable` asks for the rows
+/// of a range this understands instead of its bytes.
 pub fn serve(
     state_root: &Path,
     request: &str,

@@ -24,7 +24,6 @@ impl<'a> Query<'a> {
         }
     }
 
-    /// The look a page has when the query names none.
     pub fn default_look(&self) -> Look {
         self.default_look
     }
@@ -166,7 +165,7 @@ impl Look {
         self.value().unwrap_or("ledger")
     }
 
-    /// The side a look with only one is drawn in whatever the theme says; `None` for a look with both.
+    /// The side a one-sided look is drawn in whatever the theme says; `None` for a look with both.
     pub fn one_side(self) -> Option<Side> {
         match self {
             Look::Nord => Some(Side::Dark),
