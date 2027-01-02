@@ -2502,15 +2502,33 @@ def test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_a
     page.evaluate(REVERSE_SAMPLER)
     toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
     page.locator(toggle).click()
-    page.wait_for_timeout(600)
-    folding, at = click_marking_frames(
-        page, toggle, also="""document.querySelector('section[data-part="open-child"]').hasAttribute('data-fold')"""
+    # Read and clicked in one task, well into the close with the tabs' fade over: the slowed close moves between round
+    # trips, and a stale height would make a later dip of a frame or two look like one under where it was taken back.
+    taken = page.evaluate(
+        """async ([toggle, open]) => {
+          const card = document.querySelector('section[data-part="running"] li[data-colour]');
+          const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
+          let panel;
+          for (let n = 0; n < 300; n++) {
+            await frame();
+            panel = document.querySelector('section[data-part="open-child"]');
+            const tabs = panel?.querySelector('.tabs');
+            if (panel?.hasAttribute('data-fold') && tabs && Number(getComputedStyle(tabs).opacity) < 0.05
+              && card.getBoundingClientRect().height < open - 100) break;
+          }
+          const mid = card.getBoundingClientRect().height;
+          const at = window.frames.length;
+          const folding = panel?.hasAttribute('data-fold') === true;
+          document.querySelector(toggle).click();
+          return { at, mid, folding };
+        }""",
+        [toggle, open_height],
     )
-    assert folding
+    at, mid = taken["at"], taken["mid"]
     page.wait_for_timeout(1800)
     frames = page.evaluate("window.sampling = false, window.frames")
-    mid = frames[at - 1]["height"]
     assert 40 < mid < open_height - 20, (open_height, mid)
+    assert taken["folding"], "the close had no data-fold when it was taken back"
     assert min(f["tabs"] for f in frames[:at] if f["tabs"] is not None) < 0.05, "the tabs' fade had not ended"
     heights = [f["height"] for f in frames]
     steps = [abs(b - a) for a, b in zip(heights, heights[1:])]
