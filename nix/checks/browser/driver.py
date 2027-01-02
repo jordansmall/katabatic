@@ -5698,6 +5698,38 @@ def test_only_a_change_of_holder_fades_a_slot_card_and_the_first_draw_does_not(h
     assert page.locator('section[data-part="slots"] [data-fade]').count() == 0
 
 
+def test_a_security_child_shows_its_source_in_the_live_view_and_the_ledger(harness):
+    root = harness.state_root("security-source")
+    root.insert_child(
+        id="demo-1", number=1, project="demo", kind="security", slot=0, state="running",
+        started_at="2026-01-02T03:00:00Z", source="dependabot",
+    )
+    root.insert_child(
+        id="demo-2", number=2, project="demo", kind="security", slot=1, state="ended",
+        started_at="2026-01-02T01:00:00Z", ended_at="2026-01-02T01:30:00Z", outcome="complete",
+        source="dependabot", note="filed 3 findings",
+    )
+    running = {
+        "slot": 0, "project": "demo", "child": 1, "kind": "security", "source": "dependabot",
+        "started": "2026-01-02T03:00:00Z",
+    }
+    root.write_status(size=2, busy={0: ("demo", 1)}, children=[running])
+    url = harness.serve(root)
+    page = harness.page(width=800)
+    page.goto(url + "/")
+
+    slot = page.locator('section[data-part="slots"] li').first
+    expect(slot).to_contain_text("dependabot", timeout=10_000)
+    expect(slot).not_to_contain_text("claiming")
+    card = page.locator('section[data-part="running"] li')
+    expect(card).to_contain_text("dependabot")
+    expect(card).not_to_contain_text("claiming")
+    row = page.locator('section[data-part="history"] li')
+    expect(row).to_contain_text("dependabot")
+    expect(row).to_contain_text("filed 3 findings")
+    expect(row).not_to_contain_text("no claim")
+
+
 def test_a_slot_change_made_while_another_page_is_on_show_does_not_fade_on_return(harness):
     root = harness.state_root("slot-fade-return")
     root.write_status(size=2)
