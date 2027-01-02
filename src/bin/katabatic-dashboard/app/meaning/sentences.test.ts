@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { test } from 'node:test';
-import { decodeEventsPage, type Entry } from './events.ts';
+import { decodeEntry, decodeEventsPage, type Entry } from './events.ts';
 import { sentence, type Phrase } from './sentences.ts';
 
 const fixture = decodeEventsPage(
@@ -338,4 +338,30 @@ test('a list of claims or blockers that is empty reads as none, and a model acco
 
 test('a failed probe says its cause', () => {
   assert.equal(said(like('28', { cause: 'timed-out' })), 'Asking for Demand failed: timed-out');
+});
+
+// A security Child's events name its source where another's name an issue.
+const ofSource = (tail: string, source: string): Entry => {
+  const raw: Record<string, unknown> = { ...ofFixture(tail), source };
+  delete raw.issue;
+  return decodeEntry(raw, '');
+};
+
+test("a security Child's claim reads as its source", () => {
+  assert.equal(said(ofSource('0d', 'dependabot')), 'Child [9](/child/c-9) claimed dependabot');
+});
+
+test('a claim naming neither issue nor source reads as work', () => {
+  const raw: Record<string, unknown> = { ...ofFixture('0d') };
+  delete raw.issue;
+  assert.equal(said(decodeEntry(raw, '')), 'Child [9](/child/c-9) claimed work');
+});
+
+test("a security Child's other events name its source where an issue would go", () => {
+  assert.equal(said(ofSource('10', 'dependabot')), 'Child [9](/child/c-9) (dependabot) started a build Box');
+  assert.equal(said(ofSource('12', 'dependabot')), 'Child [9](/child/c-9) (dependabot) stopped waiting out a limit');
+  assert.equal(said(ofSource('0b', 'dependabot')), 'Child [9](/child/c-9) (dependabot) from an earlier Katabatic ended');
+  assert.equal(said(ofSource('15', 'dependabot')), 'Child [9](/child/c-9) (dependabot) ended: failed (exit 1) · landed · stuck · pull request #41');
+  // With neither an issue nor a source, the Child has nothing to name.
+  assert.equal(said(like('10', {}, ['issue'])), 'Child [9](/child/c-9) started a build Box');
 });

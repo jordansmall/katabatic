@@ -1565,7 +1565,8 @@
               "child": { "type": "integer", "minimum": 0 },
               "childLog": { "type": "string" },
               "childId": { "type": "string" },
-              "issue": { "type": "integer", "minimum": 0 }
+              "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" }
             }
           },
           {
@@ -1581,7 +1582,8 @@
               "child": { "type": "integer", "minimum": 0 },
               "childLog": { "type": "string" },
               "childId": { "type": "string" },
-              "issue": { "type": "integer", "minimum": 0 }
+              "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" }
             }
           },
           {
@@ -1597,7 +1599,8 @@
               "child": { "type": "integer", "minimum": 0 },
               "childLog": { "type": "string" },
               "childId": { "type": "string" },
-              "issue": { "type": "integer", "minimum": 0 }
+              "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" }
             }
           },
           {
@@ -1619,7 +1622,7 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "required": ["kind", "id", "at", "project", "slot", "child"],
             "properties": {
               "kind": { "const": "child-claimed" },
               "id": { "type": "string" },
@@ -1628,6 +1631,7 @@
               "slot": { "type": "integer", "minimum": 0 },
               "child": { "type": "integer", "minimum": 0 },
               "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" },
               "childId": { "type": "string" },
               "recordId": { "type": "string" }
             }
@@ -1663,7 +1667,7 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "required": ["kind", "id", "at", "project", "slot", "child"],
             "properties": {
               "kind": { "const": "box-started" },
               "id": { "type": "string" },
@@ -1672,6 +1676,7 @@
               "slot": { "type": "integer", "minimum": 0 },
               "child": { "type": "integer", "minimum": 0 },
               "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" },
               "childId": { "type": "string" },
               "phase": { "type": "string" },
               "passLog": { "type": "string" }
@@ -1680,7 +1685,7 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "required": ["kind", "id", "at", "project", "slot", "child"],
             "properties": {
               "kind": { "const": "waiting-out-a-limit" },
               "id": { "type": "string" },
@@ -1689,6 +1694,7 @@
               "slot": { "type": "integer", "minimum": 0 },
               "child": { "type": "integer", "minimum": 0 },
               "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" },
               "childId": { "type": "string" },
               "reset": { "$ref": "#/components/schemas/EpochSeconds" }
             }
@@ -1696,7 +1702,7 @@
           {
             "type": "object",
             "additionalProperties": false,
-            "required": ["kind", "id", "at", "project", "slot", "child", "issue"],
+            "required": ["kind", "id", "at", "project", "slot", "child"],
             "properties": {
               "kind": { "const": "waiting-out-a-limit-ended" },
               "id": { "type": "string" },
@@ -1705,6 +1711,7 @@
               "slot": { "type": "integer", "minimum": 0 },
               "child": { "type": "integer", "minimum": 0 },
               "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" },
               "childId": { "type": "string" },
               "reset": { "$ref": "#/components/schemas/EpochSeconds" }
             }
@@ -1767,6 +1774,7 @@
               "stoppedOnRequest": { "type": "boolean" },
               "childId": { "type": "string" },
               "issue": { "type": "integer", "minimum": 0 },
+              "source": { "type": "string" },
               "code": { "type": "integer" },
               "signal": { "type": "integer" },
               "reason": { "type": "string" },
