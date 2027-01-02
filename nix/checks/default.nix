@@ -2701,6 +2701,12 @@ in
     done
     expect 0 $'docs/reference.md\nsrc/main.rs\ntests/cli.rs'
     expect 0 $'docs/reference.md\nCHANGELOG.md'
+    expect 0 $'nix/checks/browser/driver.py'
+    expect 0 $'nix/checks/browser/driver.py\nsrc/main.rs'
+    expect 0 $'docs/reference.md\nnix/checks/browser/driver.py\nsrc/main.rs'
+    expect 1 $'nix/checks/browser/driver.py\nnix/checks/browser/default.nix'
+    expect 1 $'nix/checks/browser/driver.py\ntests/fixtures/description.json'
+    expect 1 $'nix/checks/browser/driver.py\nflake.nix'
     for path in \
       flake.nix \
       flake.lock \
@@ -2744,6 +2750,12 @@ in
     echo '// x' >> src/lib.rs
     git commit -qam src
     expect_range 0 "src/lib.rs edited"
+
+    mkdir -p nix/checks/browser
+    echo '# x' > nix/checks/browser/driver.py
+    git add nix/checks/browser/driver.py
+    git commit -qm driver
+    expect_range 0 "nix/checks/browser/driver.py added"
 
     echo '[]' > tests/fixtures/f.json
     git commit -qam fixture
@@ -5833,7 +5845,7 @@ in
 
   # What CI builds for a program-only change (see .github/ci/program-only).
   # A new check that runs the program or the Dashboard, or reads the crate's
-  # sources, belongs in this list.
+  # sources or nix/checks/browser/driver.py, belongs in this list.
   program-checks = pkgs.linkFarm "program-checks" (
     pkgs.lib.genAttrs [
       "configuration-builds"
