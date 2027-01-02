@@ -1547,8 +1547,9 @@ impl Core {
                 timer: Timer::Sweep(p.name.clone()),
                 at: sweep_due,
             });
-            // An asleep Project is checked when it wakes, like its probe.
-            if !asleep {
+            // An asleep Project is checked when it wakes, like its probe; none
+            // is asked while starting is stopped.
+            if !asleep && !self.stopping {
                 actions.extend(self.ask_check(&p.name));
             }
             let runtime_due = at.saturating_add(self.check_interval);
