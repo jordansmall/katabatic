@@ -8,7 +8,6 @@ use crate::logs;
 use crate::markup::{escape, is_plain};
 use crate::query::{Look, Query, Side};
 use crate::read_model::Explanation;
-use katabatic::status_reader::{self, Reading};
 
 /// `query` is the raw text after `?`.
 #[expect(clippy::too_many_arguments)]
@@ -106,15 +105,6 @@ fn open_child(state_root: &Path, query: &Query, now: SystemTime) -> Option<(Stri
     match api::child_with_etag(state_root, id, now) {
         api::InlineChild::Found(etag, body) => Some((etag, body)),
         api::InlineChild::Unknown | api::InlineChild::Unread => None,
-    }
-}
-
-/// The Projects the status file names, none when it cannot be read: the names the Events filter
-/// offers besides those of the rows themselves.
-pub(crate) fn status_projects(state_root: &Path) -> Vec<String> {
-    match status_reader::read(state_root) {
-        Reading::Decoded(status) => status.projects.iter().map(|p| p.name.clone()).collect(),
-        _ => Vec::new(),
     }
 }
 
