@@ -2099,6 +2099,7 @@ let
       continuous.enable = true;
       butler.chores = "bugs";
       security.sources = "dependency";
+      security.maxSweepsPerDay = 3;
     };
   };
 
@@ -4772,8 +4773,9 @@ in
       ];
 
   # Every Consumer setting Katabatic ignores is recorded for its Project, named
-  # by its path in the Consumer's export; the butler and Security ones are
-  # not run at all.
+  # by its path in the Consumer's export; the butler ones are not run at all.
+  # The Consumer also sets security settings, which are absent here: the
+  # launcher honours them.
   ignored-settings-recorded =
     descriptionHolds "ignored-settings-recorded" (configurationOf ignoringConsumer)
       [
@@ -4786,7 +4788,6 @@ in
             {setting: "defaults.maxJobs", notRun: false},
             {setting: "defaults.maxParallel", notRun: false},
             {setting: "defaults.researchReservation", notRun: false},
-            {setting: "defaults.securitySources", notRun: true},
             {setting: "runtime", notRun: false}
           ]''
       ];

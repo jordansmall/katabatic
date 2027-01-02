@@ -598,7 +598,8 @@ let
           .settings;
       # Named by export path (`extraClosures`, `defaults.<key>`). The host
       # owns the Runtime, concurrency and the research reservation; Katabatic
-      # runs no spindrift Daemon, butler or Security sweep. A key is set when
+      # runs no spindrift Daemon or butler Chores. `security*` keys are not
+      # listed: the launcher honours them. A key is set when
       # non-null (the export omits null ones; a hand-written one may not). The
       # prefixes also catch later keys named with them. What the Runtime's
       # family ignores is added from `unhonouredSet`.
@@ -616,12 +617,7 @@ let
               "daemonSelfApp"
             ];
           hasPrefix = k: lib.any (p: lib.hasPrefix p k);
-          notRun =
-            k:
-            hasPrefix k [
-              "butler"
-              "security"
-            ];
+          notRun = k: hasPrefix k [ "butler" ];
           ignoredKey =
             k:
             defaults.${k} != null
@@ -636,7 +632,6 @@ let
               || hasPrefix k [
                 "daemon"
                 "butler"
-                "security"
               ]
             );
           hostOwned =
