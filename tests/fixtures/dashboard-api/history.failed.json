@@ -22,6 +22,7 @@
         "word": "work"
       },
       "mergedLater": false,
+      "note": null,
       "number": 3,
       "pr": null,
       "project": "other",
@@ -36,6 +37,7 @@
       },
       "row": "child",
       "settleReason": null,
+      "source": null,
       "started": 1767402660
     }
   ],

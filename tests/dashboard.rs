@@ -8807,11 +8807,12 @@ fn with_reason(mut ended: Event, reason: &str) -> Event {
     ended
 }
 
-/// `history_root` with two Children of `demo` that finished before them (one that found nothing to
-/// do, one that left its pull request open and saw it merged later) and the status file's
-/// Tracker for `demo`.
+/// `history_root` with three Children of `demo` that finished before them (a security one that
+/// swept a source, one that found nothing to do, one that left its pull request open and saw it
+/// merged later) and the status file's Tracker for `demo`.
 fn api_golden_history_root() -> PathBuf {
     let root = history_root("api-golden-history");
+    seed_events(&root, &security_events());
     seed_events(
         &root,
         &[
@@ -8890,6 +8891,46 @@ fn the_history_resource_answers_the_finished_children_newest_first_with_their_fa
     assert_eq!(work["settleReason"], "merged");
     assert_eq!(work["mergedLater"], false);
     assert_eq!(work["pr"], 41);
+}
+
+/// A settled security Child of `demo` that swept `dependabot` and filed three findings.
+fn security_events() -> Vec<(&'static str, Event)> {
+    let mut ended = child_ended_event("demo", 6, "/l/c.log", Some("complete"), &[]);
+    let Event::ChildEnded { source, note, .. } = &mut ended else {
+        unreachable!("not a ChildEnded event")
+    };
+    *source = Some("dependabot".into());
+    *note = Some("filed 3 findings".into());
+    vec![
+        (
+            "2026-01-03T00:40:00Z",
+            child_started("demo", 1, 6, "security"),
+        ),
+        ("2026-01-03T00:45:00Z", ended),
+    ]
+}
+
+#[test]
+fn the_history_and_child_resources_give_a_settled_security_child_its_source_and_note() {
+    let root = history_root("api-history-security");
+    seed_events(&root, &security_events());
+    let dashboard = Dashboard::start(&root, &["--listen", "127.0.0.1:0"]);
+
+    let history = api_json(&dashboard, "/api/v0/history");
+
+    let rows = history["rows"].as_array().unwrap();
+    let security = rows.iter().find(|row| row["number"] == 6).unwrap();
+    assert_eq!(security["source"], "dependabot", "{history}");
+    assert_eq!(security["note"], "filed 3 findings", "{history}");
+    assert_eq!(security["issue"], serde_json::Value::Null, "{history}");
+    let work = rows.iter().find(|row| row["number"] == 1).unwrap();
+    assert_eq!(work["source"], serde_json::Value::Null, "{history}");
+    assert_eq!(work["note"], serde_json::Value::Null, "{history}");
+    let child = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(6)));
+    assert_eq!(child["source"], "dependabot", "{child}");
+    assert_eq!(child["note"], "filed 3 findings", "{child}");
+    let plain = api_json(&dashboard, &format!("/api/v0/children/{}", child_id_of(1)));
+    assert_eq!(plain["source"], serde_json::Value::Null, "{plain}");
 }
 
 #[test]

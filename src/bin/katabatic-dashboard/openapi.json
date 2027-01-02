@@ -2441,7 +2441,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "id", "project", "number", "kind", "issue", "slot", "note", "why", "started", "ended",
+          "id", "project", "number", "kind", "issue", "source", "slot", "note", "why", "started", "ended",
           "result", "pr", "ciWait", "tracker", "imageBuilds", "logs"
         ],
         "properties": {
@@ -2456,6 +2456,10 @@
             "description": "Null when it has none, or none that is a number.",
             "type": ["integer", "null"],
             "minimum": 0
+          },
+          "source": {
+            "description": "The Security source a security Child swept in place of an issue; null for every other kind.",
+            "type": ["string", "null"]
           },
           "slot": { "type": ["integer", "null"], "minimum": 0 },
           "note": { "description": "The note its end recorded, as written.", "type": ["string", "null"] },
@@ -2648,7 +2652,7 @@
         "type": "object",
         "additionalProperties": false,
         "required": [
-          "row", "id", "project", "number", "kind", "issue", "started", "ended", "duration", "result",
+          "row", "id", "project", "number", "kind", "issue", "source", "note", "started", "ended", "duration", "result",
           "settleReason", "mergedLater", "pr"
         ],
         "properties": {
@@ -2667,6 +2671,11 @@
             "description": "The issue it claimed, as written, which is a number on the Trackers that have one; null when it claimed none.",
             "type": ["string", "null"]
           },
+          "source": {
+            "description": "The Security source a security Child swept in place of an issue; null for every other kind.",
+            "type": ["string", "null"]
+          },
+          "note": { "description": "The note its end recorded, as written, for a Child of any kind; null when it recorded none.", "type": ["string", "null"] },
           "started": {
             "description": "Null when no start reads.",
             "oneOf": [{ "$ref": "#/components/schemas/EpochSeconds" }, { "type": "null" }]
