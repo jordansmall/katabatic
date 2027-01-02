@@ -88,6 +88,8 @@ const MIGRATIONS: &[&str] = &[
            AND json_extract(event, '$.prUrl') IS NOT NULL
          ORDER BY at, id LIMIT 1
      );",
+    // A security Child's Security source; NULL for every other kind, so no backfill.
+    "ALTER TABLE children ADD COLUMN source TEXT;",
 ];
 
 /// The `user_version` a fully migrated database has.
@@ -110,6 +112,18 @@ const VIEWS: &str = "
                stopped_on_request, outcome, note, why, recover,
                COALESCE(pr_url, ci_pr_url) AS pr_url, pr_merged_at,
                child_log, pass_logs, limit_waits, adopted, ended_by
+        FROM children;
+    DROP VIEW IF EXISTS children_v2;
+    CREATE VIEW children_v2 AS
+        SELECT id, number, project, kind, slot, model_account, pin, spindrift_version,
+               configuration_revision, state, not_started_why, not_started_error,
+               started_at, claimed_at, ended_at,
+               CAST(strftime('%s', ended_at) AS INTEGER)
+                   - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
+               issue, record_id, exit, code, signal, reason, time_limit_seconds,
+               stopped_on_request, outcome, note, why, recover,
+               COALESCE(pr_url, ci_pr_url) AS pr_url, pr_merged_at,
+               child_log, pass_logs, limit_waits, adopted, ended_by, source
         FROM children;
 ";
 
@@ -445,19 +459,19 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
-            // Not stored: the Events database learns the source with the issues that give it a column.
-            source: _,
+            source,
             record_id,
         } => {
             let Some(child_id) = child_id else {
                 return Ok(());
             };
             tx.execute(
-                "INSERT INTO children (id, number, project, slot, state, claimed_at, issue, record_id)
-                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7)
+                "INSERT INTO children (id, number, project, slot, state, claimed_at, issue, record_id,
+                                       source)
+                 VALUES (?1, ?2, ?3, ?4, 'running', ?5, ?6, ?7, ?8)
                  ON CONFLICT(id) DO UPDATE SET
                     claimed_at = excluded.claimed_at, issue = excluded.issue,
-                    record_id = excluded.record_id",
+                    record_id = excluded.record_id, source = excluded.source",
                 params![
                     child_id,
                     int(*child),
@@ -466,6 +480,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
                     at,
                     issue,
                     record_id,
+                    source,
                 ],
             )?;
         }
@@ -475,7 +490,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
-            source: _,
+            source,
             exit,
             code,
             signal,
@@ -498,13 +513,14 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
                 "INSERT INTO children (id, number, project, slot, state, ended_at, ended_by, issue,
                                        exit, code, signal, reason, time_limit_seconds,
                                        stopped_on_request, outcome, note, why, recover, pr_url,
-                                       child_log)
+                                       child_log, source)
                  VALUES (?1, ?2, ?3, ?4, 'ended', ?5, 'katabatic', ?6, ?7, ?8, ?9, ?10, ?11, ?12,
-                         ?13, ?14, ?15, ?16, ?17, ?18)
+                         ?13, ?14, ?15, ?16, ?17, ?18, ?19)
                  ON CONFLICT(id) DO UPDATE SET
                     state = 'ended', ended_at = excluded.ended_at, ended_by = excluded.ended_by,
                     not_started_why = NULL, not_started_error = NULL,
                     issue = COALESCE(excluded.issue, issue),
+                    source = COALESCE(excluded.source, source),
                     exit = excluded.exit, code = excluded.code, signal = excluded.signal,
                     reason = excluded.reason, time_limit_seconds = excluded.time_limit_seconds,
                     stopped_on_request = excluded.stopped_on_request,
@@ -530,6 +546,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
                     recover,
                     pr_url,
                     child_log,
+                    source,
                 ],
             )?;
         }
