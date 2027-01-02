@@ -3721,7 +3721,16 @@ mod tests {
                 serde_json::json!(reason)
             );
         }
-        for kind in [Kind::Recover, Kind::Research, Kind::Work] {
+        // One list feeds both: a new Kind fails to compile until it joins the loop.
+        macro_rules! every_kind {
+            ($($variant:ident),* $(,)?) => {{
+                let _exhaustive = |kind: Kind| match kind {
+                    $(Kind::$variant)|* => {}
+                };
+                [$(Kind::$variant),*]
+            }};
+        }
+        for kind in every_kind!(Recover, Security, Research, Work, Unknown) {
             assert_eq!(serde_json::json!(kind.name()), serde_json::json!(kind));
         }
     }
