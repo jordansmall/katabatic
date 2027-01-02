@@ -190,6 +190,8 @@ impl Driver {
                         }
                         _ => "Published",
                     },
+                    events::Event::ProbeFailed { .. } => "ProbeFailed",
+                    events::Event::DemandChanged { .. } => "DemandChanged",
                     _ => "Published",
                 };
                 *self.tally.by_kind.entry(kind).or_default() += 1;
@@ -327,11 +329,21 @@ fn a_day_of_failing_as_fast_as_it_can_stays_within_what_its_rules_allow() {
         "probes asked for closer than one base interval"
     );
 
-    assert!(
-        tally.backing_off >= 200,
-        "the scenario entered Backing off only {} times",
-        tally.backing_off
-    );
+    // These pin the figures docs/reference.md quotes for the events bound.
+    let count = |kind| tally.by_kind.get(kind).copied().unwrap_or(0);
+    assert_eq!(tally.events, 1239, "{:?}", tally.by_kind);
+    // The Child-start actions the core asks for and the records it writes are counted apart.
+    assert_eq!(tally.children, 823);
+    assert_eq!(count("ChildStarted"), 823);
+    assert_eq!(tally.backing_off, 206);
+    assert_eq!(count("BackingOffEnded"), 205);
+    assert_eq!(count("BoxBuilt"), 1);
+    assert_eq!(count("BoxHeld"), 1);
+    assert_eq!(count("BoxHoldEnded"), 1);
+    assert_eq!(count("ProbeFailed"), 1);
+    assert_eq!(count("DemandChanged"), 1);
+    assert_eq!(count("Published"), 0);
+    assert_eq!(tally.probes, 1441);
 }
 
 #[test]

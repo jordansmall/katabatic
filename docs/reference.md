@@ -1956,13 +1956,14 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   is no jitter, which is the fastest the rules allow. Children fail at once,
   the probe alternately fails and recovers, and a Trial Child completes at
   once, so the Project enters and leaves Backing off all day.
-- Over 24 simulated hours the core asks for 1,234 events: 823 Child starts,
-  206 Backing off and 205 Backing off ended. It makes 1,441 probes, none
-  closer than one base interval. The day runs in about 0.01 s and gives the
-  same count twice.
-- The measured worst case, 1,234 events a day per Project at the defaults, is
-  within one per base interval (1,440 a day) and below the spec's estimate of
-  about 2,900. The test checks the total against one per base interval.
+- Over 24 simulated hours the core asks for 1,239 events: 823 Child starts,
+  206 Backing off, 205 Backing off ended and one each of a Box build, a Box
+  Hold, its end, a failed probe and a change of Demand. It makes 1,441
+  probes, none closer than one base interval. The day gives the same count
+  twice, in under a second.
+- The measured worst case, 1,239 events a day per Project at the defaults, is
+  within one per base interval (1,440 a day). The test checks the total
+  against that bound and checks each count above exactly.
 - Why it holds: each Backing off cycle asks for threshold failing starts, the
   Trial Child's start and the two Backing off records, threshold + 3 events.
   The failing starts are one base interval apart, so a cycle lasts at least
