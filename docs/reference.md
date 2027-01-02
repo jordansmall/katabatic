@@ -2228,8 +2228,14 @@ The cases are:
   `defaultDriver`, or that lacks that driver in `drivers`;
 - a `projects.<name>.driver` naming a Driver the export does not declare in
   `drivers`, where the message lists the declared ones;
-- a harness that fails to evaluate, which carries `while building the harness
-  of Project '<name>'` with the same sentence instead.
+- a `defaults.networkMode`, `defaults.codeForgeRemoteURL` (`forge.remoteURL`)
+  or `defaults.baseBranch` (`git.baseBranch`) that is not a string, which fail
+  as `its spindriftHarnessArguments export sets <setting> to a value that is
+  not a string, so it cannot be checked.` For the network mode the last clause
+  is `so its Runtime's network modes cannot be checked`;
+- a harness that fails to evaluate, which fails with its own error and the
+  context `while building the harness of Project '<name>'` in place of the
+  reading context, followed by the same ways through.
 
 A Consumer flake whose outputs or export throw gets the reading context. Name
 errors come before any Consumer is read.
@@ -2644,9 +2650,13 @@ katabatic: cannot read the description of the build at <dir>: <why>
 ```
 
 where `<dir>` is the directory holding the file. The reader refuses a file
-that is missing or not valid JSON, a missing or unknown field at any level,
-and a value of the wrong type; a Project entry that lacks `hasPullRequests`, or
-holds it as anything but a boolean, is refused naming the Project. A Project
+that is missing or not valid JSON, an unknown field at any level, a missing
+field at any level other than the optional ones, and a value of the wrong type.
+The optional ones are `revision`, `host.secretsFile`, `host.timeZoneFile`,
+`host.dashboard.look`, a Project's `secretsFile` and a span's `days`. `cap`,
+`modelAccount`, `probeIdleCeiling` and `host.timeZone` may be `null` but not
+missing. A Project entry that lacks `hasPullRequests`, or holds it as anything
+but a boolean, is refused naming the Project. A Project
 entry of `{ "enabled": false }` is accepted, and any other field on a disabled
 entry is refused; the Project is left out of what the program schedules, but
 its name is kept, in name order, in the Description's `disabled`, for the
@@ -3481,12 +3491,14 @@ When `katabatic.replacement.state` is `waiting-for-turn` it prints, once,
 (without the holder if the status does not name one), so a slow claim does not
 look like a hang. The bound is the `appliedBuild.applyWait` option of the
 description of the build being Applied, in seconds, default 300, which is also
-the bound for a build from before the option. In every
-ending the link has moved and the build stays Applied; a replacement not yet
-confirmed still happens when the turn is released, except that a build whose
-replacement already failed is not retried if the link left it and came back
-within one look of the link (`appliedBuild.checkInterval`); Apply then waits
-out its bound.
+the bound for a build from before the option. A value the option does not
+allow (zero, negative, fractional or not a number, which only an edit of the
+description could put) is read as the default, as is a description that cannot
+be read. In every ending the link has moved and the build stays Applied; a
+replacement not yet confirmed still happens when the turn is released, except
+that a build whose replacement already failed is not retried if the link left
+it and came back within one look of the link (`appliedBuild.checkInterval`);
+Apply then waits out its bound.
 
 #### Going back
 
@@ -3775,7 +3787,9 @@ Request (see Requests, below), waits for the answer, and writes nothing else.
   issue may be taken again.` on stdout and exits 0. Accepted means the Child
   has been asked to stop, not that it has ended.
 - On `request-refused` it prints `katabatic: refused: no running Child is
-  <id>: it has ended or never ran` on stderr and exits 1.
+  <id>: it has ended or never ran` on stderr and exits 1. A Request that is
+  too old or cannot be read is refused as for `check-now`, as `katabatic:
+  refused: the request for <id> was too old` or `... could not be read`.
 - With no answer within the bound it prints `katabatic: no answer from
   Katabatic within <n> seconds` on stderr and exits 1.
 - The Child is stopped as An abort describes, and its issue returns to
@@ -4944,7 +4958,10 @@ abort starts the `child.abortWait` bound: after a single signal a draining
 Child keeps the program running, unbounded, until it ends. The program exits 0
 once no Child is live and no Errand is out (a probe, a late-merge sweep, a Box
 build or a Runtime check). It stops waiting for a Child that reports
-`DidNotStop`, and that Child keeps its record.
+`DidNotStop`, and that Child keeps its record. It does not wait for a leftover
+Child either (see The start without a Handoff), and its record stays for the
+next start. One that ends meanwhile is still written as
+`leftover-child-ended`, and its record is removed.
 
 While stopping, the program still writes claims, Boxes, reports and ends as
 events. It writes nothing for a probe's reading or a sweep's answer that
