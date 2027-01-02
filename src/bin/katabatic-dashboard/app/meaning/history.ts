@@ -63,9 +63,11 @@ export type ChildRow = {
   /** When it ended; `moment` is none when no end reads. `started` is for the title behind it. */
   time: { text: string; moment: Moment | null; started: string | null };
   work: {
-    /** `no claim` for a Child with no issue. */
+    /** A security Child's source where it has no issue, else `no claim`. */
     issue: { text: string; href: string | null };
     kind: string | null;
+    /** The settled record's note, only for a security Child (one with a source); `null` for every other row. */
+    note: string | null;
     /** The link that opens the Child's logs on the Ledger, or closes them while `shown`; none when its id cannot be linked. */
     log: { text: string; href: string; shown: boolean } | null;
   };
@@ -166,8 +168,9 @@ function childRow(child: ChildEntry, page: History, longest: number, zone: strin
     project: { name: child.project, colour: paletteSlot(child.project) },
     time: timeOf(child, zone),
     work: {
-      issue: issue === null ? { text: 'no claim', href: null } : { text: `#${issue}`, href: linkable ? `${repository}/issues/${issue}` : null },
+      issue: issue === null ? { text: child.source ?? 'no claim', href: null } : { text: `#${issue}`, href: linkable ? `${repository}/issues/${issue}` : null },
       kind: child.kind === null ? null : wordText(child.kind),
+      note: child.source === null ? null : child.note,
       log,
     },
     outcome: outcomeOf(child),

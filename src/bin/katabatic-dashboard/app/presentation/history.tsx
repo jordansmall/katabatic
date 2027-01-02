@@ -31,7 +31,7 @@ function Filters({ filters }: { filters: HistoryFilters }) {
 }
 
 function Work({ work }: { work: ChildRow['work'] }) {
-  const { issue, kind, log } = work;
+  const { issue, kind, note, log } = work;
   const issueText = issue.href === null ? issue.text : <ExternalLink href={issue.href} text={issue.text} />;
   // The row's link is stretched over it, so an issue link cannot sit inside it: it sits beside the link, which then holds only the kind.
   if (log !== null && issue.href !== null) {
@@ -48,6 +48,7 @@ function Work({ work }: { work: ChildRow['work'] }) {
     <>
       {issueText}
       {kind !== null && ` ${kind}`}
+      {note !== null && ` · ${note}`}
     </>
   );
   return log === null ? <span>{text}</span> : <a data-open="" href={log.href} aria-label={log.text}>{text}</a>;

@@ -276,3 +276,11 @@ test('a Child whose start does not read says unknown of it, wherever it is worde
     assert.equal(lines.Duration?.text, name === 'child.running' ? 'still running' : 'unknown');
   }
 });
+
+test('a security Child has a Source fact after its Issue, and no other kind has one', () => {
+  const labels = (child: object): string[] => childView(decodeChild(child), parseQuery(''), NOW, 'UTC').facts.map((fact) => fact.label);
+  const security = { ...fixture('child.ended'), issue: null, source: 'dependabot' };
+  assert.equal(factOf(security, 'Source').text, 'dependabot');
+  assert.equal(labels(security)[labels(security).indexOf('Issue') + 1], 'Source');
+  assert.equal(labels(fixture('child.ended')).includes('Source'), false);
+});

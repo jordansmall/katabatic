@@ -46,6 +46,8 @@ const childRow = (over: object = {}): any => ({
   number: 1,
   kind: null,
   issue: null,
+  source: null,
+  note: null,
   started: null,
   ended: T('2026-12-23T10:10:00Z'),
   duration: null,
@@ -118,7 +120,7 @@ test('a row names when, who, what and how it ended', () => {
     tone: 'success',
     project: { name: 'alpha', colour: paletteSlot('alpha') },
     time: { text: '10:10', moment: { text: '10:10', exact: '2026-12-23 10:10:00 UTC', iso: '2026-12-23T10:10:00Z' }, started: 'started 10:00' },
-    work: { issue: { text: '#12', href: 'https://github.com/owner/repo/issues/12' }, kind: 'work', log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } },
+    work: { issue: { text: '#12', href: 'https://github.com/owner/repo/issues/12' }, kind: 'work', note: null, log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } },
     outcome: { text: 'complete', settle: null, title: null },
     run: { text: '10m', percent: 100 },
     pr: { text: 'PR', number: 9, href: 'https://github.com/owner/repo/pull/9' },
@@ -237,7 +239,7 @@ test('a link is built only from a plain owner/repo and an issue of digits', () =
 });
 
 test('a Child with no issue reads no claim, and one with no kind has none to say', () => {
-  assert.deepEqual(linked({ issue: null }, undefined).work, { issue: { text: 'no claim', href: null }, kind: 'work', log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } });
+  assert.deepEqual(linked({ issue: null }, undefined).work, { issue: { text: 'no claim', href: null }, kind: 'work', note: null, log: { text: 'Open Child log', href: '/?open=01945f2c-0000-7000-8000-0000000000c1', shown: false } });
   assert.equal(linked({ kind: null }, undefined).work.kind, null);
   assert.equal(linked({ kind: { case: 'unknown', written: null } }, undefined).work.kind, 'unknown');
 });
@@ -401,4 +403,12 @@ test('an older load adds why no more will load: the cap first, else the end, els
   assert.equal(olderLoaded(0, shownPage({ older: null })), 'No older Child.');
   assert.equal(olderLoaded(0, shownPage(), true), 'No older Child.');
   assert.equal(olderLoaded(1, shownPage({ capped: true, cap: 5, older: null }), true), 'Loaded 1 older Child. History shows at most 5 Children at once.');
+});
+
+test('a settled security Child shows its source where the issue is, and its note; other rows keep no note', () => {
+  const [security, work] = rowsOf(
+    view([childRow({ kind: known('security'), source: 'dependabot', note: 'filed 3 findings' }), childRow({ issue: '12', note: 'kept to itself' })], '2026-12-23T12:00:00Z', 'UTC'),
+  );
+  assert.deepEqual([security.work.issue, security.work.note], [{ text: 'dependabot', href: null }, 'filed 3 findings']);
+  assert.deepEqual([work.work.issue.text, work.work.note], ['#12', null]);
 });
