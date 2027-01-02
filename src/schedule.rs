@@ -1941,6 +1941,7 @@ impl Core {
                         research: u64::try_from(demand.research).unwrap_or(u64::MAX),
                         work: u64::try_from(demand.work).unwrap_or(u64::MAX),
                         recover: u64::try_from(demand.recover).unwrap_or(u64::MAX),
+                        security: u64::try_from(demand.security).unwrap_or(u64::MAX),
                     })));
                 }
                 if last.map_or(&[][..], |last| last.blockers.as_slice()) != blockers {

@@ -355,6 +355,7 @@ mod tests {
             child: 2,
             child_id: Some(earlier_id.into()),
             issue: None,
+            source: None,
             exit: "exited".into(),
             code: Some(0),
             signal: None,

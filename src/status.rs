@@ -139,6 +139,9 @@ pub struct LeftoverStatus {
     pub slot: u64,
     /// `None` if it had not claimed an issue.
     pub issue: Option<String>,
+    /// The Security source a `security` Child claimed, in place of an issue.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub state: LeftoverState,
 }
 

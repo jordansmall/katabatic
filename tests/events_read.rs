@@ -170,6 +170,7 @@ fn every_kind() -> Vec<Event> {
             child_id: id(),
             child_log: s("/log"),
             issue: Some(s("#7")),
+            source: None,
         },
         Event::LeftoverChildAskedToStop {
             project: p(),
@@ -178,6 +179,7 @@ fn every_kind() -> Vec<Event> {
             child_id: id(),
             child_log: s("/log"),
             issue: Some(s("#7")),
+            source: None,
         },
         Event::LeftoverChildEnded {
             project: p(),
@@ -186,6 +188,7 @@ fn every_kind() -> Vec<Event> {
             child_id: id(),
             child_log: s("/log"),
             issue: Some(s("#7")),
+            source: None,
         },
         Event::ChildNotStarted {
             project: p(),
@@ -201,7 +204,8 @@ fn every_kind() -> Vec<Event> {
             slot: 2,
             child: 41,
             child_id: id(),
-            issue: s("#7"),
+            issue: Some(s("#7")),
+            source: None,
             record_id: Some(s("r-1")),
         },
         Event::BoxStarted {
@@ -209,7 +213,8 @@ fn every_kind() -> Vec<Event> {
             slot: 2,
             child: 41,
             child_id: id(),
-            issue: s("#7"),
+            issue: Some(s("#7")),
+            source: None,
             phase: Some(s("build")),
             pass_log: Some(s("/pass")),
         },
@@ -218,7 +223,8 @@ fn every_kind() -> Vec<Event> {
             slot: 2,
             child: 41,
             child_id: id(),
-            issue: s("#7"),
+            issue: Some(s("#7")),
+            source: None,
             reset: Some(s("tomorrow")),
         },
         Event::WaitingOutALimitEnded {
@@ -226,7 +232,8 @@ fn every_kind() -> Vec<Event> {
             slot: 2,
             child: 41,
             child_id: id(),
-            issue: s("#7"),
+            issue: Some(s("#7")),
+            source: None,
             reset: Some(s("tomorrow")),
         },
         Event::WaitingOnCi {
@@ -249,6 +256,7 @@ fn every_kind() -> Vec<Event> {
             child: 41,
             child_id: id(),
             issue: Some(s("#7")),
+            source: None,
             exit: s("exited"),
             code: Some(1),
             signal: Some(9),
@@ -380,6 +388,7 @@ fn every_kind() -> Vec<Event> {
             research: 1,
             work: 2,
             recover: 3,
+            security: 0,
         },
         Event::ProbeFailed {
             project: p(),
@@ -534,6 +543,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s("/log"),
                 issue: Some(s("#7")),
+                source: None,
             },
             Event::LeftoverChildGone {
                 project: p(),
@@ -542,6 +552,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s(""),
                 issue: Some(s("#7")),
+                source: None,
             },
         ),
         (
@@ -553,6 +564,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s("/log"),
                 issue: Some(s("#7")),
+                source: None,
             },
             Event::LeftoverChildAskedToStop {
                 project: p(),
@@ -561,6 +573,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s(""),
                 issue: Some(s("#7")),
+                source: None,
             },
         ),
         (
@@ -572,6 +585,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s("/log"),
                 issue: Some(s("#7")),
+                source: None,
             },
             Event::LeftoverChildEnded {
                 project: p(),
@@ -580,6 +594,7 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
                 child_id: Some(s("c-1")),
                 child_log: s(""),
                 issue: Some(s("#7")),
+                source: None,
             },
         ),
     ];
@@ -591,4 +606,98 @@ fn a_line_from_before_a_field_was_added_reads_as_its_own_kind_with_the_default()
             "{field} missing: {line}"
         );
     }
+}
+
+#[test]
+fn a_source_claim_is_written_with_its_source_and_no_issue_and_reads_back() {
+    let claimed = Event::ChildClaimed {
+        project: s("alpha"),
+        slot: 2,
+        child: 41,
+        child_id: Some(s("c-1")),
+        issue: None,
+        source: Some(s("dependabot")),
+        record_id: None,
+    };
+    let line = written(&claimed);
+    let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+    assert_eq!(value["source"], "dependabot");
+    assert!(value.get("issue").is_none(), "{line}");
+    assert_eq!(read(&line).map(|r| r.event), Ok(claimed));
+}
+
+#[test]
+fn an_issue_claim_is_written_without_a_source_and_a_line_from_before_source_reads() {
+    let claimed = Event::ChildClaimed {
+        project: s("alpha"),
+        slot: 2,
+        child: 41,
+        child_id: Some(s("c-1")),
+        issue: Some(s("#7")),
+        source: None,
+        record_id: None,
+    };
+    let line = written(&claimed);
+    assert!(!line.contains("source"), "{line}");
+    assert!(line.contains(r#""issue":"#), "{line}");
+    assert_eq!(read(&line).map(|r| r.event), Ok(claimed));
+}
+
+#[test]
+fn a_source_childs_box_and_wait_events_carry_its_source_and_no_issue() {
+    let (project, child_id) = (s("alpha"), Some(s("c-1")));
+    for event in [
+        Event::BoxStarted {
+            project: project.clone(),
+            slot: 2,
+            child: 41,
+            child_id: child_id.clone(),
+            issue: None,
+            source: Some(s("dependabot")),
+            phase: Some(s("build")),
+            pass_log: None,
+        },
+        Event::WaitingOutALimit {
+            project: project.clone(),
+            slot: 2,
+            child: 41,
+            child_id: child_id.clone(),
+            issue: None,
+            source: Some(s("dependabot")),
+            reset: None,
+        },
+        Event::WaitingOutALimitEnded {
+            project,
+            slot: 2,
+            child: 41,
+            child_id,
+            issue: None,
+            source: Some(s("dependabot")),
+            reset: None,
+        },
+    ] {
+        let line = written(&event);
+        let value: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(value["source"], "dependabot", "{line}");
+        assert!(value.get("issue").is_none(), "{line}");
+        assert_eq!(read(&line).map(|r| r.event), Ok(event));
+    }
+}
+
+#[test]
+fn a_demand_for_security_is_written_only_when_there_is_some_and_reads_as_none_otherwise() {
+    let demand = |security| Event::DemandChanged {
+        project: s("alpha"),
+        research: 1,
+        work: 2,
+        recover: 3,
+        security,
+    };
+    let line = written(&demand(4));
+    assert!(line.contains(r#""recover":3,"security":4"#), "{line}");
+    assert_eq!(read(&line).map(|r| r.event), Ok(demand(4)));
+
+    let line = written(&demand(0));
+    assert!(!line.contains("security"), "{line}");
+    assert_eq!(read(&line).map(|r| r.event), Ok(demand(0)));
 }

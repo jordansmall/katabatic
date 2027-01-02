@@ -16,6 +16,10 @@ use crate::removal::{self, Removal};
 /// The Events' own format marker, carried on every line.
 pub const SCHEMA: u64 = 1;
 
+fn is_zero(n: &u64) -> bool {
+    *n == 0
+}
+
 /// Year, month, day and seconds into the day, in UTC; `None` before the epoch. Written by hand
 /// because no date crate is a dependency.
 fn civil(time: SystemTime) -> Option<(i64, i64, i64, i64)> {
@@ -223,7 +227,7 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
-        /// `research`, `work` or `recover`.
+        /// `recover`, `research`, `security` or `work`.
         kind: String,
         child_log: String,
         // Defaulted, not required: the Dashboard's sentence never reads `pin` or `spindriftVersion`.
@@ -244,7 +248,7 @@ pub enum Event {
         slot: u32,
         child: u64,
         child_id: String,
-        /// `research`, `work` or `recover`.
+        /// `recover`, `research`, `security` or `work`, or whatever other name the record carries.
         kind: String,
         child_log: String,
         pin: String,
@@ -273,6 +277,8 @@ pub enum Event {
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// A Child an earlier Katabatic left running was asked to drain and then abort.
     LeftoverChildAskedToStop {
@@ -285,6 +291,8 @@ pub enum Event {
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     /// A Child an earlier Katabatic left running is gone: it exited while this one waited for it,
     /// or, after the wait, a later check found its process gone.
@@ -298,6 +306,8 @@ pub enum Event {
         child_log: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
     },
     ChildNotStarted {
         project: String,
@@ -318,7 +328,11 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
-        issue: String,
+        /// What the claim names: an issue, or a Security source, never both.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         record_id: Option<String>,
     },
@@ -346,7 +360,10 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
-        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         phase: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -359,7 +376,10 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
-        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         /// What the Child reported as its limit's reset, written as given and
         /// not checked to be a time; only when it reported one.
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -372,7 +392,10 @@ pub enum Event {
         child: u64,
         #[serde(skip_serializing_if = "Option::is_none")]
         child_id: Option<String>,
-        issue: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         /// The reset reported when that wait began; only when one was reported.
         #[serde(skip_serializing_if = "Option::is_none")]
         reset: Option<String>,
@@ -405,6 +428,8 @@ pub enum Event {
         child_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         issue: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        source: Option<String>,
         /// `exited` or `timed-out`.
         exit: String,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -510,6 +535,9 @@ pub enum Event {
         research: u64,
         work: u64,
         recover: u64,
+        /// Left out when none, so a line with no security Demand is the line it always was.
+        #[serde(default, skip_serializing_if = "is_zero")]
+        security: u64,
     },
     ProbeFailed {
         project: String,

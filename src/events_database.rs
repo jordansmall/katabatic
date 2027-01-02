@@ -445,6 +445,8 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
+            // Not stored: the Events database learns the source with the issues that give it a column.
+            source: _,
             record_id,
         } => {
             let Some(child_id) = child_id else {
@@ -473,6 +475,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
+            source: _,
             exit,
             code,
             signal,
@@ -560,6 +563,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
+            source: _,
             phase: _,
             pass_log,
         } => {
@@ -583,6 +587,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child,
             child_id,
             issue,
+            source: _,
             reset: _,
         } => {
             let Some(child_id) = child_id else {
@@ -681,6 +686,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child_id,
             child_log: _,
             issue: _,
+            source: _,
         }
         | Event::LeftoverChildAskedToStop {
             project: _,
@@ -689,6 +695,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child_id,
             child_log: _,
             issue: _,
+            source: _,
         }
         | Event::LeftoverChildEnded {
             project: _,
@@ -697,6 +704,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             child_id,
             child_log: _,
             issue: _,
+            source: _,
         } => {
             if let Some(child_id) = child_id {
                 close_leftover(tx, child_id, at)?;

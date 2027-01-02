@@ -31,7 +31,7 @@ pub struct Record {
     #[serde(default)]
     pub child_id: Option<String>,
     pub project: String,
-    /// `recover`, `research` or `work`.
+    /// `recover`, `research`, `security` or `work`.
     pub kind: String,
     pub slot: u32,
     /// The Applied build the Child's Katabatic ran from.
@@ -44,6 +44,9 @@ pub struct Record {
     pub claimed: bool,
     #[serde(default)]
     pub issue: Option<String>,
+    /// The Security source a `security` Child claimed, in place of an issue.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
     pub log: PathBuf,
     pub pin: String,
     /// The spindrift version that built the Child's harness.
@@ -684,6 +687,7 @@ mod tests {
             started_at: 1_700_000_000,
             claimed: false,
             issue: None,
+            source: None,
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
@@ -1061,7 +1065,7 @@ mod tests {
     fn a_record_without_the_optional_fields_still_reads() {
         let root = scratch("older");
         let mut value = serde_json::to_value(record(1)).unwrap();
-        for key in ["claimed", "issue", "configuration_revision"] {
+        for key in ["claimed", "issue", "source", "configuration_revision"] {
             value.as_object_mut().unwrap().remove(key);
         }
         fs::create_dir_all(directory(&root)).unwrap();
@@ -1069,6 +1073,26 @@ mod tests {
         let all = read_all(&root);
         assert_eq!(all.len(), 1);
         assert!(!all[0].1.claimed && all[0].1.issue.is_none());
+    }
+
+    #[test]
+    fn a_records_source_reads_back_and_an_absent_one_writes_no_key() {
+        let root = scratch("source");
+        let mut security = record(1);
+        security.kind = "security".into();
+        security.claimed = true;
+        security.source = Some("dependabot".into());
+        write(&root, &security).unwrap();
+        write(&root, &record(2)).unwrap();
+
+        let all = read_all(&root);
+        assert_eq!(all[0].1.source.as_deref(), Some("dependabot"));
+        assert!(
+            serde_json::to_value(record(2))
+                .unwrap()
+                .get("source")
+                .is_none()
+        );
     }
 
     #[test]

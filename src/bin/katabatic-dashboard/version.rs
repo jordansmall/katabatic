@@ -264,6 +264,7 @@ mod tests {
                 slot: 1,
                 child: 7,
                 child_id: id,
+                source: None,
                 issue: None,
                 exit: "exited".into(),
                 code: Some(0),
@@ -409,6 +410,7 @@ mod tests {
             child_id: Some("01945f2c-0000-7000-8000-000000000007".into()),
             child_log: "/l/child-7.log".into(),
             issue: None,
+            source: None,
         }
     }
 
@@ -420,6 +422,7 @@ mod tests {
             child_id: Some("01945f2c-0000-7000-8000-000000000007".into()),
             child_log: "/l/child-7.log".into(),
             issue: None,
+            source: None,
         }
     }
 
