@@ -2,7 +2,7 @@
 
 Each test is a function taking a Harness; failures print and exit non-zero.
 Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATIC_DESCRIPTION
-naming the fixture description.
+naming the fixture description. Test function names on the command line select which tests run.
 """
 
 import fcntl
@@ -7072,7 +7072,20 @@ TESTS = [
 ]
 
 
+def selected_tests(names):
+    by_name = {test.__name__: test for test in TESTS}
+    names = list(dict.fromkeys(names))
+    unknown = [name for name in names if name not in by_name]
+    for name in unknown:
+        print(f"unknown test: {name}", file=sys.stderr)
+    if unknown:
+        # Checked before Playwright starts so a typo fails at once instead of running nothing.
+        sys.exit(2)
+    return [by_name[name] for name in names] if names else TESTS
+
+
 def main():
+    tests = selected_tests(sys.argv[1:])
     program = os.environ["KATABATIC_DASHBOARD"]
     failed = 0
     with sync_playwright() as playwright, tempfile.TemporaryDirectory() as scratch:
@@ -7081,7 +7094,7 @@ def main():
             return playwright.chromium.launch(channel="chromium", **options)
 
         browser = launch()
-        for number, test in enumerate(TESTS):
+        for number, test in enumerate(tests):
             harness = Harness(browser, program, Path(scratch) / str(number), launch)
             harness.scratch.mkdir()
             try:
