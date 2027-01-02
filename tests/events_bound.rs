@@ -11,6 +11,7 @@ use katabatic::schedule::{
     ProbeCause, ProbeFailure, ProjectConfig, Record, RuntimeCheckResult, SettleNote, Settled,
     Source, Timer,
 };
+use katabatic::subject::Subject;
 
 /// Representative facts of an end that counts as `ending`.
 fn end_as(ending: Ending) -> ChildEnd {
@@ -257,7 +258,7 @@ impl Driver {
                 if trial {
                     self.tally.trials += 1;
                     actions.extend(self.core.handle(Event::ChildClaimed {
-                        issue: "1".into(),
+                        subject: Subject::Issue("1".into()),
                         child,
                         at,
                     }));
@@ -747,7 +748,7 @@ impl Edge {
             0 => {
                 if let Some(child) = self.random_child(true) {
                     self.send(Event::ChildClaimed {
-                        issue: "1".into(),
+                        subject: Subject::Issue("1".into()),
                         child,
                         at,
                     });

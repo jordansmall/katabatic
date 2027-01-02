@@ -12,6 +12,7 @@ use crate::description::Span;
 use crate::events::{self, rfc3339};
 use crate::report::launcher_text;
 use crate::requests::{Kind as RequestKind, Refusal, Request};
+use crate::subject::Subject;
 
 pub struct ProjectConfig {
     pub name: String,
@@ -545,7 +546,7 @@ pub enum Event {
     ChildClaimed {
         child: ChildId,
         at: Duration,
-        issue: String,
+        subject: Subject,
     },
     /// A Child reported a recover settle of `issue`; the core's own kind decides whether it is an
     /// outcome. The edge sends it just before `ChildEnded`, and also while the program is stopping.
@@ -2232,7 +2233,7 @@ impl Core {
             // The core already counted the Child when it emitted StartChild;
             // the edge's start time changes no count.
             Event::ChildStarted { .. } => Vec::new(),
-            Event::ChildClaimed { child, at, issue } => {
+            Event::ChildClaimed { child, at, subject } => {
                 if self.starting == Some(child) {
                     self.starting = None;
                 }
@@ -2241,7 +2242,8 @@ impl Core {
                     if c.ended_at.is_none_or(|ended| at <= ended) {
                         if c.claimed_at.is_none() {
                             c.claimed_at = Some(at);
-                            c.issue = Some(issue);
+                            // Only an issue enters the list Foreign, Stranded, held and late-merge facts read.
+                            c.issue = subject.issue().map(str::to_owned);
                         }
                         c.found_nothing = false;
                         if c.kind != Kind::Recover {
