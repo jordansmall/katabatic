@@ -1602,9 +1602,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   core sets; the wait is flat, undrawn. An asleep Project is asked when it
   wakes. No second check is asked for a Project while one runs. A check takes
   no Slot and not the starting turn. No check is asked from
-  `Event::StopStarting` until `Event::ResumeStarting` (see A Handoff). A new
-  configuration keeps a check already set, so a changed check interval applies
-  from the check after it.
+  `Event::StopStarting` until `Event::ResumeStarting` (see A Handoff); a
+  Project a new configuration enables during the stop is asked once at
+  `Event::ResumeStarting` instead, and one check interval after that, unless
+  its latest check passed, one still runs, or it is disabled again by then; an
+  asleep one is asked when it wakes. Production sends no new configuration
+  after startup; the rule is the core's own. A new configuration keeps a check
+  already set, so a changed check interval applies from the check after it.
 - A Box build is due only once the Project's latest check has passed: at start,
   the check comes first and the build after it passes, and a pass following a
   failure makes the build due at once.
