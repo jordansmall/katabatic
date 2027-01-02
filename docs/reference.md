@@ -943,6 +943,16 @@ produces. Katabatic's own version is masked as `VERSION` and each event's
 `id` as `ID` before comparing. A later surface adds a fixture directory and
 one such test.
 
+The rest of `tests/fixtures/` is not a Published surface, and no surface test
+compares output against it. `tests/fixtures/dashboard-api/` holds the
+Dashboard API's answers, which the Dashboard's tests write and the app's
+decoder tests read; `tests/fixtures/dashboard/` holds two `status.json` files,
+one with an unknown field and one with an unknown marker.
+`tests/fixtures/description.json` and
+`tests/fixtures/description-locations.json` are build descriptions, kept in
+step with the builder by a flake check, and `tests/fixtures/durations.json`
+holds the compact durations the app's wording test expects.
+
 ## The scheduling core
 
 `src/schedule.rs` decides when to probe a Project and when to start a Child.
@@ -4036,12 +4046,13 @@ unchanged. There is no time limit.
   Applied build <build>`, with the name escaped so it stays on one line, and
   exits 1, starting nothing and creating no state directory. Any other
   arguments print the usage and exit 2.
-- Checked first against the pinned spindrift (rev dda6afe, launcher 0.40.0):
-  `stats --json` runs in a directory that is not a checkout and needs no
-  Connector host or credentials. Run in an empty directory outside any git
-  checkout with an empty environment, it exits 0; it creates
-  `.spindrift/dispatch-records.db` there and warns on stderr that, without a
-  checkout, it cannot fill reverts or churn.
+- Checked first against spindrift's launcher (last checked against 0.40.2,
+  the version flake.lock pins, and 0.40.3): `stats --json` runs in a
+  directory that is not a checkout and needs no Connector host or credentials.
+  Run in an empty directory outside any git checkout with an empty
+  environment, it exits 0; it creates `.spindrift/dispatch-records.db` there
+  and warns on stderr that, without a checkout, it cannot fill reverts or
+  churn.
 
 #### The Dashboard
 
@@ -5078,7 +5089,9 @@ With no Applied-build link the start exits 0 without running anything, so
 installing the module before the first Apply is harmless. That exit is not
 retried: after the first Apply the operator starts the agent with
 `launchctl kickstart gui/$(id -u)/org.nix-community.home.katabatic`
-(otherwise it starts at the next login).
+(otherwise it starts at the next login). The gate is a shell guard and not a
+launchd condition because launchd has no start precondition, and `KeepAlive`
+`PathState` is ORed with `SuccessfulExit`, so it would not gate a start.
 
 Standalone home-manager, the shape the flake checks build, rewrites the
 arguments in the installed plist to
@@ -5131,9 +5144,6 @@ launchd. The operator tries logout and a crash on a real Mac.
 - Whether a stop signals only the job's process and not its process group.
 - How long launchd waits between its stop signal and a kill at logout,
   whether `ExitTimeOut` applies then, and whether a Child's abort fits in it.
-- That the start gate is a shell guard and not a launchd condition. launchd
-  has no start precondition, and `KeepAlive` `PathState` is ORed with
-  `SuccessfulExit`, so it would not gate a start.
 - That on macOS 26 and later a switch that changes the plist waits for the
   drain, which with `ExitTimeOut=0` lasts until every Child has finished, and
   then starts Katabatic again. This is read from home-manager's
