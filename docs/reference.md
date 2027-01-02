@@ -4021,8 +4021,9 @@ instance to read what happened after a crash.
   larger numbers as digits, and `slots` in lowercase as in any sentence. Below
   it is a strip of one card per Slot, either `free` or naming its Project, then
   `#<issue> · <kind> · <pass> · waiting on CI` of the Child holding it
-  (`claiming · <kind>` before the Child has claimed an issue, and no kind for a
-  Child an earlier Katabatic left behind). `<pass>` names the Pass in words
+  (a security Child's Security source, as in `dependabot · security`, in place of
+  `#<issue>`; `claiming · <kind>` before the Child has claimed an issue or a
+  source, and no kind for a Child an earlier Katabatic left behind). `<pass>` names the Pass in words
   from the phase of the Child's newest `box-started`:
   `initial pass` for `initial`, `fix pass N` for `fix-pass-N`, `resolving
   conflicts` for `conflict-resolve`, any other phase as reported. It is left
@@ -4091,7 +4092,8 @@ instance to read what happened after a crash.
   line is the card's link, to the Ledger with that Child open; with actions
   on, each also offers an abort, a glyph at the end of its run line (see
   below). Its line names the Project by its coloured dot, the
-  issue and kind (`claiming` and the kind before it has an issue), the Pass
+  issue and kind (the source, unlinked, for a security Child with no issue;
+  `claiming` and the kind before it has an issue or a source), the Pass
   or the build in the same words as its Slot card (a chip, absent where the
   Slot card names neither), `waiting on CI` while the Slot card says so,
   linking the CI run the event names, else its PR, and no link for a URL that
@@ -4243,7 +4245,8 @@ instance to read what happened after a crash.
   (no date, as it is always on the day the row is filed under; the start time
   on hover, with its day and month when the Child started on an earlier day
   than it ended), the Project, the issue and kind (`no claim` and the kind
-  when it has no issue),
+  when it has no issue; a security Child's source in place of `no claim`, and
+  after the kind ` · <note>` with its note),
   the outcome as the event gives it (its `reason` when it has no `outcome`),
   and the duration (`5s`, `23m`, `1h 52m`: seconds drop once minutes show)
   beside a bar against the longest shown. The outcome is green for `complete`
@@ -4431,7 +4434,9 @@ instance to read what happened after a crash.
   ended: complete`, and its Slot. As in History, a cell wraps its text rather
   than cutting it off, and below 40rem a row stacks its cells one to a line.
   The sentence names the Child by its number, linked as below, and the issue
-  as `#N` when the event has one. A `waiting-on-ci` event reads
+  as `#N` when the event has one (a security Child's event names its source
+  instead, as `Child 9 claimed dependabot` and `Child 9 (dependabot) started a
+  build Box`). A `waiting-on-ci` event reads
   `Child 3 (#212) began waiting on CI for its PR` when it names no run, and
   `Child 3 (#212) is waiting on CI run <run URL> for its PR` when it does (a
   later report means the run appeared or changed, not that the wait began);
@@ -4563,7 +4568,7 @@ instance to read what happened after a crash.
   every 5 seconds besides, since its logs change without the events. Its
   title is `Child <number> of <project>` and its heading adds when the Child
   started. Its `Child` section lists the Project (in its colour), Kind,
-  Issue, Slot, Outcome (in History's tone; `none yet: this Child is still
+  Issue, Source (only for a Child with a source), Slot, Outcome (in History's tone; `none yet: this Child is still
   running` while it has no end), Note, Why, Started and Ended (as `YYYY-MM-DD
   HH:MM` in the browser's own time zone, the exact time on hover; `unknown`
   for a time it has not or that does not read), Duration (in the same form
@@ -4625,8 +4630,8 @@ instance to read what happened after a crash.
   the page still answers `200`, draws the header, and says in place of the
   Child that it is not shown because the Dashboard did not answer.
 - `/api/v0/children/<id>` answers one Child's facts as JSON (the `Child`
-  schema of `/api/v0/openapi.json`): its number, Project, kind, issue, Slot,
-  note, why, start and end, the typed result (what happened, the verdict,
+  schema of `/api/v0/openapi.json`): its number, Project, kind, issue, source,
+  Slot, note, why, start and end, the typed result (what happened, the verdict,
   the outcome and the reason), the pull request and CI wait as numbers, its
   Project's Tracker from the status file (`null` when it names none), the
   Box image events, and each log's address, whether it is present, pruned or
