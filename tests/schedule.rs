@@ -14776,6 +14776,7 @@ fn demand_changed(project: &str, research: u64, work: u64, recover: u64) -> even
         research,
         work,
         recover,
+        security: 0,
     }
 }
 
@@ -14879,6 +14880,30 @@ fn a_repeated_reading_writes_no_demand_changed_and_a_different_one_writes_again(
     );
 }
 
+#[test]
+fn a_change_only_in_security_demand_writes_demand_changed_with_it() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));
+    let mut written_for = |at, security| {
+        let demand = Demand {
+            security,
+            ..demand_of(0, 0, 0)
+        };
+        demand_events(&core.handle(reading_of("alpha", at, demand)))
+    };
+
+    assert_eq!(written_for(secs(1), 0).len(), 1);
+    assert_eq!(
+        written_for(secs(2), 2),
+        vec![events::Event::DemandChanged {
+            project: "alpha".into(),
+            research: 0,
+            work: 0,
+            recover: 0,
+            security: 2,
+        }]
+    );
+    assert_eq!(written_for(secs(3), 2), vec![]);
+}
 #[test]
 fn a_stale_reading_still_writes_demand_changed_and_the_next_is_compared_with_it() {
     let (mut core, _) = core_at(config(2, vec![project("alpha")]), secs(0));

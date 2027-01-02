@@ -600,6 +600,7 @@ fn demand_changed(project: &str) -> Event {
         research: 0,
         work: 1,
         recover: 0,
+        security: 0,
     }
 }
 
@@ -609,7 +610,8 @@ fn box_started(project: &str) -> Event {
         slot: 1,
         child: 1,
         child_id: None,
-        issue: "1".into(),
+        issue: Some("1".into()),
+        source: None,
         phase: None,
         pass_log: None,
     }
@@ -621,7 +623,8 @@ fn child_claimed(project: &str) -> Event {
         slot: 1,
         child: 1,
         child_id: None,
-        issue: "1".into(),
+        issue: Some("1".into()),
+        source: None,
         record_id: None,
     }
 }
@@ -961,6 +964,7 @@ fn ended(
         child,
         child_id: Some(child_id(id)),
         issue: None,
+        source: None,
         exit: "exited".into(),
         code: Some(0),
         signal: None,

@@ -388,7 +388,7 @@ struct Live {
     child_id: Option<String>,
     stop: Stop,
     kind: Kind,
-    /// What it claimed, which a later Box event does not repeat. Only an issue is published as yet.
+    /// What it claimed, which a later Box event does not repeat.
     subject: Option<Subject>,
     started: SystemTime,
     claimed: Option<SystemTime>,
@@ -683,6 +683,7 @@ pub fn run(
                     project: record.project.clone(),
                     slot: handed.slot as u64,
                     issue: record.issue.clone(),
+                    source: record.source.clone(),
                     state: status::LeftoverState::AskedToStop,
                 },
                 record.build.clone(),
@@ -888,6 +889,7 @@ fn take_claim(record: &mut child_record::Record, child: &child::Released) {
     if let Some(claim) = &child.claim {
         record.claimed = true;
         record.issue = claim.subject.issue().map(str::to_owned);
+        record.source = claim.subject.source().map(str::to_owned);
     }
 }
 
@@ -2028,6 +2030,7 @@ impl Edge {
         if let Some(record) = &mut live.record {
             record.claimed = true;
             record.issue = subject.issue().map(str::to_owned);
+            record.source = subject.source().map(str::to_owned);
             if let Err(e) = child_record::write(&self.state_root, record) {
                 eprintln!(
                     "katabatic: cannot rewrite the record of Child {}: {e}",
@@ -2035,17 +2038,14 @@ impl Edge {
                 );
             }
         }
-        // No event names a Security source yet, so its claim publishes nothing.
-        let Subject::Issue(issue) = subject else {
-            return;
-        };
         let (child, child_id) = (live.child.0, live.child_id.clone());
         self.emit(&events::Event::ChildClaimed {
             project: project.to_string(),
             slot,
             child,
             child_id,
-            issue: issue.to_string(),
+            issue: subject.issue().map(str::to_owned),
+            source: subject.source().map(str::to_owned),
             record_id,
         });
         self.box_started(project, slot, Some(phase), pass_log);
@@ -2062,12 +2062,7 @@ impl Edge {
         let Some(live) = self.live.get(&(project.to_string(), slot)) else {
             return;
         };
-        let Some(issue) = live
-            .subject
-            .as_ref()
-            .and_then(Subject::issue)
-            .map(str::to_owned)
-        else {
+        let Some(subject) = live.subject.clone() else {
             return;
         };
         let (child, child_id) = (live.child.0, live.child_id.clone());
@@ -2076,7 +2071,8 @@ impl Edge {
             slot,
             child,
             child_id,
-            issue,
+            issue: subject.issue().map(str::to_owned),
+            source: subject.source().map(str::to_owned),
             phase,
             pass_log: pass_log.map(|p| p.to_string_lossy().into_owned()),
         });
@@ -2086,7 +2082,7 @@ impl Edge {
         if let Some(live) = self.live.get_mut(&(project.to_string(), slot)) {
             live.wait_reset = reset.clone();
         }
-        let Some((child, child_id, issue)) = self.claimed_child(project, slot) else {
+        let Some((child, child_id, subject)) = self.claimed_child(project, slot) else {
             return;
         };
         self.emit(&events::Event::WaitingOutALimit {
@@ -2094,7 +2090,8 @@ impl Edge {
             slot,
             child,
             child_id,
-            issue,
+            issue: subject.issue().map(str::to_owned),
+            source: subject.source().map(str::to_owned),
             reset,
         });
     }
@@ -2104,7 +2101,7 @@ impl Edge {
             .live
             .get_mut(&(project.to_string(), slot))
             .and_then(|live| live.wait_reset.take());
-        let Some((child, child_id, issue)) = self.claimed_child(project, slot) else {
+        let Some((child, child_id, subject)) = self.claimed_child(project, slot) else {
             return;
         };
         self.emit(&events::Event::WaitingOutALimitEnded {
@@ -2112,16 +2109,16 @@ impl Edge {
             slot,
             child,
             child_id,
-            issue,
+            issue: subject.issue().map(str::to_owned),
+            source: subject.source().map(str::to_owned),
             reset,
         });
     }
 
-    /// The number, identity and issue of the live Child in `slot`; one that has claimed nothing has no issue.
-    fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>, String)> {
+    /// The number, identity and claim of the live Child in `slot`; one that has claimed nothing has no claim.
+    fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>, Subject)> {
         let live = self.live.get(&(project.to_string(), slot))?;
-        let issue = live.subject.as_ref()?.issue()?.to_owned();
-        Some((live.child.0, live.child_id.clone(), issue))
+        Some((live.child.0, live.child_id.clone(), live.subject.clone()?))
     }
 
     /// What a Child reported that changes neither its claim nor its outcome.
@@ -2169,7 +2166,9 @@ impl Edge {
                 pr_url,
                 run_url,
             } => {
-                let Some((child, child_id, _)) = self.claimed_child(project, slot) else {
+                // `waiting-on-ci` names an issue only; a source claim publishes none.
+                let Some((child, child_id, Subject::Issue(_))) = self.claimed_child(project, slot)
+                else {
                     return;
                 };
                 self.emit(&events::Event::WaitingOnCi {
@@ -2741,6 +2740,7 @@ impl Edge {
                 .map_or(0, |d| d.as_secs()),
             claimed: false,
             issue: None,
+            source: None,
             log: stop.child_log()?.to_path_buf(),
             pin: build.pin.clone(),
             spindrift_version: build.spindrift_version.clone(),
@@ -3244,13 +3244,14 @@ impl Edge {
 }
 
 fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Event {
-    let (project, slot, child, child_id, child_log, issue) = (
+    let (project, slot, child, child_id, child_log, issue, source) = (
         record.project.clone(),
         record.slot,
         record.id,
         record.child_id.clone(),
         record.log.to_string_lossy().into_owned(),
         record.issue.clone(),
+        record.source.clone(),
     );
     match step {
         Leftover::Gone => events::Event::LeftoverChildGone {
@@ -3260,6 +3261,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             child_id,
             child_log,
             issue,
+            source,
         },
         Leftover::Asked => events::Event::LeftoverChildAskedToStop {
             project,
@@ -3268,6 +3270,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             child_id,
             child_log,
             issue,
+            source,
         },
         Leftover::Ended => events::Event::LeftoverChildEnded {
             project,
@@ -3276,6 +3279,7 @@ fn leftover_event(step: Leftover, record: &child_record::Record) -> events::Even
             child_id,
             child_log,
             issue,
+            source,
         },
     }
 }
@@ -3488,6 +3492,7 @@ fn end_event(child: u64, child_id: Option<String>, end: &child::End) -> events::
         child,
         child_id,
         issue: end.issue.clone(),
+        source: end.source.clone(),
         exit: exit.into(),
         code,
         signal,
@@ -3859,6 +3864,7 @@ mod tests {
             slot: 0,
             kind: child::Kind::Work,
             issue: None,
+            source: None,
             start: UNIX_EPOCH,
             claim: None,
             exit,
@@ -3978,6 +3984,19 @@ mod tests {
     }
 
     #[test]
+    fn a_security_childs_end_names_its_source_where_another_names_its_issue() {
+        let mut end = an_end(child::Exit::Exited {
+            code: Some(0),
+            signal: None,
+        });
+        end.source = Some("dependabot".into());
+        assert_eq!(
+            ended_as_json(&end),
+            r#"{"event":"child-ended","project":"demo","slot":0,"child":7,"source":"dependabot","exit":"exited","code":0,"childLog":"/state/demo/child.log","passLogs":[],"stoppedOnRequest":false}"#
+        );
+    }
+
+    #[test]
     fn a_settled_child_names_issue_outcome_note_why_pr_and_every_pass_log() {
         let mut end = an_end(child::Exit::Exited {
             code: Some(0),
@@ -4044,6 +4063,7 @@ mod tests {
             started_at: 1_700_000_000,
             claimed,
             issue: claimed.then(|| format!("issue-{id}")),
+            source: None,
             log: "/logs/child.log".into(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),
@@ -4052,6 +4072,19 @@ mod tests {
             crossing: None,
         };
         (PathBuf::from(format!("/state/child-{id}.json")), record)
+    }
+
+    #[test]
+    fn a_leftover_security_child_event_names_its_source() {
+        let (_, mut record) = leftover(5, "alpha", "security", 0, true);
+        record.issue = None;
+        record.source = Some("dependabot".into());
+
+        for step in [Leftover::Gone, Leftover::Asked, Leftover::Ended] {
+            let json = serde_json::to_value(leftover_event(step, &record)).unwrap();
+            assert_eq!(json["source"], "dependabot");
+            assert!(json.get("issue").is_none());
+        }
     }
 
     #[test]
@@ -4129,6 +4162,7 @@ mod tests {
                     child_id: None,
                     child_log: "child.log".into(),
                     issue: None,
+                    source: None,
                 },
             );
         }

@@ -144,6 +144,7 @@ fn child_ended_event(
         child,
         child_id: Some(child_id_of(child)),
         issue: None,
+        source: None,
         exit: "exited".into(),
         code: Some(0),
         signal: None,
@@ -168,7 +169,8 @@ fn box_started_event(project: &str, child: u64, pass_log: &str) -> Event {
         slot: 1,
         child,
         child_id: Some(child_id_of(child)),
-        issue: "9".into(),
+        issue: Some("9".into()),
+        source: None,
         phase: None,
         pass_log: Some(pass_log.into()),
     }
@@ -3009,6 +3011,7 @@ fn leftover_status(child: u64, project: &str, slot: u64, issue: Option<&str>) ->
         project: project.to_string(),
         slot,
         issue: issue.map(str::to_string),
+        source: None,
         state: LeftoverState::AskedToStop,
     }
 }
@@ -3222,7 +3225,8 @@ fn a_child_with_no_start_has_no_drill_in() {
             slot: 1,
             child: 1,
             child_id: Some(child_id_of(1)),
-            issue: "12".into(),
+            issue: Some("12".into()),
+            source: None,
             record_id: None,
         },
     )];
@@ -4199,6 +4203,7 @@ fn an_asked_to_stop_event_of_a_restarted_number_keeps_the_log_missing_not_pruned
                     child_id: Some(child_id_of(1)),
                     child_log: "/gone/child.log".into(),
                     issue: None,
+                    source: None,
                 },
             ),
         ],
@@ -4232,6 +4237,7 @@ fn an_asked_to_stop_freshens_the_log_time_of_a_child_started_long_ago() {
                     child_id: Some(child_id_of(1)),
                     child_log: "/gone/child.log".into(),
                     issue: None,
+                    source: None,
                 },
             ),
         ],
@@ -5030,6 +5036,7 @@ fn paging_the_history_neither_repeats_nor_skips_children_that_ended_together() {
             child_id: Some(child_id_of(u64::from(child))),
             child_log: format!("/logs/demo-{child}.log"),
             issue: Some((100 + child).to_string()),
+            source: None,
         };
         [started, (now - back, gone)]
     };
@@ -6961,6 +6968,7 @@ fn an_event_of_a_child_arrives_with_the_identity_it_was_written_with() {
                     child_id: Some(child_id_of(3)),
                     child_log: "/logs/a.log".into(),
                     issue: None,
+                    source: None,
                 },
             ),
         ],
@@ -8489,6 +8497,7 @@ fn the_child_resource_ends_a_child_a_leftover_ended_even_after_the_number_starts
                 child_id: Some(child_id_of(3)),
                 child_log: "/logs/a.log".into(),
                 issue: Some("12".into()),
+                source: None,
             },
         ),
     ];
@@ -8524,6 +8533,7 @@ fn the_child_resource_ends_a_child_a_leftover_is_gone_and_keeps_the_row_when_the
                     child_id: Some(child_id_of(4)),
                     child_log: "/logs/a.log".into(),
                     issue: None,
+                    source: None,
                 },
             ),
         ]
@@ -8563,6 +8573,7 @@ fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_a
                 child_id: Some(other.into()),
                 child_log: "/logs/other.log".into(),
                 issue: None,
+                source: None,
             },
         ),
         (
@@ -8574,6 +8585,7 @@ fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_a
                 child_id: Some(other.into()),
                 child_log: "/logs/other.log".into(),
                 issue: None,
+                source: None,
             },
         ),
         (
@@ -8585,6 +8597,7 @@ fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_a
                 child_id: Some(other.into()),
                 child_log: "/logs/other.log".into(),
                 issue: None,
+                source: None,
             },
         ),
         (
@@ -8596,6 +8609,7 @@ fn the_child_resource_is_not_ended_by_leftover_events_or_unstarted_children_of_a
                 child_id: Some(child_id_of(5)),
                 child_log: "/logs/a.log".into(),
                 issue: None,
+                source: None,
             },
         ),
         (

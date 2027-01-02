@@ -63,6 +63,7 @@ fn child_gone() -> Event {
         child_id: None,
         child_log: "/log".into(),
         issue: None,
+        source: None,
     }
 }
 
@@ -444,7 +445,8 @@ fn a_claimed_child_records_its_issue_record_and_when() {
                 slot: 2,
                 child: 7,
                 child_id: Some("child-a".into()),
-                issue: "#12".into(),
+                issue: Some("#12".into()),
+                source: None,
                 record_id: Some("rec-1".into()),
             },
         )
@@ -546,6 +548,7 @@ fn ended(child_id: Option<&str>) -> Event {
         child: 7,
         child_id: child_id.map(str::to_owned),
         issue: Some("#12".into()),
+        source: None,
         exit: "exited".into(),
         code: Some(0),
         signal: None,
@@ -702,7 +705,8 @@ fn box_started(pass_log: Option<&str>) -> Event {
         slot: 2,
         child: 7,
         child_id: Some("child-a".into()),
-        issue: "#12".into(),
+        issue: Some("#12".into()),
+        source: None,
         phase: None,
         pass_log: pass_log.map(str::to_owned),
     }
@@ -756,7 +760,8 @@ fn waiting(ended: bool) -> Event {
             slot: 2,
             child: 7,
             child_id: Some("child-a".into()),
-            issue: "#12".into(),
+            issue: Some("#12".into()),
+            source: None,
             reset: Some("5pm".into()),
         }
     } else {
@@ -765,7 +770,8 @@ fn waiting(ended: bool) -> Event {
             slot: 2,
             child: 7,
             child_id: Some("child-a".into()),
-            issue: "#12".into(),
+            issue: Some("#12".into()),
+            source: None,
             reset: Some("5pm".into()),
         }
     }
@@ -818,6 +824,7 @@ fn recover_child_ended(child_id: &str, recover: Option<&str>) -> Event {
         child: 9,
         child_id: Some(child_id.into()),
         issue,
+        source: None,
         exit,
         code: Some(0),
         signal: None,
@@ -988,6 +995,7 @@ fn ended_on(project: &str, child_id: &str, pr_url: Option<&str>) -> Event {
         child,
         child_id: Some(child_id.into()),
         issue: Some("#12".into()),
+        source: None,
         exit,
         code: None,
         signal: None,
@@ -1112,7 +1120,8 @@ fn replaying_every_kind_of_child_event_under_the_same_ids_leaves_the_rows_unchan
                     slot: 2,
                     child: 7,
                     child_id: Some("child-a".into()),
-                    issue: "#12".into(),
+                    issue: Some("#12".into()),
+                    source: None,
                     record_id: Some("rec-1".into()),
                 },
             ),
@@ -1176,6 +1185,7 @@ fn leftover(kind: &str, child_id: Option<&str>) -> Event {
             child_id,
             child_log,
             issue,
+            source: None,
         },
         "asked" => Event::LeftoverChildAskedToStop {
             project,
@@ -1184,6 +1194,7 @@ fn leftover(kind: &str, child_id: Option<&str>) -> Event {
             child_id,
             child_log,
             issue,
+            source: None,
         },
         _ => Event::LeftoverChildEnded {
             project,
@@ -1192,6 +1203,7 @@ fn leftover(kind: &str, child_id: Option<&str>) -> Event {
             child_id,
             child_log,
             issue,
+            source: None,
         },
     }
 }
@@ -1739,6 +1751,7 @@ fn removal_is_followed_by_a_vacuum_that_shrinks_the_database_file() {
             child_id: None,
             child_log: "x".repeat(2000),
             issue: None,
+            source: None,
         };
         writer
             .write_as(&format!("old{n:04}"), days_before(today, 100), &event)
@@ -1847,6 +1860,7 @@ fn a_childs_row_still_names_its_logs_after_log_removal_has_deleted_them() {
         slot: 2,
         child: 7,
         child_id: Some("child-a".into()),
+        source: None,
         issue: None,
         exit: "exited".into(),
         code: Some(0),
@@ -2049,7 +2063,8 @@ fn one_event_of_every_kind_that_affects_a_child_fills_every_column_of_its_row() 
             slot: 2,
             child: 7,
             child_id: Some("child-a".into()),
-            issue: "#12".into(),
+            issue: Some("#12".into()),
+            source: None,
             record_id: Some("rec-1".into()),
         },
     );

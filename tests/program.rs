@@ -2004,7 +2004,7 @@ fn a_child_started_at_the_claim_before_it_takes_the_next_issue() {
 }
 
 #[test]
-fn a_child_that_claims_a_security_source_passes_the_starting_turn_and_publishes_nothing_for_it() {
+fn a_child_that_claims_a_security_source_passes_the_starting_turn_and_publishes_the_source() {
     let claim = r#"{"v":1,"event":"box","chore":"audit","key_kind":"security","phase":"initial"}"#;
     let bound = Duration::from_secs(20);
     let mut run = Build {
@@ -2027,8 +2027,12 @@ fn a_child_that_claims_a_security_source_passes_the_starting_turn_and_publishes_
     // Far below the turn bound: only the claim, not the bound's expiry, freed the turn.
     assert!(began.elapsed() < bound / 2, "{:?}", began.elapsed());
 
-    assert!(run.events_named("child-claimed").is_empty());
-    assert!(run.events_named("box-started").is_empty());
+    for name in ["child-claimed", "box-started"] {
+        let events = run.events_named(name);
+        assert_eq!(events.len(), 1, "{name}: {events:?}");
+        assert_eq!(events[0]["source"], "audit", "{name}");
+        assert!(events[0].get("issue").is_none(), "{name}");
+    }
     fs::write(run.release_path(), "").unwrap();
 }
 

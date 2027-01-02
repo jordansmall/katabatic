@@ -13,4 +13,11 @@ impl Subject {
             Subject::Source(_) => None,
         }
     }
+
+    pub fn source(&self) -> Option<&str> {
+        match self {
+            Subject::Issue(_) => None,
+            Subject::Source(source) => Some(source),
+        }
+    }
 }

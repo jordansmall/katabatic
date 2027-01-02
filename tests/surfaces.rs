@@ -289,6 +289,7 @@ fn sample_status() -> Status {
             project: s("demo"),
             slot: 2,
             issue: some("17"),
+            source: None,
             state: LeftoverState::AskedToStop,
         }],
         projects: vec![

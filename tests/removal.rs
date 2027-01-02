@@ -143,6 +143,7 @@ fn the_log_of_a_running_child_is_kept_however_old() {
             started_at: 1_700_000_000,
             claimed: false,
             issue: None,
+            source: None,
             log: live.clone(),
             pin: "abc123".into(),
             spindrift_version: "1.2.3".into(),

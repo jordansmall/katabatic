@@ -628,6 +628,7 @@ fn a_child_released_while_waiting_reports_the_waits_end_after_its_crossing_is_wr
         started_at: 0,
         claimed: true,
         issue: None,
+        source: None,
         log: released.child_log.clone(),
         pin: String::new(),
         spindrift_version: String::new(),

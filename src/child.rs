@@ -877,6 +877,9 @@ impl Watch {
             issue: claim
                 .as_ref()
                 .and_then(|c| c.subject.issue().map(str::to_owned)),
+            source: claim
+                .as_ref()
+                .and_then(|c| c.subject.source().map(str::to_owned)),
             start: self.start,
             claim: claim.as_ref().map(|c| c.at),
             exit,
@@ -972,6 +975,8 @@ pub struct End {
     pub kind: Kind,
     /// Known only when the Child claimed one.
     pub issue: Option<String>,
+    /// Known only when the Child claimed a Security source, which names no issue.
+    pub source: Option<String>,
     pub start: SystemTime,
     pub claim: Option<SystemTime>,
     pub exit: Exit,
