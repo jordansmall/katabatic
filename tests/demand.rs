@@ -6,7 +6,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use katabatic::demand::{AskForDemand, BlockerState, Cause, Held, LauncherError, Reading};
+use katabatic::demand::{
+    AskForDemand, BlockerState, Cause, Held, LauncherError, Reading, SecuritySource, SecurityState,
+};
 use katabatic::errand::{Errand, Errands, Read, Replacement};
 use katabatic::launch::{Host, Project, Report, read_credentials};
 use katabatic::schedule::{InProgress, Kind, StateDirectory};
@@ -122,6 +124,7 @@ fn counts(work: u64, research: u64, recover: u64) -> Reading {
         ]),
         held: vec![],
         held_on_route: 0,
+        security: vec![],
     }
 }
 
@@ -271,6 +274,84 @@ fn held_issues_are_reported_with_their_blocker_and_the_blockers_state() {
 }
 
 #[test]
+fn security_sources_are_read_and_only_the_due_ones_are_demand() {
+    let mut fx = Fixture::new("security-sources");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":3},"research":{"ready":2},"recover":{"ready":1},"security":[{"name":"osv","due":true},{"name":"audit","due":true},{"name":"scan","due":false,"next_due":"2026-01-01T15:00:00Z"},{"name":"feed","due":false,"unreadable":true,"reason":"feed unreachable"}]},"error":null}"#,
+    );
+    let Reading::Counts {
+        work,
+        research,
+        recover,
+        security,
+        ..
+    } = fx.probe()
+    else {
+        panic!("expected Counts");
+    };
+    assert_eq!((work, research, recover), (3, 2, 1));
+    assert_eq!(
+        security,
+        vec![
+            SecuritySource {
+                name: "osv".into(),
+                state: SecurityState::Due,
+            },
+            SecuritySource {
+                name: "audit".into(),
+                state: SecurityState::Due,
+            },
+            SecuritySource {
+                name: "scan".into(),
+                state: SecurityState::NotDue {
+                    next_due: Some(UNIX_EPOCH + Duration::from_secs(1_767_279_600)),
+                },
+            },
+            SecuritySource {
+                name: "feed".into(),
+                state: SecurityState::Unreadable {
+                    reason: Some("feed unreachable".into()),
+                },
+            },
+        ]
+    );
+    assert_eq!(security.iter().filter(|s| s.is_due()).count(), 2);
+}
+
+#[test]
+fn an_answer_with_no_security_section_reads_as_no_security_sources() {
+    let mut fx = Fixture::new("security-absent");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":0},"recover":{"ready":0}},"error":null}"#,
+    );
+    assert_eq!(fx.probe(), counts(1, 0, 0));
+}
+
+#[test]
+fn a_not_due_source_with_no_instant_decodes_and_is_not_demand() {
+    let mut fx = Fixture::new("security-tip-move");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0},"security":[{"name":"scan","due":false,"note":"new field"},{"name":"osv","due":false,"next_due":"2026-01-01T15:00:00.000000001Z"},{"name":"odd","due":false,"next_due":"on_tip_move"}]},"error":null}"#,
+    );
+    let Reading::Counts { security, .. } = fx.probe() else {
+        panic!("expected Counts");
+    };
+    let at = Some(UNIX_EPOCH + Duration::from_secs(1_767_279_600));
+    assert_eq!(
+        security.iter().map(|s| s.state.clone()).collect::<Vec<_>>(),
+        vec![
+            SecurityState::NotDue { next_due: None },
+            SecurityState::NotDue { next_due: at },
+            SecurityState::NotDue { next_due: None },
+        ]
+    );
+    assert!(security.iter().all(|s| !s.is_due()));
+}
+
+#[test]
 fn a_full_record_yields_its_counts_and_lists_in_one_reading() {
     let mut fx = Fixture::new("full-record");
     fx.set_var(
@@ -317,6 +398,7 @@ fn a_full_record_yields_its_counts_and_lists_in_one_reading() {
                 },
             ],
             held_on_route: 4,
+            security: vec![],
         }
     );
 }
@@ -641,5 +723,42 @@ fn reading_a_hold_answers_could_not_ask_with_no_output() {
             },
             output: None,
         })
+    );
+}
+
+#[test]
+fn a_null_security_section_reads_as_no_security_sources() {
+    let mut fx = Fixture::new("security-null");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":2},"recover":{"ready":3},"security":null},"error":null}"#,
+    );
+    assert_eq!(fx.probe(), counts(1, 2, 3));
+}
+
+#[test]
+fn a_security_entry_that_does_not_decode_is_skipped_and_the_rest_is_read() {
+    let mut fx = Fixture::new("security-nameless");
+    fx.set_var(
+        "STAND_IN_STDOUT",
+        r#"{"v":1,"kinds":{"work":{"ready":1},"research":{"ready":2},"recover":{"ready":3},"security":[{"due":true},{"name":"osv","due":true}]},"error":null}"#,
+    );
+    let Reading::Counts {
+        work,
+        research,
+        recover,
+        security,
+        ..
+    } = fx.probe()
+    else {
+        panic!("expected Counts");
+    };
+    assert_eq!((work, research, recover), (1, 2, 3));
+    assert_eq!(
+        security,
+        vec![SecuritySource {
+            name: "osv".into(),
+            state: SecurityState::Due,
+        }]
     );
 }
