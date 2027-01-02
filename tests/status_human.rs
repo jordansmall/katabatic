@@ -232,3 +232,30 @@ fn a_pause_this_build_could_not_fully_read_shows_only_its_end() {
         "{text}"
     );
 }
+
+#[test]
+fn a_security_childs_slot_line_shows_its_kind_and_source() {
+    let mut document = fixture();
+    document["children"][1]["kind"] = json!("security");
+    document["children"][1]["issue"] = Value::Null;
+    document["children"][1]["source"] = json!("osv");
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l.starts_with("  Slot 1  busy  demo  Child 8 (security, source osv,")),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_demand_map_with_security_shows_its_count_between_research_and_work() {
+    let mut document = fixture();
+    document["projects"][0]["demand"]["security"] =
+        json!({"count": 3, "asked": "2026-01-02T03:04:00Z", "failed": false});
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    assert!(
+        text.lines()
+            .any(|l| l == "    Demand: recover 0, research 2, security 3, work 5"),
+        "{text}"
+    );
+}

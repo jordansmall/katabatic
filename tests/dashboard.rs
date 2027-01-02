@@ -2996,6 +2996,7 @@ fn child_status(
         slot,
         kind: kind.to_string(),
         issue: issue.map(str::to_string),
+        source: None,
         started: "2026-01-02T03:00:00Z".to_string(),
         claimed: issue.map(|_| "2026-01-02T03:01:00Z".to_string()),
         pin: "0123456789abcdef0123456789abcdef01234567".to_string(),

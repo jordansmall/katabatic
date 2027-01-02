@@ -213,6 +213,7 @@ fn slot_row(slot: &Slot, children: &[Child], leftovers: &[Leftover]) -> String {
                     [
                         Some(&c.kind).filter(|kind| !kind.is_empty()).cloned(),
                         c.issue.as_ref().map(|issue| format!("issue {issue}")),
+                        c.source.as_ref().map(|source| format!("source {source}")),
                         c.waiting
                             .as_ref()
                             .map(|_| "waiting out a limit".to_string()),

@@ -4161,6 +4161,7 @@ fn child_of(core: &mut Core, kind: Kind) -> ChildId {
         Kind::Security => demand.security = 1,
         Kind::Research => demand.research = 1,
         Kind::Work => demand.work = 1,
+        Kind::Unknown => unreachable!("no Demand starts a Child of a kind it does not know"),
     }
     let actions = core.handle(reading_of("alpha", secs(1), demand));
     let child = started(&actions)[0];
@@ -8095,6 +8096,21 @@ fn a_handed_childs_failure_is_counted_for_its_project_and_its_exit_frees_the_slo
     let status = core.status("alpha").unwrap();
     assert_eq!(status.running, 0);
     assert_eq!(status.failures, 1);
+}
+#[test]
+fn a_handed_child_of_an_unknown_kind_holds_its_slot_and_its_failure_is_not_counted() {
+    let (mut core, _) = core_handed(
+        config(2, vec![project("alpha")]),
+        secs(0),
+        vec![handed(4, "alpha", Kind::Unknown, 1, true)],
+    );
+    assert_eq!(core.status("alpha").unwrap().running, 1);
+
+    ends(&mut core, ChildId(4), Ending::Failed, secs(1));
+
+    let status = core.status("alpha").unwrap();
+    assert_eq!(status.running, 0);
+    assert_eq!(status.failures, 0);
 }
 
 #[test]
