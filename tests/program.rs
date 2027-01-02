@@ -2004,6 +2004,35 @@ fn a_child_started_at_the_claim_before_it_takes_the_next_issue() {
 }
 
 #[test]
+fn a_child_that_claims_a_security_source_passes_the_starting_turn_and_publishes_nothing_for_it() {
+    let claim = r#"{"v":1,"event":"box","chore":"audit","key_kind":"security","phase":"initial"}"#;
+    let bound = Duration::from_secs(20);
+    let mut run = Build {
+        pool: 2,
+        work_demand: 2,
+        turn_bound: bound.as_secs(),
+        dispatch_runs: Some(json!([
+            {
+                "STAND_IN_REPORT": format!("{claim}\n"),
+                "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            },
+            { "STAND_IN_WAIT_FOR": "@ROOT@/release" },
+        ])),
+        ..Build::default()
+    }
+    .start("source-claim-passes-turn");
+
+    let began = Instant::now();
+    run.wait_for("the second Child", |log| count(log, "start dispatch") >= 2);
+    // Far below the turn bound: only the claim, not the bound's expiry, freed the turn.
+    assert!(began.elapsed() < bound / 2, "{:?}", began.elapsed());
+
+    assert!(run.events_named("child-claimed").is_empty());
+    assert!(run.events_named("box-started").is_empty());
+    fs::write(run.release_path(), "").unwrap();
+}
+
+#[test]
 fn a_probe_slower_than_the_turn_bound_does_not_cost_the_first_child_its_turn() {
     let bound = Duration::from_secs(1);
     let mut run = Build {

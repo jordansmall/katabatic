@@ -388,8 +388,8 @@ struct Live {
     child_id: Option<String>,
     stop: Stop,
     kind: Kind,
-    /// The issue it claimed, which a later Box event does not repeat.
-    issue: Option<String>,
+    /// What it claimed, which a later Box event does not repeat. Only an issue is published as yet.
+    subject: Option<Subject>,
     started: SystemTime,
     claimed: Option<SystemTime>,
     /// The reset the open wait began with; `None` when not waiting or none was reported.
@@ -1780,10 +1780,8 @@ impl Edge {
         for (record, released, minted) in crossed {
             let kind = kind_from_name(&record.kind);
             let claim = released.claim.as_ref().map(|c| c.at);
-            let issue = released
-                .claim
-                .as_ref()
-                .and_then(|c| c.subject.issue().map(str::to_owned));
+            let subject = released.claim.as_ref().map(|c| c.subject.clone());
+            let issue = subject.as_ref().and_then(Subject::issue).map(str::to_owned);
             let waiting = released.waiting;
             let launch = Child {
                 slot: record.slot,
@@ -1841,7 +1839,7 @@ impl Edge {
                     child_id: record.child_id.clone(),
                     stop,
                     kind,
-                    issue: record.issue.clone(),
+                    subject,
                     started,
                     claimed: claim,
                     wait_reset: None,
@@ -1944,15 +1942,11 @@ impl Edge {
                 pass_log,
                 ..
             }) => {
-                // A Security source's claim is not routed yet.
-                let Subject::Issue(issue) = subject else {
-                    return told;
-                };
                 self.claim_made(&project, slot, at);
                 self.claimed(
                     &project,
                     slot,
-                    &issue,
+                    &subject,
                     phase,
                     record_id,
                     pass_log.as_deref(),
@@ -2021,7 +2015,7 @@ impl Edge {
         &mut self,
         project: &str,
         slot: u32,
-        issue: &str,
+        subject: &Subject,
         phase: String,
         record_id: Option<String>,
         pass_log: Option<&Path>,
@@ -2029,10 +2023,10 @@ impl Edge {
         let Some(live) = self.live.get_mut(&(project.to_string(), slot)) else {
             return;
         };
-        live.issue = Some(issue.to_string());
+        live.subject = Some(subject.clone());
         if let Some(record) = &mut live.record {
             record.claimed = true;
-            record.issue = Some(issue.to_string());
+            record.issue = subject.issue().map(str::to_owned);
             if let Err(e) = child_record::write(&self.state_root, record) {
                 eprintln!(
                     "katabatic: cannot rewrite the record of Child {}: {e}",
@@ -2040,6 +2034,10 @@ impl Edge {
                 );
             }
         }
+        // No event names a Security source yet, so its claim publishes nothing.
+        let Subject::Issue(issue) = subject else {
+            return;
+        };
         let (child, child_id) = (live.child.0, live.child_id.clone());
         self.emit(&events::Event::ChildClaimed {
             project: project.to_string(),
@@ -2063,7 +2061,12 @@ impl Edge {
         let Some(live) = self.live.get(&(project.to_string(), slot)) else {
             return;
         };
-        let Some(issue) = live.issue.clone() else {
+        let Some(issue) = live
+            .subject
+            .as_ref()
+            .and_then(Subject::issue)
+            .map(str::to_owned)
+        else {
             return;
         };
         let (child, child_id) = (live.child.0, live.child_id.clone());
@@ -2116,7 +2119,8 @@ impl Edge {
     /// The number, identity and issue of the live Child in `slot`; one that has claimed nothing has no issue.
     fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>, String)> {
         let live = self.live.get(&(project.to_string(), slot))?;
-        Some((live.child.0, live.child_id.clone(), live.issue.clone()?))
+        let issue = live.subject.as_ref()?.issue()?.to_owned();
+        Some((live.child.0, live.child_id.clone(), issue))
     }
 
     /// What a Child reported that changes neither its claim nor its outcome.
@@ -2301,25 +2305,17 @@ impl Edge {
                 pass_log,
                 ..
             } => {
-                // A Security source's claim is not routed yet.
-                let Subject::Issue(issue) = subject else {
-                    return Vec::new();
-                };
                 self.claim_made(&project, slot, claimed_at);
                 self.claimed(
                     &project,
                     slot,
-                    &issue,
+                    &subject,
                     phase,
                     record_id,
                     pass_log.as_deref(),
                 );
                 id(self, &project, slot)
-                    .map(|child| Event::ChildClaimed {
-                        child,
-                        at,
-                        subject: Subject::Issue(issue.clone()),
-                    })
+                    .map(|child| Event::ChildClaimed { child, at, subject })
                     .into_iter()
                     .collect()
             }
@@ -2690,7 +2686,7 @@ impl Edge {
                     child_id: Some(child_id),
                     stop,
                     kind,
-                    issue: None,
+                    subject: None,
                     started,
                     claimed: None,
                     wait_reset: None,
@@ -2984,7 +2980,11 @@ impl Edge {
                         project: project.clone(),
                         slot: u64::from(*slot),
                         kind: live.kind.name().into(),
-                        issue: live.issue.clone(),
+                        issue: live
+                            .subject
+                            .as_ref()
+                            .and_then(Subject::issue)
+                            .map(str::to_owned),
                         started: rfc(live.started),
                         claimed: live.claimed.map(rfc),
                         pin: build.pin.clone(),
@@ -3604,7 +3604,7 @@ mod tests {
             child_id: child_id.map(String::from),
             stop: Stop::default(),
             kind: Kind::Work,
-            issue: None,
+            subject: None,
             started: SystemTime::UNIX_EPOCH,
             claimed: None,
             wait_reset: None,
