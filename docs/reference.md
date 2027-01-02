@@ -901,9 +901,10 @@ package, whose `version` the Preact advisories workflow reads, and
 build uses.
 
 Each Published surface has a directory of committed fixtures under
-`tests/fixtures/`; `tests/fixtures/events-database/` holds `events_v1.txt` and
-`children_v1.txt`, text dumps of what the Events database's `events_v1` and
-`children_v1` views return for a history with one event of every shape, and
+`tests/fixtures/`; `tests/fixtures/events-database/` holds `events_v1.txt`,
+`children_v1.txt` and `children_v2.txt`, text dumps of what the Events
+database's `events_v1`, `children_v1` and `children_v2` views return for a
+history with one event of every shape, and
 `tests/fixtures/status/` holds the status file, `status.json`, produced the
 same way; `tests/fixtures/status-command/` holds the `status.json` that
 `katabatic status --json` prints, produced by the real writer and the real
@@ -2021,9 +2022,9 @@ katabatic.lib.mkConfiguration {
 | `runtimeCheck.timeLimit` | The time limit on a Runtime check, in seconds. A positive integer, default 120 (2 minutes). |
 | `logRemoval.enable`      | Whether Katabatic removes old logs from its Projects' state directories (see [Removing old files](#removing-old-files)). A bool, default `false`. |
 | `logRemoval.days`        | How old a log must be before it is removed, in days. A positive integer, default 60. |
-| `eventsRemoval.enable`   | Whether Katabatic removes old events from the Events database (`events_v1`; the Children in `children_v1` they described stay). A bool, default `false`. |
+| `eventsRemoval.enable`   | Whether Katabatic removes old events from the Events database (`events_v1`; the Children in `children_v1` and `children_v2` they described stay). A bool, default `false`. |
 | `eventsRemoval.days`     | How old an event must be before it is removed, in days. A positive integer, default 120. |
-| `childrenRemoval.enable` | Whether Katabatic removes Children that ended long ago from the Events database (`children_v1`; their events stay until `eventsRemoval` removes them, and their log files until `logRemoval` does). A bool, default `false`. |
+| `childrenRemoval.enable` | Whether Katabatic removes Children that ended long ago from the Events database (`children_v1` and `children_v2`; their events stay until `eventsRemoval` removes them, and their log files until `logRemoval` does). A bool, default `false`. |
 | `childrenRemoval.days`   | How long ago a Child must have ended before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
 | `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Every Project is asleep outside it: nothing is started, probed, swept or built for it, though Children already running finish (see Asleep Projects). An empty list is always awake. A span is read against the local wall clock in `timeZone`, so a daylight-saving change shifts it in elapsed time, not in clock time. |
@@ -2854,8 +2855,10 @@ are close-on-exec, so none survives a Handoff.
   root>/events/*.jsonl` reads them. A build earlier than this one, started
   again by Apply, records events as files and not in the database, which
   leaves a gap in it.
-- The published surface is the two views `events_v1` and `children_v1`, and a
-  reader uses nothing else. The columns of `events_v1` are:
+- The published surface is the views `events_v1`, `children_v1` and
+  `children_v2`, and a reader uses nothing else. `children_v2` is
+  `children_v1` with `source` added, and `children_v1` stays as it was. The
+  columns of `events_v1` are:
 
   | Column | Meaning |
   | ------ | ------- |
@@ -2888,6 +2891,13 @@ are close-on-exec, so none survives a Handoff.
   | `limit_waits` | how many times it began Waiting out a limit |
   | `adopted` | 0 or 1; 1 for a Child taken up across the upgrade with no identity in its record, whose row is made from that record by `child-adopted` |
   | `ended_by` | null while running. `katabatic` when its own Katabatic saw it end. `leftover` when a later Katabatic dealt with it after an unclean end; `ended_at` is then the time it was dealt with |
+
+- `children_v2` has the same rows and the columns of `children_v1`, in the same
+  order, then one more:
+
+  | Column | Meaning |
+  | ------ | ------- |
+  | `source` | the Security source a `security` Child claimed, as in its `child-claimed` event; null for every other kind, and for a `security` Child that has not claimed |
 
 - A row outlives its events and its logs: removing events or log files leaves
   it, and `child_log` and `pass_logs` go on naming files that may be gone.
@@ -2923,8 +2933,10 @@ are close-on-exec, so none survives a Handoff.
 - The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
   database up to date at open, in one transaction that also redefines
-  `events_v1` and `children_v1`, so each view keeps its columns and, apart from `children_v1.pr_url` now
-  also giving the pull request a Child waited on CI for, their meanings.
+  `events_v1`, `children_v1` and `children_v2`, so each view keeps its columns
+  and, apart from `pr_url` now also giving the pull request a Child waited on
+  CI for, their meanings. A `_v1` never changes its columns, so a new column
+  comes in a `_v2` beside it, as `children_v2` did for `source`.
 - An event whose `id` is already present is not inserted again.
 - Each event, with its Child row update, joins a queue in memory, and the
   whole queue is written in order, in one transaction, on each event; it is
@@ -2960,8 +2972,9 @@ are close-on-exec, so none survives a Handoff.
   20'`.
 - `tests/fixtures/events-database/events_v1.txt` and `children_v1.txt` are
   text dumps of what `events_v1` and `children_v1` return after the fixture
-  history is written, produced by the real writer; `events_v1` shows each
-  `id` as `ID`, since it is random, and `children_v1` is ordered by `id`. The
+  history is written, produced by the real writer, and `children_v2.txt` is the
+  same for `children_v2`; `events_v1` shows each
+  `id` as `ID`, since it is random, and the children views are ordered by `id`. The
   surfaces test reads only the views.
 
 #### Removing old files
@@ -2981,7 +2994,7 @@ are never removed.
   is removed.
 - Events database removal deletes, from `events_v1`, the events whose `at` is
   more than `eventsRemoval.days` old (with `eventsRemoval` enabled), and, from
-  `children_v1`, the Children that ended more than `childrenRemoval.days` ago
+  `children_v1` and `children_v2`, the Children that ended more than `childrenRemoval.days` ago
   (with `childrenRemoval` enabled). A running Child, and a Child that never
   started, which has no end to compare, are never removed. Each setting removes
   only its own view's rows: a Child outlives its events, and an event outlives
@@ -4025,7 +4038,7 @@ instance to read what happened after a crash.
   the reader to that card, scrolling it until its top is at the window's top
   and focusing the open logs, with a glide, or a jump under reduced motion.
   A live Child's identity
-  is found in `children_v1`, as the newest running row of the card's Project,
+  is found in `children_v2`, as the newest running row of the card's Project,
   number and Slot, since the status file carries none; a leftover's is found
   there too, as the newest running row of its Project and number that no live
   Child holds. A Child with no running row (the database unavailable, or
@@ -4034,7 +4047,7 @@ instance to read what happened after a crash.
   unopenable or without its views, Running says why after its cards. A Slot
   with no identity, or whose identity holds a character outside
   `A-Za-z0-9-._~:`, is not linked.
-  Below that, Last 24 hours, worked out from `children_v1` and `events_v1`,
+  Below that, Last 24 hours, worked out from `children_v2` and `events_v1`,
   shows 48 half-hour bars: the 47 most recent whole
   UTC half hours and the current one, measured over the time so far. Each
   bar is stacked by Project in its colour, softened toward the card, on a
@@ -4205,7 +4218,7 @@ instance to read what happened after a crash.
   Last 24 hours and History still show (each explains an Events database it
   cannot read in its own place, as below).
   History, below them, lists the Children that have finished, read from
-  the Events database (`children_v1`): newest finished first, ties in start
+  the Events database (`children_v2`): newest finished first, ties in start
   order, a page of 100 by default (paged as below), grouped by the day each
   Child finished, under Today, Yesterday and then the weekday with day and
   month. A leftover-closed Child sits at its reconciled end (when it was
@@ -4515,7 +4528,7 @@ instance to read what happened after a crash.
   otherwise with a read-only `-shm`, which reads a live writer's committed rows
   without touching its files. Opening it creates and changes no file; a `-wal`
   with no `-shm` beside it (left by a crash) counts as unopenable. It reads only
-  `events_v1` and `children_v1`: a Child's page, the `/events` feed and the
+  `events_v1` and `children_v2`: a Child's page, the `/events` feed and the
   Ledger's History, Running and Last 24 hours come from it. It holds no state
   and writes nothing, never starts, stops or schedules anything, never calls the
   stats passthrough, and shows no cost.
@@ -4523,7 +4536,7 @@ instance to read what happened after a crash.
   Child's page, `/child/<childId>`, from the `childId` the event itself
   carries. An event without a plain `childId` has its Child as plain text, and
   a `child-not-started` event is never linked, as that Child has no start.
-- `/child/<id>`, with `<id>` the Child's identity (`children_v1.id`, the
+- `/child/<id>`, with `<id>` the Child's identity (`children_v2.id`, the
   `childId` of its events), is the app's page, like `/events`: drawn from
   Panels registered by name, from the Live view and the Child's facts
   (`GET /api/v0/children/<id>`, below), both served inside the page so the
@@ -4614,7 +4627,7 @@ instance to read what happened after a crash.
   `versions.history`, whatever the query, and carries for each running Child a
   `peek`, the last three lines of its Child log, or `null`.
 - `/log<path>` serves a log file only when the Events database names it,
-  read through the read model: a `children_v1` row's Child log or Pass logs,
+  read through the read model: a `children_v2` row's Child log or Pass logs,
   or an `events_v1` event's `childLog`, `passLog`, `passLogs` or `output`
   (such as a Box build's or a sweep's output). No Events file is read to
   decide. With the database missing or unavailable no log is served: the
