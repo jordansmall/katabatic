@@ -7698,6 +7698,28 @@ fn the_live_resource_gives_each_running_childs_peek_as_the_card_shows_it() {
     assert!(live["children"][1]["peek"].is_null(), "{live}");
 }
 
+#[test]
+fn the_live_resource_gives_no_peek_for_a_blank_child_log() {
+    let path = scratch("api-live-blank-peek").join("child.log");
+    for log in [&b"\n"[..], b"\n\n", b"  \n\n"] {
+        fs::write(&path, log).unwrap();
+        let status = Status {
+            children: vec![child_status(1, "demo", 0, "work", Some("10"))],
+            ..status_with(1, vec![busy_slot(0, "demo", 1)])
+        };
+        let live = api_live_of(
+            &status,
+            &[(
+                &rfc3339_ago(600),
+                with_child_log(child_started("demo", 0, 1, "work"), path.to_str().unwrap()),
+            )],
+        );
+
+        assert_eq!(live["children"][0]["id"], child_id_of(1), "{live}");
+        assert!(live["children"][0]["peek"].is_null(), "{live}");
+    }
+}
+
 /// The Live resource's answer for the status file at `file`, copied into a scratch State root.
 fn api_live_of_status_file(file: &Path) -> serde_json::Value {
     let root = scratch("api-live-status-file");
