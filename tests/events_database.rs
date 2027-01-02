@@ -461,6 +461,125 @@ fn a_claimed_child_records_its_issue_record_and_when() {
     let _ = fs::remove_dir_all(&root);
 }
 
+/// One column of one Child's `children_v2` row, read the way a reader would.
+fn child_v2<T: rusqlite::types::FromSql>(root: &Path, id: &str, column: &str) -> T {
+    read_only(root)
+        .query_row(
+            &format!("SELECT {column} FROM children_v2 WHERE id = ?1"),
+            [id],
+            |r| r.get(0),
+        )
+        .unwrap()
+}
+
+#[test]
+fn a_claimed_security_child_publishes_its_source_in_children_v2() {
+    let root = scratch("child-claimed-source");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as(
+            "e2",
+            after(3),
+            &Event::ChildClaimed {
+                project: "alpha".into(),
+                slot: 2,
+                child: 7,
+                child_id: Some("child-a".into()),
+                issue: None,
+                source: Some("advisory".into()),
+                record_id: Some("rec-1".into()),
+            },
+        )
+        .unwrap();
+
+    assert_eq!(
+        child_v2::<Option<String>>(&root, "child-a", "source").as_deref(),
+        Some("advisory")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn children_v2_is_children_v1_plus_source_last_and_null_for_other_kinds() {
+    let root = scratch("children-v2-shape");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    let db = read_only(&root);
+    let columns = |view: &str| -> Vec<String> {
+        db.prepare(&format!("SELECT * FROM {view}"))
+            .unwrap()
+            .column_names()
+            .map(str::to_owned)
+            .collect()
+    };
+    let v1 = columns("children_v1");
+    let v2 = columns("children_v2");
+    assert!(!v1.contains(&"source".to_owned()));
+    assert_eq!(v2.last().map(String::as_str), Some("source"));
+    assert_eq!(&v2[..v2.len() - 1], &v1[..]);
+    assert_eq!(child_v2::<Option<String>>(&root, "child-a", "source"), None);
+    let _ = fs::remove_dir_all(&root);
+}
+
+fn claimed_from(child_id: &str, source: &str) -> Event {
+    Event::ChildClaimed {
+        project: "alpha".into(),
+        slot: 2,
+        child: 7,
+        child_id: Some(child_id.into()),
+        issue: None,
+        source: Some(source.into()),
+        record_id: None,
+    }
+}
+
+#[test]
+fn an_end_that_names_the_source_writes_it() {
+    let root = scratch("child-ended-source");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    let mut end = ended(Some("child-a"));
+    if let Event::ChildEnded { issue, source, .. } = &mut end {
+        *issue = None;
+        *source = Some("advisory".into());
+    }
+    writer.write_as("e2", after(1), &end).unwrap();
+
+    assert_eq!(
+        child_v2::<Option<String>>(&root, "child-a", "source").as_deref(),
+        Some("advisory")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn an_end_without_a_source_keeps_the_one_the_claim_stored() {
+    let root = scratch("child-ended-keeps-source");
+    let mut writer = Writer::new(&root, Stdout::default()).unwrap();
+    writer
+        .write_as("e1", at(), &started(Some("child-a")))
+        .unwrap();
+    writer
+        .write_as("e2", after(1), &claimed_from("child-a", "advisory"))
+        .unwrap();
+    writer
+        .write_as("e3", after(2), &ended(Some("child-a")))
+        .unwrap();
+
+    assert_eq!(
+        child_v2::<Option<String>>(&root, "child-a", "source").as_deref(),
+        Some("advisory")
+    );
+    let _ = fs::remove_dir_all(&root);
+}
+
 fn adopted(child_id: &str) -> Event {
     Event::ChildAdopted {
         project: "alpha".into(),
@@ -2642,7 +2761,9 @@ fn opening_an_older_database_gives_a_child_the_pr_it_waited_on_ci_for() {
         let old = Connection::open(root.join("katabatic.db")).unwrap();
         old.execute_batch(
             "DROP VIEW children_v1;
+            DROP VIEW children_v2;
             ALTER TABLE children DROP COLUMN ci_pr_url;
+            ALTER TABLE children DROP COLUMN source;
             PRAGMA user_version = 3;
             INSERT INTO children (id, state) VALUES ('waited', 'ended'), ('merged', 'ended'),
                 ('never', 'ended');

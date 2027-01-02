@@ -46,8 +46,8 @@ fn scratch(label: &str) -> PathBuf {
 /// one ` | ` separated line per row, `NULL` for null, ordered by `order_by`. `events_v1` is
 /// ordered by `at` (the history puts each event a second after the last), never by `id`, which is
 /// random; its `id` is shown as `ID` once checked to be a 36-character text (`random_ids`).
-/// `children_v1` ids are the history's fixed `childId` literals, so they are shown as they are
-/// and give the start order. Every other text column passes through [`mask`].
+/// `children_v1` and `children_v2` ids are the history's fixed `childId` literals, so they are
+/// shown as they are and give the start order. Every other text column passes through [`mask`].
 fn dump_view(root: &Path, view: &str, order_by: &str, random_ids: bool) -> String {
     use rusqlite::types::ValueRef;
     use rusqlite::{Connection, OpenFlags};
@@ -104,6 +104,11 @@ fn the_events_database_views_match_their_fixtures() {
     fs::write(
         produced.join("children_v1.txt"),
         dump_view(&root, "children_v1", "id", false),
+    )
+    .unwrap();
+    fs::write(
+        produced.join("children_v2.txt"),
+        dump_view(&root, "children_v2", "id", false),
     )
     .unwrap();
 
