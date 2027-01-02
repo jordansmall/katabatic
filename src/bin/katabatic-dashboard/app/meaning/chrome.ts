@@ -17,16 +17,13 @@ export type InForce = { look: string; theme: Theme };
  */
 export function navLinks(query: PageQuery, current: NavEntry | null): NavLink[] {
   const live = query.without('look').without('theme').settings().slice(1);
-  const joined = (...segments: string[]): string => {
-    const all = [...segments, ...(live === '' ? [] : [live])].join('&');
-    return all === '' ? '' : `?${all}`;
-  };
-  const pages: [NavEntry, string, string, string][] = [
-    ['ledger', '/', 'Katabatic', joined()],
-    ['projects', '/projects', 'Projects', joined()],
-    ['events', '/events', 'Events', joined()],
+  const settings = live === '' ? '' : `?${live}`;
+  const pages: [NavEntry, string, string][] = [
+    ['ledger', '/', 'Katabatic'],
+    ['projects', '/projects', 'Projects'],
+    ['events', '/events', 'Events'],
   ];
-  return pages.map(([entry, path, text, settings]) => ({ text, href: `${path}${settings}`, current: entry === current }));
+  return pages.map(([entry, path, text]) => ({ text, href: `${path}${settings}`, current: entry === current }));
 }
 
 const LOOK_NAMES: Record<(typeof LOOK_VALUES)[number], string> = {
