@@ -63,10 +63,14 @@ export function sentence(entry: Entry, options: Options = {}): Sentence {
       ? [{ text: String(number), href: `/child/${childId}` }]
       : [String(number)]),
   ];
-  // A Child as the sentence's subject, with its issue when the event has one.
-  const subject = (number: number, childId: string | undefined, issue?: number): Phrase => [
+  // What a Child's event names: its issue, or for a security Child its source, in the words the
+  // sentence uses for it. Neither when an older event carried neither.
+  const named = (work: { issue?: number; source?: string }): string | undefined =>
+    work.issue !== undefined ? `#${work.issue}` : work.source;
+  // A Child as the sentence's subject, with what it works on when the event says.
+  const subject = (number: number, childId: string | undefined, work: { issue?: number; source?: string }): Phrase => [
     ...child(number, childId),
-    ...(issue === undefined ? [] : [` (#${issue})`]),
+    ...(named(work) === undefined ? [] : [` (${named(work)})`]),
   ];
   const said = (...words: Phrase): Sentence => ({ words, line: null });
   switch (entry.kind) {
@@ -74,41 +78,41 @@ export function sentence(entry: Entry, options: Options = {}): Sentence {
       return said(...child(entry.child, entry.childId), ` started as a ${entry.childKind} Child`);
     case 'child-adopted':
       return said(
-        ...subject(entry.child, entry.childId, entry.issue),
+        ...subject(entry.child, entry.childId, entry),
         ' was taken up across the upgrade and given an identity',
       );
     case 'leftover-child-gone':
-      return said(...subject(entry.child, entry.childId, entry.issue), ' from an earlier Katabatic had already gone');
+      return said(...subject(entry.child, entry.childId, entry), ' from an earlier Katabatic had already gone');
     case 'leftover-child-asked-to-stop':
-      return said(...subject(entry.child, entry.childId, entry.issue), ' from an earlier Katabatic was asked to stop');
+      return said(...subject(entry.child, entry.childId, entry), ' from an earlier Katabatic was asked to stop');
     case 'leftover-child-ended':
-      return said(...subject(entry.child, entry.childId, entry.issue), ' from an earlier Katabatic ended');
+      return said(...subject(entry.child, entry.childId, entry), ' from an earlier Katabatic ended');
     // That Child has no page of its own to link to.
     case 'child-not-started':
       return said(`Child ${entry.child} not started: ${entry.why}`);
     case 'child-claimed':
-      return said(...child(entry.child, entry.childId), ` claimed #${entry.issue}`);
+      return said(...child(entry.child, entry.childId), ` claimed ${named(entry) ?? 'work'}`);
     case 'image-build-started':
       return said(...child(entry.child, entry.childId), ' began building its Box image');
     case 'image-build-finished':
       return said(...child(entry.child, entry.childId), ' finished building its Box image');
     case 'box-started':
       return said(
-        ...subject(entry.child, entry.childId, entry.issue),
+        ...subject(entry.child, entry.childId, entry),
         entry.phase === undefined ? ' started a Box' : ` started a ${entry.phase} Box`,
       );
     case 'waiting-out-a-limit':
       return said(
-        ...subject(entry.child, entry.childId, entry.issue),
+        ...subject(entry.child, entry.childId, entry),
         ' is waiting out a limit',
         ...(entry.reset === undefined ? [] : [`, reset ${timeText(entry.reset, zone)}`]),
       );
     case 'waiting-out-a-limit-ended':
-      return said(...subject(entry.child, entry.childId, entry.issue), ' stopped waiting out a limit');
+      return said(...subject(entry.child, entry.childId, entry), ' stopped waiting out a limit');
     // The API gives a pull request or run by its number, not the URL today's page links.
     case 'waiting-on-ci':
       return said(
-        ...subject(entry.child, entry.childId, entry.issue),
+        ...subject(entry.child, entry.childId, entry),
         entry.run === undefined
           ? ` began waiting on CI for its PR #${entry.pr}`
           : ` is waiting on CI run ${entry.run} for its PR #${entry.pr}`,
@@ -121,7 +125,7 @@ export function sentence(entry: Entry, options: Options = {}): Sentence {
         .filter((part) => part !== undefined)
         .map((part) => ` · ${part}`);
       return said(
-        ...subject(entry.child, entry.childId, entry.issue),
+        ...subject(entry.child, entry.childId, entry),
         ` ended: ${ended}${entry.code ? ` (exit ${entry.code})` : ''}${after.join('')}`,
       );
     }

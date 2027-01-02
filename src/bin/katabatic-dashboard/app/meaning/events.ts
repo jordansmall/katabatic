@@ -87,10 +87,11 @@ const known = <R extends Fields, O extends Fields = {}>(required: R, optional?: 
 
 const inSlot = { project: string, slot: number, child: number };
 const inSlotOptional = { childId: string };
-const waiting = { ...inSlot, issue: number };
+// A Child names the issue it works or, for a security Child, its source: at most one of them.
+const namesWork = { issue: number, source: string };
 const leftover = known(
   { ...inSlot, childLog: string },
-  { ...inSlotOptional, issue: number },
+  { ...inSlotOptional, ...namesWork },
 );
 const identity = { pin: string, spindriftVersion: string };
 const identityOptional = { configurationRevision: string, modelAccount: string };
@@ -109,19 +110,19 @@ const byKind = variants('kind', {
   'leftover-child-asked-to-stop': leftover,
   'leftover-child-ended': leftover,
   'child-not-started': known({ ...inSlot, childKind: string, why: string }, inSlotOptional),
-  'child-claimed': known({ ...waiting }, { ...inSlotOptional, recordId: string }),
+  'child-claimed': known(inSlot, { ...inSlotOptional, ...namesWork, recordId: string }),
   'image-build-started': known(inSlot, inSlotOptional),
   'image-build-finished': known(inSlot, inSlotOptional),
-  'box-started': known(waiting, { ...inSlotOptional, phase: string, passLog: string }),
-  'waiting-out-a-limit': known(waiting, { ...inSlotOptional, reset: number }),
-  'waiting-out-a-limit-ended': known(waiting, { ...inSlotOptional, reset: number }),
-  'waiting-on-ci': known({ ...waiting, pr: number }, { ...inSlotOptional, run: number }),
+  'box-started': known(inSlot, { ...inSlotOptional, ...namesWork, phase: string, passLog: string }),
+  'waiting-out-a-limit': known(inSlot, { ...inSlotOptional, ...namesWork, reset: number }),
+  'waiting-out-a-limit-ended': known(inSlot, { ...inSlotOptional, ...namesWork, reset: number }),
+  'waiting-on-ci': known({ ...inSlot, issue: number, pr: number }, { ...inSlotOptional, run: number }),
   'recover-outcome': known({ project: string, issue: number, outcome: string }),
   'child-ended': known(
     { ...inSlot, exit: string, childLog: string, passLogs: array(string), stoppedOnRequest: boolean },
     {
       ...inSlotOptional,
-      issue: number,
+      ...namesWork,
       code: number,
       signal: number,
       reason: string,
