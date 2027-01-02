@@ -74,6 +74,9 @@ Pool: 3 Slots
 Projects
   demo  enabled  asleep  3 running
     Demand: recover 0, research 2, work 5
+    Security source osv: due
+    Security source nvd: not due until 2026-01-03T00:00:00Z
+    Security source feed: unreadable: no such file
     Older build: Child 3 in Slot 2, /nix/store/cccccccccccccccccccccccccccccccc-katabatic-1.4.1
   locked  enabled  0 running  probe failed  failing to sweep
     Demand: recover unknown, research unknown, work unknown
@@ -258,4 +261,40 @@ fn a_demand_map_with_security_shows_its_count_between_research_and_work() {
             .any(|l| l == "    Demand: recover 0, research 2, security 3, work 5"),
         "{text}"
     );
+}
+
+#[test]
+fn each_security_source_is_a_row_after_the_demand_in_file_order() {
+    let mut document = fixture();
+    document["projects"][0]["securitySources"] = json!([
+        {"name": "osv", "state": "due"},
+        {"name": "nvd", "state": "not-due", "until": "2026-01-03T00:00:00Z"},
+        {"name": "git", "state": "not-due-until-tip-move"},
+        {"name": "feed", "state": "unreadable", "reason": "no such file"},
+        {"name": "bare", "state": "unreadable"},
+        {"name": "new", "state": "not-known"},
+        {"name": "odd", "state": "sideways"},
+        {"name": "odder"},
+    ]);
+    let text = human(&document, UNIX_EPOCH + Duration::from_secs(AT), None).unwrap();
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|l| *l == "    Demand: recover 0, research 2, work 5")
+        .unwrap();
+    assert_eq!(
+        lines[at + 1..at + 9],
+        [
+            "    Security source osv: due",
+            "    Security source nvd: not due until 2026-01-03T00:00:00Z",
+            "    Security source git: not due until the tip moves",
+            "    Security source feed: unreadable: no such file",
+            "    Security source bare: unreadable",
+            "    Security source new: not known",
+            "    Security source odd: state sideways",
+            "    Security source odder: state unknown",
+        ],
+        "{text}"
+    );
+    assert!(lines[at + 9].starts_with("    Older build:"), "{text}");
 }

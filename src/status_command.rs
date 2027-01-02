@@ -11,7 +11,9 @@ use serde_json::Value;
 
 use crate::events::parse_rfc3339;
 use crate::status;
-use crate::status_reader::{self, Child, HoldCause, Leftover, Pause, Project, Slot};
+use crate::status_reader::{
+    self, Child, HoldCause, Leftover, Pause, Project, SecuritySourceState, Slot,
+};
 
 /// The machine-readable form's own format marker, independent of the status file's.
 pub const SCHEMA: u64 = 1;
@@ -250,6 +252,21 @@ fn paused(pause: &Pause) -> String {
     shown
 }
 
+fn security_state(state: &SecuritySourceState) -> String {
+    match state {
+        SecuritySourceState::Due => "due".to_string(),
+        SecuritySourceState::NotDue { until } => format!("not due until {until}"),
+        SecuritySourceState::NotDueUntilTipMove => "not due until the tip moves".to_string(),
+        SecuritySourceState::Unreadable {
+            reason: Some(reason),
+        } => format!("unreadable: {reason}"),
+        SecuritySourceState::Unreadable { reason: None } => "unreadable".to_string(),
+        SecuritySourceState::NotKnown => "not known".to_string(),
+        SecuritySourceState::Unknown { state: Some(state) } => format!("state {state}"),
+        SecuritySourceState::Unknown { state: None } => "state unknown".to_string(),
+    }
+}
+
 fn project_rows(project: &Project) -> Vec<String> {
     let mut row = format!("  {}", project.name);
     match project.enabled {
@@ -280,6 +297,13 @@ fn project_rows(project: &Project) -> Vec<String> {
         .collect();
     if !demand.is_empty() {
         rows.push(format!("    Demand: {}", demand.join(", ")));
+    }
+    for source in &project.security_sources {
+        rows.push(format!(
+            "    Security source {}: {}",
+            source.name,
+            security_state(&source.state)
+        ));
     }
     for cause in &project.held {
         rows.push(format!("    Held: {}", held(cause)));
