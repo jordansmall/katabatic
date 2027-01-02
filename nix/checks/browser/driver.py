@@ -2141,24 +2141,35 @@ def test_closing_partway_through_an_open_starts_from_the_cards_height_and_never_
 
 
 READABLE_INTERRUPTED = """() => {
-  window.entry = [];
-  window.sampling = true;
+  window.runs = [];
   const card = document.querySelector('section[data-part="running"] li[data-colour]');
   const panel = () => card.querySelector('section[data-part="open-child"]');
   const entry = () => panel()?.querySelector('ol[data-readable] > li[data-kind="speech"]');
-  const sample = () => {
-    const el = entry();
-    if (el) window.entry.push({ color: getComputedStyle(el).color, inline: el.style.color, fold: panel().hasAttribute('data-fold') });
-    if (window.sampling) requestAnimationFrame(sample);
-  };
-  sample();
+  // The close's draw of each entry's colour is followed as a transition, not sampled by frame: a frame that lands
+  // late or not at all under load would leave the last one sampled short of where the colour ends up.
+  document.addEventListener('transitionrun', (event) => {
+    const el = event.target;
+    if (event.propertyName !== 'color' || !el.matches('ol[data-readable] > li[data-kind]') || !el.closest('[data-fold]')) return;
+    const run = el.getAnimations().find((a) => a instanceof CSSTransition && a.transitionProperty === 'color');
+    if (!run) {
+      window.runs.push({ to: null, inline: el.style.color, ended: null, missing: true });
+      return;
+    }
+    const keyframes = run.effect.getKeyframes();
+    const seen = { to: keyframes[keyframes.length - 1].color, inline: el.style.color, ended: null };
+    window.runs.push(seen);
+    run.finished.then(() => { seen.ended = true; }, () => { seen.ended = false; });
+  }, true);
   const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
   // Not awaited: the page is sent back, which opens the card, only after this returns.
   (async () => {
     while (!(panel()?.hasAttribute('data-grow') && entry())) await frame();
     for (let n = 0; n < 2; n++) await frame();
-    window.closedAt = window.entry.length;
     panel().querySelector('a.close').click();
+    // Gone once the fold has ended and the swap has removed it. Waiting on its count from the test would pass at once,
+    // as the page is sent back, which opens the card, only after the script returns.
+    while (panel()) await new Promise((resolve) => setTimeout(resolve, 20));
+    window.folded = true;
   })();
 }"""
 
@@ -2167,22 +2178,20 @@ def test_closing_partway_through_an_open_on_the_readable_tab_draws_its_entries_t
     page, section, rows, muted = closed_readable_card(harness, "fold-interrupt-readable")
     page.evaluate(READABLE_INTERRUPTED)
     page.go_back()
-    # The card is closed with its peek showing before going back opens it, too: the waits below start at the click.
-    settled(page, "window.closedAt !== undefined")
-    expect(section).to_have_count(0)
+    settled(page, "window.folded === true", seconds=15)
     expect(page.locator('section[data-part="running"] pre.peek')).to_be_visible()
-    page.wait_for_timeout(200)
-    frames = page.evaluate("window.sampling = false, window.entry")
-    at = page.evaluate("window.closedAt")
-    closing = [f for f in frames[at:] if f["fold"]]
+    runs = page.evaluate("window.runs")
 
     def apart(a, b):
         return sum(abs(x - y) for x, y in zip(a, b))
 
-    assert len(closing) > 3, frames
-    # Held where the open left it, then drawn to muted by the end, with no inline colour to hold it off that.
-    assert apart(channels(closing[-1]["color"]), muted) <= 3, (closing[-1], muted)
-    assert all(f["inline"] == "" for f in closing), closing
+    assert runs, "no entry's colour was drawn by the close"
+    assert not any(r.get("missing") for r in runs), ("an entry's colour transition was not found", runs)
+    # Drawn to muted, with no inline colour to hold it off that, and to the end: the swap that removes the Panel
+    # did not cut it short.
+    assert all(apart(channels(r["to"]), muted) <= 1 for r in runs), (runs, muted)
+    assert all(r["inline"] == "" for r in runs), runs
+    assert all(r["ended"] is True for r in runs), runs
 
 
 def test_closing_an_open_running_card_with_its_close_link_never_dips_its_height_under_the_closed_card(harness):
