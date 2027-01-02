@@ -75,8 +75,10 @@ _Avoid_: limit, quota, `MAX_PARALLEL`, reservation.
 
 **Child**:
 The single launcher invocation that fills a Slot, started on behalf of one
-Project. Katabatic supervises it; it never runs a Box itself. An Errand
-fills no Slot and is not a Child.
+Project. Katabatic supervises it; it never runs a Box itself. It has a kind:
+research, work, recover (takes up a Stranded claim) or security (sweeps the
+first due Security source, which the launcher picks). An Errand fills no Slot
+and is not a Child.
 _Avoid_: runner (spindrift's Box isolation seam), job, worker.
 
 **Errand**:
@@ -94,7 +96,9 @@ Demand), Child.
 **Demand**:
 The number of issues, per kind, that a Child started for a Project now would
 take. An issue whose blocker is not yet satisfied is not Demand, whichever
-repo the blocker is in.
+repo the blocker is in. For security it is the number of Security sources
+the launcher reports due; an unreadable source is not Demand, and an answer
+with no security section means none.
 _Avoid_: ready count, queue length, labelled issues (spindrift's standalone
 count, which includes blocked issues).
 
@@ -163,15 +167,16 @@ Project), outside blocker, upstream.
 The state of an enabled Project whose Children keep failing for a cause
 Katabatic cannot name. It waits, starts one Trial Child, and waits longer
 if that fails too; the state ends by itself when a Child completes its
-issue. Distinct from Held, where the cause is known and checked directly
+issue. A security Child whose Box has started counts neither way.
+Distinct from Held, where the cause is known and checked directly
 and nothing is started at all.
 _Avoid_: tripped, breaker (nothing has to be reset), Held, cooling off.
 
 **Trial Child**:
 The one Child a Project that is Backing off starts after each wait, to find
 out whether its Children still fail. It is always a Child that takes up
-fresh research or work, never a recover Child, whose result says nothing
-about whether new work would succeed. It is an ordinary Child in every
+fresh research or work, never a recover or security Child, whose result
+says nothing about whether new work would succeed. It is an ordinary Child in every
 other way and takes a Slot like any other.
 _Avoid_: probe (asking a Project for its Demand, which fills no Slot),
 canary, retry.
