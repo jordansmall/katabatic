@@ -368,6 +368,12 @@ answer arrives later as one `Reading` per probe on the readings channel:
     error spindrift reported, sent only for an unreadable blocker.
   - `held_on_route` counts the work issues waiting on a blocker on the
     Project's own route.
+  - `security` has one entry per enabled Security source: due, not due, or
+    unreadable. Security Demand is the number due. An unreadable source is not
+    Demand and does not fail the probe, and an answer with no security
+    section (an older spindrift) means none, as does a null one. An entry
+    that cannot be read is skipped, so one bad source never loses the Demand
+    of the other sources or kinds. No timer is set from a not-due instant.
 
   An issue waiting on a blocker is not counted in `ready`: spindrift leaves
   it out and the reader adds nothing back. A count of zero is an answer. A
@@ -929,7 +935,8 @@ next probe is due, the probe interval in force (`probe_interval`) and whether
 its latest probe failed (`probe_failing`), whether its latest sweep failed
 (`sweep_failing`), and how many found-nothing exits
 came in a row with no claim by the Project's Children between
-(`empty_exits`; recover Children are left out: their exits are not counted
+(`empty_exits`; recover and security Children are left out, as is a Child of a
+kind this build does not know: their exits are not counted
 and their claims do not reset it, and neither does a claim the core ignores as
 stamped after its Child's end. A claim drops only the exits stamped at or
 before it, and an exit stamped before a claim already seen is not counted).
@@ -982,7 +989,7 @@ any, holds the starting turn.
   the Child holds its Slot. A launch failure counts as a failure, so that
   Project's own next start waits out the gap (see Backing off). A
   `ChildNotStarted` for a Child that already claimed or exited is ignored.
-- Remaining Demand is kept per kind: recover, research and work. For each kind
+- Remaining Demand is kept per kind: recover, security, research and work. For each kind
   it is the latest reading's count of that kind less the Children of that kind
   the reading could not have seen: those that neither claimed nor ended at or
   before it. A Child that claimed after the reading still counts once it has
@@ -1025,14 +1032,21 @@ any, holds the starting turn.
   Child of the Project is running, otherwise work when work Demand remains,
   otherwise research again when research Demand remains, otherwise recover
   again when recover Demand remains and the Project may recover, otherwise
-  none. Recover and research thus keep their head start, so a long work queue
-  never starves either, and further recover and research Children take only
-  the Slots the kinds before them do not need: a Project with only recover
-  or only research Demand runs as many Children as that Demand, its Cap and
-  the free Slots allow. A Project may recover unless it is Backing off or
+  none. Security comes between recover and research: it is next when security
+  Demand remains and no security Child of the Project is running, and there
+  is no security again, so a Project has at most one security Child at a time
+  (with a Cap of 1 it drains recover, security and research before any work).
+  Recover, security and research thus keep their head start, so a long work
+  queue never starves them, and further recover and research Children take
+  only the Slots the kinds before them do not need: a Project with only
+  recover or only research Demand runs as many Children as that Demand, its
+  Cap and the free Slots allow. Choosing which Project gets a free Slot stays
+  blind to kind. A Project may recover unless it is Backing off or
   its Code Forge has no pull requests. A recover Child takes the starting
   turn like any other and counts as a running Child for the Pool and for
-  its Project's share. There is no setting for the split between kinds, nor
+  its Project's share, as does a security Child, which names no source: its
+  launcher (verb `security`) sweeps the first due one. A Backing off Project
+  starts no security Child, so it is never the Trial Child. There is no setting for the split between kinds, nor
   one that turns recover on or off: recover Demand only arrives in readings,
   and a Project whose Code Forge cannot relay bundles never reports any.
 - A Child that exits with no claim, having found nothing to do (exit code 2)
@@ -1044,7 +1058,8 @@ any, holds the starting turn.
   before the exit never lifts it, however much Demand it shows. The Project's
   other kinds carry on, and a new configuration does not lift it. A
   `ChildFoundNothing` for a Child that already claimed or ended is ignored,
-  and a claim that follows one cancels it.
+  and a claim that follows one cancels it. A security Child spends security
+  the same way.
 - A Child is dropped from the core's records once no reading of its Project
   can count it, or at its end when its Project is disabled.
 
@@ -1053,7 +1068,9 @@ any, holds the starting turn.
 - Across the whole Pool, only one Child at a time holds the starting turn: from
   the core emitting its `StartChild` until its claim, its exit without one, or
   the bound on the turn expiring. No other Child starts while it is held, in
-  any Project, so two Children never race for one issue. The next start is
+  any Project, so two Children never race for one issue. A security Child's
+  claim is its first Box-start record, which names the source: a security
+  launcher writes no claim record. The next start is
   decided the moment the turn ends; no timer spaces starts apart, except the
   gap after a counted failure (see Backing off).
 - A start that follows a claim is not delayed to let the Issue Tracker catch
@@ -1326,6 +1343,14 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   nothing: it settles what an earlier Child left, so its outcome says nothing of
   the Project's health. Its `Failed` ending and its turn expiring count as any
   Child's do.
+- A security Child's exit with nothing to do never feeds the failure count.
+  Once its Box has started its ending counts neither way: a failed sweep is no
+  counted failure, and a completed one neither clears the count nor ends
+  Backing off. A failure before its Box starts (an unknown exit code, a signal,
+  an error starting it, an expired starting turn, a failure exit with no
+  Box-start record) counts as for any Child. A Child of a kind this build does
+  not know, handed across a Handoff, holds its Slot but is never read as work
+  and its ending counts neither way.
 - After a counted failure the Project starts no Child, a Trial Child included,
   until one base interval after that failure, lengthened (see Lengthened
   waits). The core sets `Timer::Retry(project)` for that time, and the Project
@@ -1352,7 +1377,7 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   file's `backingOff.nextTrial`).
 - The Trial Child: when the wait is over, the core starts exactly one Child
   for the Project, research or work by the usual kind order, and never
-  recover. It takes a Slot by the ordinary sharing rule, with no priority.
+  recover or security. It takes a Slot by the ordinary sharing rule, with no priority.
   Nothing else is started for the Project until it ends, and `next_trial` is
   empty while it runs. How it ends sets the next wait:
   - it fails (`Failed` or `SettledFailing`, or it could not be started): the
@@ -1769,7 +1794,7 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   The pause and resume commands). The core holds the end as `paused_until`, on
   its own clock. A Paused Project is not Held and not asleep: nothing is
   missing, the operator asked for the quiet.
-- Paused, it starts nothing of any kind (work, research, recover or Trial) and
+- Paused, it starts nothing of any kind (work, research, recover, security or Trial) and
   is not probed. The timers for those that fire are ignored, and no probe is
   set until the pause ends. Children already running carry on, and their exits
   are counted as for any Child. Late-merge sweeps go on, and so do its Box
@@ -2684,9 +2709,9 @@ program skips a leading `--description <path>` before these three forms.
 | `pr-merged` | `project`, `slot`?, `child`?, `childId`?, `issue`, `prUrl`?, `late` | a pull request of `issue` merged. From a Child's settled record whose reason is `merged`, written when that record arrives, before the Child's `child-ended`, with `late` false and the Child's `slot`, `child`, `childId` and `prUrl`; or from a sweep's late merge, beside each `late-merge-recorded`, with `late` true and no `slot`, `child`, `childId` or `prUrl` |
 | `report-line-undecodable` | `project`, `slot`, `child`, `childId`?, `line` | a Child's report line could not be decoded; `line` is clipped |
 | `turn-expired` | `project`, `slot`, `child`, `childId`? | a Child's turn bound expired |
-| `leftover-child-gone` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | at start, a Child an earlier Katabatic left a record of had already gone; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
-| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort; nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone; `childLog` is the Child log of that Child, the same path its `child-started` named |
-| `leftover-child-ended` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`? | such a Child is gone: it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-gone` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`?, `source`? | at start, a Child an earlier Katabatic left a record of had already gone (a `security` Child that claimed carries `source` in place of `issue`); its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-asked-to-stop` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`?, `source`? | at start, a Child an earlier Katabatic left running was asked to drain and then abort (`source` in place of `issue` for a `security` Child that claimed); nothing is started until it exits or the abort wait passes; one still alive then is counted as running until it is gone; `childLog` is the Child log of that Child, the same path its `child-started` named |
+| `leftover-child-ended` | `project`, `slot`, `child`, `childId`?, `childLog`, `issue`?, `source`? | such a Child is gone (`source` in place of `issue` for a `security` Child that claimed): it exited during the wait, or, held as a leftover, its launcher was found gone, also while the program stops; its record is removed; `childLog` is the Child log of that Child, the same path its `child-started` named |
 | `held` | `project`, `cause` (`credentials`), `need`, `files` | a Project is Held for credentials |
 | `held` | `project`, `cause` (`foreign-claim`), `issues`, `history`, `stampedAt`? | a Project is Held for a Foreign claim |
 | `held` | `project`, `cause` (`box`) | a Project is Held for its Box; internal until the Published surfaces spec |
@@ -3012,7 +3037,7 @@ made absolute when the program starts, as for the Events database.
 | `katabatic` | `spindriftVersion`; `configurationRevision`, `null` for a dirty build; `build`, the build this program runs from; `applied`, `{build, at}`, the build the Applied-build link named when the program last read it and when the link first named it (its own modification time, unchanged when Nix re-creates the link with the same target); `replacement`, `null` or `{state}` with `state` `waiting` (waiting to replace itself), `waiting-for-turn` (the same, with a Child holding the starting turn) or `failed` (the build `applied` names could not be started, `why` says why; it stays until the link names another build); `logRemoval`, `null` while log removal is disabled, else `{days}`, the configured `logRemoval.days` |
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`, `security`; `unknown` for a Child handed across by a build whose kind this one does not know), `issue` and `claimed` (`null` until the claim), `source`? (the Security source a `security` Child claimed, left out otherwise), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
-| `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
+| `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `source`? (the Security source a `security` Child claimed, left out otherwise), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
 | `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `pause`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
