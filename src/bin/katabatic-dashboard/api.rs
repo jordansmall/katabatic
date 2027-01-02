@@ -372,6 +372,8 @@ struct SlotHolder {
     id: Option<String>,
     /// `null` until the Child has claimed one, or when the tracker's id is not a number.
     issue: Option<u64>,
+    /// The Security source a security Child sweeps; `null` for every other kind, and before it has claimed.
+    source: Option<String>,
     /// One an earlier Katabatic left, still holding the Slot until its process is gone.
     leftover: bool,
 }
@@ -424,6 +426,14 @@ impl SlotHolder {
                 .and_then(|c| c.issue.as_deref())
                 .or_else(|| leftover.and_then(|l| l.issue.as_deref()))
                 .and_then(|issue| issue.parse().ok()),
+            // `issue` stays status-file-only so research and work Slots render as before; `source`
+            // also falls back to the Child's claim Event, so a security Child whose status entry
+            // lacks it still shows it, never "claiming".
+            source: match live {
+                Some(c) => c.source.clone(),
+                None => leftover.and_then(|l| l.source.clone()),
+            }
+            .or_else(|| matched.and_then(|child| child.source.clone())),
             leftover: leftover.is_some(),
         }
     }
