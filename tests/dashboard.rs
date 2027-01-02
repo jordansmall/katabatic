@@ -60,12 +60,11 @@ fn seed_events<T: AsRef<str>>(root: &Path, events: &[(T, Event)]) {
     );
 }
 
-/// What `plant_events_file` records as an event: an Events file is no longer written or read, so
-/// it must never reach a page.
+/// What `plant_events_file` records as an event. The Dashboard reads no Events file, so it must
+/// never reach a page.
 const BOGUS_EVENT: &str = "bogus-events-file-event";
 
-/// Plants an Events file, with a line the database does not hold, at the path the retired Writer
-/// used, and returns the path.
+/// Plants an Events file with a line the database does not hold, and returns the path.
 fn plant_events_file(root: &Path) -> PathBuf {
     let dir = root.join("events");
     fs::create_dir_all(&dir).unwrap();
@@ -1580,7 +1579,7 @@ fn api_events_of(lines: &[&str]) -> Vec<serde_json::Value> {
 fn a_known_event_carries_its_own_fields_beside_its_kind_id_and_time() {
     let events = api_events_of(&api_lines()[..1]);
 
-    // The event's own `kind` (research, work or recover) cannot share the key the union is tagged by.
+    // The union is tagged by `kind`, so the event's own `kind` arrives as `childKind`.
     assert_eq!(
         events,
         [serde_json::json!({
@@ -1992,7 +1991,7 @@ const API_GOLDEN_KINDS: &[&str] = &[
 /// with ids and times that never change.
 fn api_golden_root() -> PathBuf {
     let root = scratch("api-golden");
-    // The one Child log a Live peek reads, which is a file; `produce_api` writes its address as `/l`.
+    // A Live peek reads this Child log from disk. `produce_api` writes its address as `/l`.
     let logs = root.join("logs");
     fs::create_dir_all(&logs).unwrap();
     fs::write(
@@ -3035,9 +3034,8 @@ fn dashboard_with_actions_at(root: &PathBuf) -> Dashboard {
     Dashboard::start(root, &["--description", description.to_str().unwrap()])
 }
 
-/// A Dashboard over `root` that answers `path` as today's page does: `/` is today's Ledger only
-/// with actions on (with them off it is the app's), so the Ledger's own tests serve it that way,
-/// with Katabatic running so the actions' "not running" notes stay out of what they read.
+/// A Dashboard over `root` for reading `path`. It serves `/` with actions on and Katabatic's lock
+/// held, so Katabatic is seen running.
 fn dashboard_serving(root: &PathBuf, path: &str) -> Dashboard {
     if path == "/" || path.starts_with("/?") {
         let lock = katabatic::lock::acquire(root).unwrap();
@@ -3118,11 +3116,9 @@ fn rfc3339_ago(ago: i64) -> String {
     )
 }
 
-/// Records each non-blank line of `files`, Events-file name and text, through the database's own
-/// `insert` on the writer's own `open`, in file-name order and then line order, so a later line is
-/// a newer row. These are lines the typed `Writer` cannot build (unknown fields and kinds, another
-/// schema marker, a time that is no time), but they still go through the database's own insert. A
-/// line with no text `at` panics: the database refuses it, and it is not defaulted.
+/// Inserts each non-blank line of `files` (name and text) with the database's own `insert`, in
+/// file-name order and then line order, so a later line is a newer row. These are lines the typed
+/// `Writer` cannot build. A line with no text `at` panics, because the database refuses it.
 fn seed_event_lines(root: &Path, files: &[(String, String)]) {
     let mut database =
         katabatic::events_database::open(&root.join(katabatic::events_database::FILE_NAME))
@@ -3889,8 +3885,8 @@ fn a_malformed_event_row_does_not_stop_the_named_logs_being_served() {
     assert_eq!(body_of(&response), "child log text\n");
 }
 
-/// A State root whose database names a Box build's output and a sweep's kept output, with no
-/// Events files. Returns the root and the two files.
+/// A State root whose database names a Box build's output and a sweep's kept output. Returns the
+/// root and the two files.
 fn root_with_event_outputs() -> (PathBuf, PathBuf, PathBuf) {
     let root = scratch("logs-outputs");
     let (build, sweep) = (root.join("build-output.log"), root.join("sweep-output.log"));
@@ -4907,7 +4903,6 @@ fn page_with_child_log(log: Option<&[u8]>) -> String {
     page_with_child_log_at(&path)
 }
 
-// A claimed Child that has not started yet has no Child log, so it has nothing to peek at.
 #[test]
 fn a_blank_child_log_has_no_peek() {
     for log in [&b"\n"[..], b"\n\n", b"  \n\n"] {
@@ -4999,7 +4994,7 @@ fn history_ended(at: u64, project: &str, child: u32, issue: u32, outcome: &str) 
     (at, event)
 }
 
-/// `count` Children of `demo`, numbered from 1000, each ended ten seconds after the one before.
+/// `count` Children of `demo`, on issues from 1000, each ended ten seconds after the one before.
 fn demo_children(count: u32) -> Vec<(u64, Event)> {
     let mut lines = Vec::new();
     for child in 0..count {
@@ -5181,7 +5176,6 @@ fn an_open_key_that_names_no_child_opens_nothing_and_the_page_still_answers() {
     }
 }
 
-// A claimed Child that has not started yet has no Child log.
 fn idle_status() -> Status {
     status_with(1, idle_slots(1))
 }
@@ -8199,7 +8193,6 @@ fn live_and_events_answer_a_strong_etag() {
         assert!(response.starts_with("HTTP/1.1 200"), "{response}");
         etag_of(&response);
     }
-    // Only the two resources that change are versioned.
     assert!(
         header_of(&dashboard.get("/api/v0/openapi.json"), "ETag").is_none(),
         "the OpenAPI document is not versioned"

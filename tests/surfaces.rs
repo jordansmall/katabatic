@@ -43,12 +43,9 @@ fn scratch(label: &str) -> PathBuf {
     dir
 }
 
-/// What a published view returns for the fixture history, as text: a header of column names, then
-/// one ` | ` separated line per row, `NULL` for null, ordered by `order_by`. `events_v1` is
-/// ordered by `at` (the history puts each event a second after the last), never by `id`, which is
-/// random; its `id` is shown as `ID` once checked to be a 36-character text (`random_ids`).
-/// `children_v1` and `children_v2` ids are the history's fixed `childId` literals, so they are
-/// shown as they are and give the start order. Every other text column passes through [`mask`].
+/// A published view of the fixture history as text: a header of column names, then one line per
+/// row. Callers order `events_v1` by `at`, because its `id` is random, and pass `random_ids` so
+/// each `id` shows as `ID`. The children views have the fixed `childId` literals of the history.
 fn dump_view(root: &Path, view: &str, order_by: &str, random_ids: bool) -> String {
     use rusqlite::types::ValueRef;
     use rusqlite::{Connection, OpenFlags};
@@ -476,11 +473,13 @@ fn sample_status() -> Status {
     }
 }
 
+/// 2026-01-02T03:04:05Z
+const STATUS_AT_SECS: u64 = 1_767_323_045;
+
 /// Drive the real writer into a scratch state root and return that root.
 fn produce_status() -> PathBuf {
     let root = scratch("status");
-    // 2026-01-02T03:04:05Z
-    let at = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+    let at = UNIX_EPOCH + Duration::from_secs(STATUS_AT_SECS);
     status::write(&root, at, &sample_status()).unwrap();
     root
 }
@@ -499,7 +498,7 @@ fn the_status_file_matches_its_fixture() {
 fn writing_the_status_again_replaces_the_document_whole() {
     let root = scratch("status-twice");
     let mut status = sample_status();
-    let first = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+    let first = UNIX_EPOCH + Duration::from_secs(STATUS_AT_SECS);
     status::write(&root, first, &status).unwrap();
 
     status.projects.truncate(1);
@@ -531,7 +530,7 @@ fn a_reader_polling_while_the_status_is_rewritten_never_sees_a_partial_document(
     let writer = {
         let root = root.clone();
         std::thread::spawn(move || {
-            let base = UNIX_EPOCH + Duration::from_secs(1_767_323_045);
+            let base = UNIX_EPOCH + Duration::from_secs(STATUS_AT_SECS);
             for n in 0..WRITES {
                 let status = if n % 2 == 0 { &large } else { &small };
                 status::write(&root, base + Duration::from_secs(n), status).unwrap();
@@ -612,7 +611,7 @@ fn the_status_command_json_matches_its_fixture() {
     let root = produce_status();
     let document = status_command::read(&root).unwrap();
     // One hour, two minutes and three seconds after the status was written.
-    let now = UNIX_EPOCH + Duration::from_secs(1_767_323_045 + 3_723);
+    let now = UNIX_EPOCH + Duration::from_secs(STATUS_AT_SECS + 3_723);
     let text = status_command::machine(&document, now, false).unwrap();
     let produced = scratch("status-command");
     fs::write(produced.join("status.json"), text).unwrap();

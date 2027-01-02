@@ -20,10 +20,9 @@ pub fn files(dir: &Path) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// What is random or release-specific in produced text, replaced by a fixed placeholder so it can
-/// be compared with a committed fixture: Katabatic's own version (every release bumps it) as
-/// `VERSION`, and each event's `"id"` (a fresh UUIDv7 per line) as `ID`. Only a whole JSON string
-/// value is masked, so a longer version or a path containing it is left alone.
+/// Replaces what differs between runs and releases with fixed placeholders. Katabatic's own
+/// version becomes `VERSION` and each event's `"id"`, a fresh UUIDv7, becomes `ID`. Only a whole
+/// JSON string value is masked, so a longer version or a path containing it is left alone.
 pub fn mask(text: &str) -> String {
     const KEY: &str = "\"id\":\"";
     const UUID_LEN: usize = 36;
@@ -34,7 +33,6 @@ pub fn mask(text: &str) -> String {
         let value = at + KEY.len();
         masked.push_str(&rest[..value]);
         rest = &rest[value..];
-        // Only a whole 36-character string value is an event id.
         if rest.len() > UUID_LEN
             && rest.as_bytes()[UUID_LEN] == b'"'
             && rest.is_char_boundary(UUID_LEN)

@@ -197,7 +197,8 @@ fn stand_in() -> PathBuf {
     path
 }
 
-/// The fixture with the stand-in as its launcher and a Project Secrets file that exists, written under `root` and read back.
+/// The fixture with the stand-in as its launcher and a Project Secrets file that exists, written
+/// under `root` and read back.
 fn stand_in_description(root: &Path) -> description::Description {
     let mut text: Value = serde_json::from_slice(&fs::read(fixture()).unwrap()).unwrap();
     text["projects"]["demo"]["launcher"] = stand_in().to_str().unwrap().into();

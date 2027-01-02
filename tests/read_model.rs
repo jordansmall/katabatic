@@ -187,7 +187,7 @@ fn a_leftover_never_takes_the_row_a_live_child_holds() {
         ],
     );
 
-    // The live Child of Slot 2 holds the newer row, so the leftover of Slot 3 can only be the older.
+    // Slot 2's live Child holds the newer row, so Slot 3's leftover can only be the older.
     let paired = pairs(&model, &[leftover(3, "demo", 4), live(2, "demo", 4)]);
     assert_eq!(paired, [(2, child_id(2)), (3, child_id(1))]);
 
@@ -261,9 +261,8 @@ fn rust_sources(path: &Path, found: &mut Vec<PathBuf>) {
     }
 }
 
-/// The Program and the scheduler are library modules, so no library module but the Read model
-/// itself may name it: readers live in the binaries (the Dashboard, and the command entry points
-/// in `main.rs`). That no decision reads the database is a rule the code keeps, and this keeps it.
+/// No decision may read the database, and the Program and the scheduler are library modules, so
+/// only the binaries (the Dashboard and the commands in `main.rs`) may name the Read model.
 #[test]
 fn no_library_module_the_program_decides_with_names_the_read_model() {
     let src = Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/src"));

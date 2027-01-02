@@ -16,7 +16,7 @@ use serde_json::{Value, json};
 
 static COUNTER: AtomicU64 = AtomicU64::new(0);
 
-/// The fixture build's `probe.baseInterval`; the tests that wait out probes derive their sleeps from it.
+/// The fixture build's `probe.baseInterval`; tests that wait out probes derive sleeps from it.
 const PROBE_BASE_INTERVAL_SECS: u64 = 1;
 
 /// The value of the credential the fixture puts in its Secrets file.
@@ -91,7 +91,7 @@ impl Run {
     }
 
     /// The `event` column of `events_v1`, read as a reader would: read-only, the view alone. The
-    /// view promises no order (ids within a millisecond are random), so the strings come sorted.
+    /// view promises no order, so the strings come sorted.
     fn event_column(&self) -> Vec<String> {
         self.try_event_column().unwrap()
     }
@@ -108,7 +108,6 @@ impl Run {
         rows.collect()
     }
 
-    /// The Events database's `event` lines, parsed.
     fn events(&self) -> Vec<Value> {
         self.event_lines()
             .iter()
@@ -116,7 +115,6 @@ impl Run {
             .collect()
     }
 
-    /// The events called `name`, in order.
     fn events_named(&self, name: &str) -> Vec<Value> {
         let mut events = self.events();
         events.retain(|e| e["event"] == name);
@@ -208,13 +206,11 @@ impl Run {
         }
     }
 
-    /// The status file, parsed; `None` while it is not there.
     fn status(&self) -> Option<Value> {
         let text = fs::read_to_string(self.state_root.join("status.json")).ok()?;
         Some(serde_json::from_str(&text).unwrap_or_else(|e| panic!("{text:?}: {e}")))
     }
 
-    /// Polls the status file until `wanted` accepts it, for a bounded time.
     fn wait_for_status(&self, what: &str, wanted: impl Fn(&Value) -> bool) -> Value {
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
@@ -243,7 +239,6 @@ impl Run {
         assert!(status.success());
     }
 
-    /// Polls for the program to exit, for a bounded time.
     fn wait_for_exit(&mut self, within: Duration) -> std::process::ExitStatus {
         let deadline = Instant::now() + within;
         loop {
@@ -263,7 +258,6 @@ impl Run {
         fs::write(self.release_path(), "").unwrap();
     }
 
-    /// Polls the log until `done` holds of it, for a bounded time.
     fn wait_for(&mut self, what: &str, done: impl Fn(&[String]) -> bool) -> Vec<String> {
         self.wait_for_within(what, Duration::from_secs(10), done)
     }
@@ -496,7 +490,6 @@ struct Build {
     /// The state root, in place of a fresh one inside the build's directory, so a run can find
     /// what an earlier run left.
     state_root: Option<PathBuf>,
-    /// The Project is disabled in the configuration.
     disabled: bool,
     /// The configuration names no Project at all.
     removed: bool,
@@ -582,7 +575,7 @@ struct Build {
     /// A build from before `appliedBuild.applyWait`: its description lacks the key, and its
     /// `bin/katabatic` vouches for itself (`check` exits 0) as that older program did.
     before_apply_wait: bool,
-    /// The first Project's own awake window is one minute of a weekday three days from now, in a UTC
+    /// The first Project's awake window is one minute of a weekday three days from now, in a UTC
     /// zone read from a TZif file the build carries: closed at any time the test can run.
     first_asleep: bool,
     /// Declared per-Project values (`weight`, `cap`, `probeIdleCeiling`) that replace the defaults
@@ -1537,7 +1530,6 @@ fn an_idle_projects_probe_interval_in_the_status_grows_from_the_base() {
     assert_eq!(grown["projects"][0]["name"], "demo", "{grown}");
 }
 
-/// Runs the `check-now` command against `state_root`, as a user would.
 fn check_now(state_root: &Path, project: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .args(["check-now", project, "--state-root"])
@@ -1997,7 +1989,7 @@ fn a_child_that_hangs_before_its_claim_loses_the_turn_and_the_next_child_starts(
 #[test]
 fn a_child_started_at_the_claim_before_it_takes_the_next_issue() {
     // The pinned launcher passes over an issue a live run holds, so a tracker listing that still
-    // shows a claimed issue no longer costs the next Child its one job.
+    // shows a claimed issue does not cost the next Child its one job.
     let src = std::env::var("KATABATIC_SPINDRIFT_SRC").expect(
         "KATABATIC_SPINDRIFT_SRC must name the pinned spindrift source; \
          run the tests inside `nix develop .#ci`",
@@ -2583,7 +2575,6 @@ fn a_child_that_cannot_be_launched_is_reported_and_started_once_the_launcher_is_
         thread::sleep(Duration::from_millis(20));
     }
     // A failing start is retried at once, so put the launcher back before the output grows.
-    // Pacing a repeatedly failing start belongs to #92 / #99, not this edge.
     symlink(stand_in(), &launcher).unwrap();
 
     let log = run.wait_for("a Child once the launcher is back", |log| {
@@ -2694,7 +2685,6 @@ fn a_second_request_to_stop_aborts_the_child() {
     );
 }
 
-/// Runs the `abort` command against `state_root`, as a user would.
 fn abort(state_root: &Path, child: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .args(["abort", child, "--state-root"])
@@ -4110,11 +4100,15 @@ fn the_childs_record_holds_the_child_id_its_events_carry() {
     assert!(started["childId"].is_string(), "{started:?}");
 }
 
+/// Puts a directory where the Events database goes, so every open fails until it is removed.
+fn block_the_database(state_root: &Path) {
+    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+}
+
 #[test]
 fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_identity() {
     let state_root = scratch_dir("database-unwritable-start").join("state");
-    // A directory where the database should be: every open fails at once.
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let mut run = Build {
         pool: 1,
         work_demand: 1,
@@ -4144,7 +4138,7 @@ fn a_database_that_cannot_be_written_never_stops_a_child_starting_with_its_ident
 #[test]
 fn while_the_database_cannot_be_written_children_start_on_time_and_stdout_carries_every_event() {
     let state_root = scratch_dir("database-unwritable-stdout").join("state");
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let mut run = Build {
         pool: 1,
         work_demand: 1,
@@ -4167,8 +4161,7 @@ fn while_the_database_cannot_be_written_children_start_on_time_and_stdout_carrie
 #[test]
 fn a_quiet_writer_with_a_queue_catches_up_on_its_timer_without_a_new_event() {
     let state_root = scratch_dir("database-catch-up").join("state");
-    // A directory where the database should be: every open fails until it is removed.
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let mut run = Build {
         pool: 1,
         work_demand: 1,
@@ -4206,8 +4199,7 @@ fn retries_on_the_timer_add_no_report_to_a_run_of_failed_writes_and_a_failure_af
         format!(r#"{{"v":1,"event":"box","issue":"1","phase":"{phase}","pass_log":"p.log"}}"#)
     };
     let state_root = scratch_dir("database-retry-reports").join("state");
-    // A directory where the database should be: every open fails until it is removed.
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let run = Build {
         pool: 1,
         work_demand: 1,
@@ -4455,8 +4447,7 @@ fn an_events_database_that_cannot_be_written_is_named_once_until_a_write_succeed
     };
     let settled = r#"{"v":1,"event":"settled","issue":"1","state":"complete"}"#;
     let state_root = scratch_dir("database-failure").join("state");
-    // A directory where the database should be: every open fails until it is removed.
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let run = Build {
         pool: 1,
         work_demand: 2,
@@ -4508,7 +4499,7 @@ fn an_events_database_that_cannot_be_written_is_named_once_until_a_write_succeed
     blocker.execute_batch("BEGIN EXCLUSIVE").unwrap();
     fs::write(run.root.join("locked"), "").unwrap();
     run.wait_for_stdout_event_where("box-started", |e| e["issue"] == "2" && e["phase"] == "fix");
-    // The report follows the event's own file line, so it may not be on stderr yet.
+    // The report follows the event's stdout line, so it may not be on stderr yet.
     let deadline = Instant::now() + Duration::from_secs(10);
     while database_lines(&run) < 2 {
         assert!(Instant::now() < deadline, "{:?}", run.stderr());
@@ -4903,7 +4894,7 @@ fn a_recover_settle_names_the_recover_outcome() {
     assert_eq!(ended["recover"], "landed", "{ended:?}");
     assert_eq!(ended["outcome"], "complete", "{ended:?}");
     // The settle's outcome is read for any Child, but only a recover Child's is an outcome.
-    // Stopped first, so a recover-outcome written just after `child-ended` would be in the file.
+    // Stopped first, so a recover-outcome written just after `child-ended` would be counted.
     run.signal_program("TERM");
     let status = run.wait_for_exit(Duration::from_secs(10));
     assert!(status.success(), "{status}");
@@ -4965,7 +4956,7 @@ fn a_stranded_claim_is_taken_up_by_a_recover_child_that_releases_it() {
     run.wait_for_status("no recover Demand", |s| {
         s["projects"][0]["demand"]["recover"]["count"] == 0
     });
-    // Stopped first, so a Hold written just after the outcome would be in the file.
+    // Stopped first, so a Hold written just after the outcome would be in the database.
     run.signal_program("TERM");
     let status = run.wait_for_exit(Duration::from_secs(10));
     assert!(status.success(), "{status}");
@@ -5051,7 +5042,6 @@ fn end_after_settle_note(name: &str, note: &str) -> Value {
     }
     .start(name);
     let ended = run.wait_for_event("child-ended").remove(0);
-    // One event per line, whatever the note held.
     assert!(
         run.event_lines().iter().all(|l| !l.contains('\u{1b}')),
         "{:?}",
@@ -5711,7 +5701,7 @@ fn a_hold_writes_one_event_at_each_end_and_the_project_starts_a_child_once_it_is
         );
         thread::sleep(Duration::from_millis(20));
     }
-    // Past a probe interval, so a repeated event would be in the file by now.
+    // Past a probe interval, so a repeated event would be in the database by now.
     thread::sleep(Duration::from_millis(2500));
     let events = run.events();
     for name in ["held", "hold-ended"] {
@@ -6013,7 +6003,6 @@ fn a_disabled_project_is_in_the_status_file_as_not_enabled_and_not_held() {
     assert!(demo["awakeWindow"].is_null(), "{status}");
 }
 
-/// The Project named `name` in a status document.
 fn status_project(status: &Value, name: &str) -> Value {
     status["projects"]
         .as_array()
@@ -6478,7 +6467,6 @@ fn a_child_that_exited_for_another_reason_leaves_its_kind_startable_on_a_stale_r
     assert_eq!(starts_on_a_reading_older_than_the_exit("failed", "1", 2), 2);
 }
 
-/// Runs the `try-again` command against `state_root`, as a user would.
 fn try_again(state_root: &Path, project: &str) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .args(["try-again", project, "--state-root"])
@@ -6665,12 +6653,10 @@ fn two_projects_with_deep_queues_share_a_pool_and_their_starts_alternate() {
     assert_eq!(starts[0]["slot"], 0, "{starts:?}");
     assert_eq!(starts[1]["slot"], 1, "{starts:?}");
     let freed = &starts[2..10];
-    // Which Children end first is only a claim-latency apart for the two Projects, so assert on
-    // the event order instead of a fixed demo/other sequence: a freed Slot goes to the Project with
-    // fewer running Children (the one whose Child just ended, unless the Pool started out as two
-    // of one Project because the other's Demand was not yet known). The first two Children are
-    // released together, so both can end before the next start: the Projects are then tied and
-    // that start may take either free Slot.
+    // The two Projects' Children end a claim latency apart, so assert on event order, not a fixed
+    // sequence: a freed Slot goes to the Project with fewer running Children. The first two
+    // Children are released together and can both end before the next start, which leaves the
+    // Projects tied, so that start may take either free Slot.
     for start in freed {
         let position = events.iter().position(|e| e == *start).unwrap();
         let before = &events[..position];
@@ -7923,7 +7909,6 @@ fn build_with_a_waiting_child(issue: &str) -> Build {
     }
 }
 
-/// Waits until the State root's roots are exactly `wanted`.
 fn wait_for_rooted_builds(run: &Run, wanted: &[PathBuf]) {
     let mut wanted = wanted.to_vec();
     wanted.sort();
@@ -7939,7 +7924,6 @@ fn wait_for_rooted_builds(run: &Run, wanted: &[PathBuf]) {
     }
 }
 
-/// Waits until the build's launcher has started a dispatch Child.
 fn wait_for_a_dispatch_child(run: &Run, build: &Path) {
     let deadline = Instant::now() + Duration::from_secs(10);
     while !fs::read_to_string(build.join("log"))
@@ -8412,8 +8396,7 @@ fn a_stop_request_after_a_replacement_reaches_the_child_that_crossed() {
 #[test]
 fn a_handoff_that_cannot_write_its_queue_reports_the_count_lost_and_does_not_carry_it_across() {
     let state_root = scratch_dir("handoff-loses-queue").join("state");
-    // A directory where the database should be: every open fails until it is removed.
-    fs::create_dir_all(state_root.join("katabatic.db")).unwrap();
+    block_the_database(&state_root);
     let run = Build {
         check_interval: Some(1),
         pool: 1,
@@ -9586,14 +9569,14 @@ fn the_program_waits_for_a_sweep_still_running_when_it_is_asked_to_stop() {
     assert!(run.wait_for_exit(Duration::from_secs(10)).success());
 }
 
-/// Makes every Child record under the State root unreadable to any build's reader without naming
-/// a field: every number in it becomes a string, and its `project` stays. Returns how many.
-/// Holds only while Katabatic leaves a running Child's record alone after `child-claimed`; a later
-/// rewrite would undo the damage before Apply reads it.
 fn children_dir(state_root: &Path) -> PathBuf {
     state_root.join("children")
 }
 
+/// Makes every Child record under the State root unreadable to any build's reader without naming
+/// a field: every number in it becomes a string, and its `project` stays. Returns how many.
+/// Holds only while Katabatic leaves a running Child's record alone after `child-claimed`; a later
+/// rewrite would undo the damage before Apply reads it.
 fn make_the_records_unreadable(state_root: &Path) -> usize {
     let dir = children_dir(state_root);
     let files: Vec<PathBuf> = fs::read_dir(&dir)
@@ -11132,7 +11115,6 @@ fn pause_until(state_root: &Path, project: &str, ends: SystemTime) {
     .unwrap();
 }
 
-/// Runs `pause` or `resume` with `args` against `state_root`, as a user would.
 fn pause_command(state_root: &Path, command: &str, args: &[&str]) -> std::process::Output {
     Command::new(env!("CARGO_BIN_EXE_katabatic"))
         .arg(command)
