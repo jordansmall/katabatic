@@ -1361,6 +1361,35 @@ fn a_project_of_weight_two_gets_twice_the_starts_of_a_project_of_weight_one_as_s
         );
         thread::sleep(Duration::from_millis(20));
     }
+    // A reading counts only the Children claimed before its probe began, and demo's first reading
+    // predates its six claims. The stand-in logs `start demand` after the core records the probe's
+    // start, so the first line after the claims may be a probe begun before them. A probe starts
+    // only once the last was answered, so the second began after them; the core times the next
+    // probe by applying a reading, so the third shows that reading applied.
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while run
+        .events_named("child-claimed")
+        .iter()
+        .filter(|e| e["project"] == "demo")
+        .count()
+        < 6
+    {
+        assert!(
+            Instant::now() < deadline,
+            "demo's Children were not claimed: {:?}",
+            run.events_named("child-claimed")
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
+    let probes = count(&run.log(), "start demand");
+    while count(&run.log(), "start demand") < probes + 3 {
+        assert!(
+            Instant::now() < deadline,
+            "demo's Demand was not read again after its claims: {:?}",
+            run.log()
+        );
+        thread::sleep(Duration::from_millis(20));
+    }
     run.release();
 
     let deadline = Instant::now() + Duration::from_secs(20);
