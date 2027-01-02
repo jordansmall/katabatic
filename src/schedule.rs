@@ -78,6 +78,7 @@ pub struct Config {
 #[serde(rename_all = "lowercase")]
 pub enum Kind {
     Recover,
+    Security,
     Research,
     Work,
 }
@@ -87,6 +88,7 @@ impl Kind {
     pub fn name(self) -> &'static str {
         match self {
             Kind::Recover => "recover",
+            Kind::Security => "security",
             Kind::Research => "research",
             Kind::Work => "work",
         }
@@ -224,6 +226,7 @@ pub enum Unclaimed {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Demand {
     pub recover: usize,
+    pub security: usize,
     pub research: usize,
     pub work: usize,
 }
@@ -855,6 +858,7 @@ struct ProjectState {
     weight: usize,
     cap: Option<usize>,
     recover: usize,
+    security: usize,
     research: usize,
     work: usize,
     read_at: Duration,
@@ -1779,10 +1783,9 @@ impl Core {
                         && self.box_due.get(*name).is_some_and(|due| at >= *due)
                 })
                 .min_by_key(|(index, name)| {
-                    let demanded = self
-                        .projects
-                        .get(*name)
-                        .is_some_and(|state| state.recover + state.research + state.work > 0);
+                    let demanded = self.projects.get(*name).is_some_and(|state| {
+                        state.recover + state.security + state.research + state.work > 0
+                    });
                     (self.build_group(name), !demanded, *index)
                 })
                 .map(|(_, name)| name.clone());
@@ -1990,7 +1993,11 @@ impl Core {
                     state.interval = self.base_interval;
                     state.growing = false;
                 }
-                if demand.recover == 0 && demand.research == 0 && demand.work == 0 {
+                if demand.recover == 0
+                    && demand.security == 0
+                    && demand.research == 0
+                    && demand.work == 0
+                {
                     if state.growing {
                         state.interval = state.interval.saturating_mul(2).min(ceiling);
                     }
@@ -2003,6 +2010,7 @@ impl Core {
                 }
                 let next = due_after(&mut *self.source, at, state.interval);
                 state.recover = demand.recover;
+                state.security = demand.security;
                 state.research = demand.research;
                 state.work = demand.work;
                 state.read_at = seen;
@@ -2158,6 +2166,7 @@ impl Core {
                 // A Child started on an older reading could miss a Foreign claim
                 // that a working probe would have shown.
                 state.recover = 0;
+                state.security = 0;
                 state.research = 0;
                 state.work = 0;
                 state.read_at = seen;
@@ -2836,6 +2845,7 @@ impl Core {
             .count();
         let count = match kind {
             Kind::Recover => state.recover,
+            Kind::Security => state.security,
             Kind::Research => state.research,
             Kind::Work => state.work,
         };
@@ -2925,19 +2935,21 @@ impl Core {
         }
         match self.backing_off.get(project) {
             Some(back_off) if back_off.trial.is_some() || at < back_off.due => None,
-            Some(_) => self.next_kind(project, false),
-            None => self.next_kind(project, true),
+            Some(_) => self.next_kind(project, true),
+            None => self.next_kind(project, false),
         }
     }
 
-    /// Recover while none runs for the Project; then research while none runs,
-    /// so a long work queue never starves either; then work; then research
-    /// again and recover again while their Demand remains. `None` when no
-    /// kind has Demand left.
-    /// A Trial Child never recovers: it is there to show whether new work succeeds.
+    /// Recover while none runs for the Project; then security while none runs;
+    /// then research while none runs, so a long work queue never starves any
+    /// of them; then work; then research again and recover again while their
+    /// Demand remains. There is no security again: a Project has at most one
+    /// security Child at a time. `None` when no kind has Demand left.
+    /// A Trial Child never recovers and never runs security: it is there to
+    /// show whether new work succeeds.
     /// A Project whose Code Forge has no pull requests never recovers: the
     /// operator relabels its Stranded claims.
-    fn next_kind(&self, project: &str, recover: bool) -> Option<Kind> {
+    fn next_kind(&self, project: &str, trial: bool) -> Option<Kind> {
         let running = |kind| {
             self.children
                 .iter()
@@ -2952,12 +2964,18 @@ impl Core {
             .projects
             .get(project)
             .is_some_and(|state| state.has_pull_requests);
-        let may_recover = recover
+        let may_recover = !trial
             && has_pull_requests
             && !spent(Kind::Recover)
             && self.remaining(project, Kind::Recover) > 0;
         if may_recover && !running(Kind::Recover) {
             Some(Kind::Recover)
+        } else if !trial
+            && !spent(Kind::Security)
+            && !running(Kind::Security)
+            && self.remaining(project, Kind::Security) > 0
+        {
+            Some(Kind::Security)
         } else if !spent(Kind::Research)
             && !running(Kind::Research)
             && self.remaining(project, Kind::Research) > 0

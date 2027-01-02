@@ -1017,6 +1017,7 @@ impl Edge {
                     seen,
                     demand: Demand {
                         recover: usize::try_from(recover).unwrap_or(usize::MAX),
+                        security: 0,
                         research: usize::try_from(research).unwrap_or(usize::MAX),
                         work: usize::try_from(work).unwrap_or(usize::MAX),
                     },
@@ -3340,6 +3341,7 @@ fn watch_a_leftover(
 fn launch_kind(kind: Kind) -> child::Kind {
     match kind {
         Kind::Recover => child::Kind::Recover,
+        Kind::Security => child::Kind::Security,
         Kind::Research => child::Kind::Research,
         Kind::Work => child::Kind::Work,
     }
@@ -3349,6 +3351,7 @@ fn kind_from_name(name: &str) -> Kind {
     // A kind this build does not know holds its Slot all the same.
     match name {
         "recover" => Kind::Recover,
+        "security" => Kind::Security,
         "research" => Kind::Research,
         _ => Kind::Work,
     }
