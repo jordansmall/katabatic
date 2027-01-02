@@ -241,7 +241,7 @@ fn next(rx: &Receiver<Message>) -> Message {
         .expect("no message from the Child")
 }
 
-/// The `Merged` that the fixture's merged `settled` line sends ahead of `Ended`, then the message after it.
+/// Asserts the `Merged` that the fixture's `settled` line sends, then returns the next message.
 fn next_after_merged(rx: &Receiver<Message>) -> Message {
     assert_eq!(
         next(rx),
@@ -691,7 +691,7 @@ fn a_child_released_while_waiting_that_then_exits_ends_the_wait_just_before_it_e
     assert!(first.recv_timeout(Duration::from_millis(200)).is_err());
 }
 
-/// Releases `stop`'s Child and has a new supervisor take it up, returning that supervisor's channel.
+/// Releases `stop`'s Child and returns the channel of a new supervisor that takes it up.
 fn release_and_take_up(fx: &Fixture, stop: &Stop) -> Receiver<Message> {
     let released = stop.release().expect("a running Child can be released");
     take_up_released(fx, released)
@@ -898,7 +898,7 @@ fn a_child_reaped_before_the_release_is_reported_ended_with_its_exit_code_once_t
     );
     fx.set_var("STAND_IN_EXIT_ON_SIGNAL", "1");
     fx.set_var("STAND_IN_EXIT", "7");
-    // The report pipe stays open after the launcher is gone, so the first supervisor is still there.
+    // The report pipe outlives the launcher, so the first supervisor is still there.
     fx.set_var("STAND_IN_LINGER", "2");
     let (stop, first) = fx.start_stoppable(Kind::Work, Duration::from_secs(30));
     assert!(matches!(next(&first), Message::Started { .. }));
@@ -990,8 +990,6 @@ fn the_stand_in_leaves_its_signals_unblocked_in_exactly_one_thread() {
     );
 }
 
-/// The record's descriptors are the ones the launcher passed in, not the stand-in's own signal
-/// pipe.
 #[test]
 fn the_stand_in_records_no_descriptor_it_was_not_started_with_when_routing_signals() {
     let fds_of = |name: &str, signals: bool| {
@@ -1379,7 +1377,7 @@ fn the_fixture_spindrifts_own_writer_produces_is_decoded() {
     for want in expected {
         assert_eq!(next(&rx), event(want));
     }
-    // The fixture's `settled` line carries `reason: merged`, and sits between the ci_wait and image_build lines.
+    // The fixture's `reason: merged` `settled` line sits between its ci_wait and image_build lines.
     assert_eq!(
         next(&rx),
         Message::Merged {
@@ -2173,8 +2171,8 @@ fn the_channel_closes_once_an_aborted_child_ends_however_long_the_bound() {
     );
 }
 
-/// The fixture's released settle line retargeted to the recover Box's issue and set to `outcome`. For
-/// "released"/"dispatchable" the retargeting is the only change, so that row reads the fixture's own line.
+/// The fixture's released settle line, retargeted to the recover Box's issue and set to `outcome`
+/// and `state`. For "released" and "dispatchable" the retargeting is the only change.
 fn recover_settled(outcome: &str, state: &str) -> String {
     let mut record: Value = serde_json::from_str(&fixture_line(&[
         ("event", "settled"),

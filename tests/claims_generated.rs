@@ -36,7 +36,6 @@ fn end_as(ending: Ending) -> ChildEnd {
     }
 }
 
-/// Two Projects share "s1", two share "s2", and one is alone on "s3".
 const PROJECTS: [(&str, &str); 5] = [
     ("alpha", "s1"),
     ("bravo", "s1"),
@@ -137,7 +136,7 @@ struct Child {
     ended: Option<Duration>,
 }
 
-/// What the generated runs add up to, so the properties can be shown not to hold vacuously.
+/// What the generated runs add up to.
 #[derive(Debug, Default)]
 struct Coverage {
     starts: usize,

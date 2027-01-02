@@ -8,7 +8,6 @@ use std::sync::atomic::{AtomicU32, Ordering};
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// A fresh directory no other test uses.
 fn scratch_dir(label: &str) -> PathBuf {
     let dir = std::env::temp_dir().join(format!(
         "katabatic-apply-{label}-{}-{}",
@@ -48,7 +47,6 @@ fn build_with(label: &str, description: &[u8]) -> PathBuf {
     build
 }
 
-/// A build of the fixture description with its `host.timeZoneFile` set to `zone_file`.
 fn build_with_zone_file(label: &str, zone_file: Option<&Path>) -> PathBuf {
     let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/description.json");
     let mut description: serde_json::Value =

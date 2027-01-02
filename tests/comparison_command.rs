@@ -33,7 +33,6 @@ fn build(fixture: &str) -> PathBuf {
     dir
 }
 
-/// Puts the named fixture into the existing `dir` as its `description.json`.
 fn build_in(dir: &Path, fixture: &str) {
     let source = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/comparison-builds")

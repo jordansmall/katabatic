@@ -1,5 +1,5 @@
 //! `katabatic stats <project>` run as a separate process against a State root whose Applied build
-//! names a stand-in launcher, asserting only on its exit code, stdout, and what the stand-in records.
+//! names a stand-in launcher. The tests read only its exit code, stdout and the stand-in's records.
 
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};

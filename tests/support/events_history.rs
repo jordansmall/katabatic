@@ -1,6 +1,5 @@
-//! The one of-every-shape Events history, written through the real writer. Shared by
-//! `surfaces.rs`, which pins the committed database fixtures to it, and the dashboard tests, which seed
-//! their ordinary history with it.
+//! The one of-every-shape Events history, written through the real writer. `surfaces.rs` pins the
+//! committed database fixtures to it, and the dashboard tests seed their ordinary history with it.
 // Each test crate that pulls this in uses only part of it.
 #![allow(dead_code)]
 

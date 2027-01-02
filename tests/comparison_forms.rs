@@ -1,6 +1,6 @@
-//! `katabatic compare` in its two forms: the `--json` document and the human text, run over the same
-//! builds, show the same facts. Only the command's output is read, and the human text is reduced to
-//! facts (a name, a setting, its old and new value) before comparing, so its layout is not asserted.
+//! The two forms of `katabatic compare`, the `--json` document and the human text, show the same
+//! facts for the same builds. Only the command's output is read, and the human text is reduced to
+//! facts (a name, a setting, its old and new value) first, so its layout is not asserted.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -113,7 +113,6 @@ fn differences(facts: &mut Vec<Fact>, scope: &str, group: &Value) {
     }
 }
 
-/// Every fact the JSON document states.
 fn facts_of_document(document: &Value) -> Vec<Fact> {
     let mut facts = vec![
         fact(

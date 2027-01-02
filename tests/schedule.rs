@@ -5880,7 +5880,8 @@ fn a_research_child_that_finds_nothing_stops_research_while_others_still_run() {
     assert_eq!(core.status("alpha").unwrap().running, 2);
 }
 
-/// Starts one work Child, which finds nothing and exits at 10s, with the reading of 1s still holding Demand.
+/// Starts one work Child, which finds nothing and exits at 10s, with the reading of 1s still
+/// holding Demand.
 fn core_with_work_spent() -> Core {
     let (mut core, _) = core_at(config(1, vec![project("alpha")]), secs(0));
     let first = started(&core.handle(reading("alpha", secs(1), 2)));
@@ -8924,14 +8925,13 @@ fn a_passing_build_leaves_a_hold_an_edge_reported_in_force() {
 }
 
 // The edge only reports builds the core asked for, so this path is effectively
-// unreachable; the record is still written as before, not as a feature.
+// unreachable; the record it writes is incidental, not a feature.
 #[test]
 fn a_build_that_ends_for_a_project_the_core_does_not_know_changes_nothing_but_the_record() {
     let (mut core, _) = unbuilt(config(2, vec![project("alpha")]), secs(0));
 
     let actions = core.handle(box_built("gamma", BoxResult::Passed, secs(2)));
 
-    // Only the line, which is no Hold and starts nothing.
     assert_eq!(
         actions,
         vec![box_built_record("gamma", BoxResult::Passed, 0)]

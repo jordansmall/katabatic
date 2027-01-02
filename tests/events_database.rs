@@ -2145,20 +2145,10 @@ fn assert_row(root: &Path, id: &str, expected: &[(&str, rusqlite::types::Value)]
     assert_eq!(named_row(root, id), expected, "row of {id}");
 }
 
-/// One Child-affecting event of every kind, in the order each row's columns depend on, read
-/// back through `children_v1` with every column named.
-///
-/// Arrival order the rows rely on:
-/// - `recover-outcome` names no Child: it follows the recover Child's own `child-ended` (which
-///   writes `recover` itself) and lands on the latest ended row of that issue, so no later-ended
-///   row of the issue may exist yet.
-/// - A late `pr-merged` names no Child: it follows the `child-ended` that carries the `prUrl`.
-/// - `child-not-started` precedes `child-ended`, which clears `not_started_why` and `error`.
-/// - A leftover event follows the Child's start: it closes only a row that is still running.
-/// - A `pr-merged` that names a Child with no row makes a `running` row with no `kind` or
-///   `started_at`; that holds only because it arrives while the Child is live.
-/// - `limit_waits` and `pass_logs` are not idempotent: each event is recorded once, under one id.
-/// - `waiting-out-a-limit-ended` touches no column.
+/// The events arrive in the order the columns depend on. `recover-outcome` lands on the latest
+/// ended row of its issue and a late `pr-merged` on the row that carries the `prUrl`, so each
+/// follows that Child's `child-ended`. A leftover event closes only a running row. Each event
+/// has one id because `limit_waits` and `pass_logs` are not idempotent.
 #[test]
 fn one_event_of_every_kind_that_affects_a_child_fills_every_column_of_its_row() {
     use rusqlite::types::Value::{Integer, Null};
@@ -2496,7 +2486,7 @@ fn one_event_of_every_kind_that_affects_a_child_fills_every_column_of_its_row() 
         ],
     );
 
-    // Each leftover kind closes a running row alike; the issue, which a start never sets, stays NULL.
+    // Every leftover kind closes a running row alike. No start sets the issue, so it stays NULL.
     for (i, kind) in ["gone", "asked", "ended"].into_iter().enumerate() {
         let id = format!("child-l-{kind}");
         assert_row(
