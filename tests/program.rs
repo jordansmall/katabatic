@@ -3956,6 +3956,21 @@ impl Run {
         .unwrap_or(None)
     }
 
+    /// `child_column`, but from `children_v2`, the view that adds `source`.
+    fn child_v2_column(&self, child_id: &str, column: &str) -> Option<String> {
+        let db = rusqlite::Connection::open_with_flags(
+            self.state_root.join("katabatic.db"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .unwrap();
+        db.query_row(
+            &format!("SELECT {column} FROM children_v2 WHERE id = ?1"),
+            [child_id],
+            |row| row.get(0),
+        )
+        .unwrap_or(None)
+    }
+
     /// The `event` and `child` columns of the `events_v1` rows whose `child_id` is `child_id`.
     fn events_of_child_id(&self, child_id: &str) -> Vec<(String, i64)> {
         let db = rusqlite::Connection::open_with_flags(
@@ -11237,6 +11252,43 @@ fn a_project_with_due_sources_starts_one_security_child_that_claims_and_settles_
     let ended = &run.wait_for_event("child-ended")[0];
     assert_eq!(ended["source"], "osv", "{ended:?}");
     assert_eq!(ended["outcome"], "complete", "{ended:?}");
+}
+
+#[test]
+fn a_settled_security_child_carries_the_sweeps_note_and_its_source_into_the_events_database() {
+    let claim = r#"{"v":1,"event":"box","chore":"osv","key_kind":"security","phase":"initial"}"#;
+    let settled = r#"{"v":1,"event":"settled","chore":"osv","key_kind":"security","state":"complete","reason":"findings-filed","note":"2 filed, 1 promoted, 1 dropped"}"#;
+    let run = Build {
+        pool: 1,
+        security_sources: vec!["osv"],
+        security: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_WAIT_FOR": "@ROOT@/release",
+            "STAND_IN_REPORT_AFTER": format!("{settled}\n"),
+        })),
+        ..Build::default()
+    }
+    .start("security-note");
+    let child_id = run.wait_for_event("child-started")[0]["childId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run.wait_for_event("child-claimed");
+
+    run.release();
+    let ended = &run.wait_for_event("child-ended")[0];
+
+    assert_eq!(ended["source"], "osv", "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+    assert_eq!(ended["why"], "2 filed, 1 promoted, 1 dropped", "{ended:?}");
+    let column = |name| run.child_v2_column(&child_id, name);
+    assert_eq!(column("kind").as_deref(), Some("security"));
+    assert_eq!(column("source").as_deref(), Some("osv"));
+    assert_eq!(column("outcome").as_deref(), Some("complete"));
+    assert_eq!(
+        column("why").as_deref(),
+        Some("2 filed, 1 promoted, 1 dropped")
+    );
 }
 
 #[test]
