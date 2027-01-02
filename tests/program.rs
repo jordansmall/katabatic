@@ -6178,6 +6178,165 @@ fn a_failed_probe_shows_in_the_status_file_as_failed_with_no_count() {
     }
 }
 
+const SOURCES_ANSWER: &str = r#"{"v":1,"kinds":{"work":{"ready":0},"research":{"ready":0},"recover":{"ready":0},"security":[{"name":"osv","due":true},{"name":"audit","due":false,"next_due":"2027-03-04T05:06:07Z"},{"name":"dependabot","due":false,"next_due":"on_tip_move"},{"name":"scanner","unreadable":true,"reason":"token expired"}]},"error":null}"#;
+
+#[test]
+fn the_status_file_shows_each_security_source_in_the_launchers_order_with_its_state() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{SOURCES_ANSWER}\n") })),
+        ..Build::default()
+    }
+    .start("status-security-sources");
+
+    let status = run.wait_for_status("the sources", |s| {
+        s["projects"][0]["securitySources"] != json!(null)
+    });
+    assert_eq!(
+        status["projects"][0]["securitySources"],
+        json!([
+            { "name": "osv", "state": "due" },
+            { "name": "audit", "state": "not-due", "until": "2027-03-04T05:06:07Z" },
+            { "name": "dependabot", "state": "not-due-until-tip-move" },
+            { "name": "scanner", "state": "unreadable", "reason": "token expired" },
+        ]),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_project_with_no_security_sources_has_no_section_for_them_in_the_status_file() {
+    let run = Build {
+        research_demand: 1,
+        gate_first_probe: false,
+        ..Build::default()
+    }
+    .start("status-no-security-sources");
+
+    let status = run.wait_for_status("a demand reading", |s| {
+        s["projects"][0]["demand"]["research"]["count"] != json!(null)
+    });
+    let demo = status["projects"][0].as_object().unwrap();
+    assert!(!demo.contains_key("securitySources"), "{status}");
+}
+
+#[test]
+fn a_failed_probe_shows_the_sources_of_the_last_reading_as_not_known() {
+    let failing = json!({ "STAND_IN_STDOUT": "no counts here\n", "STAND_IN_EXIT": "3" });
+    let run = Build {
+        probe_runs: Some(json!([
+            { "STAND_IN_STDOUT": format!("{SOURCES_ANSWER}\n") },
+            failing,
+        ])),
+        ..Build::default()
+    }
+    .start("status-security-sources-failed");
+
+    let status = run.wait_for_status("the sources not known", |s| {
+        s["projects"][0]["probeFailed"] == true
+    });
+    assert_eq!(
+        status["projects"][0]["securitySources"],
+        json!([
+            { "name": "osv", "state": "not-known" },
+            { "name": "audit", "state": "not-known" },
+            { "name": "dependabot", "state": "not-known" },
+            { "name": "scanner", "state": "not-known" },
+        ]),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_rate_limited_probe_shows_the_sources_of_the_last_reading_as_not_known() {
+    let limited = r#"{"v":1,"kinds":null,"error":{"class":"rate_limited","reset":null}}"#;
+    let run = Build {
+        probe_runs: Some(json!([
+            { "STAND_IN_STDOUT": format!("{SOURCES_ANSWER}\n") },
+            { "STAND_IN_STDOUT": format!("{limited}\n"), "STAND_IN_EXIT": "4" },
+        ])),
+        ..Build::default()
+    }
+    .start("status-security-sources-rate-limited");
+
+    let status = run.wait_for_status("the sources not known", |s| {
+        s["projects"][0]["securitySources"][0]["state"] == "not-known"
+    });
+    assert_eq!(
+        status["projects"][0]["securitySources"],
+        json!([
+            { "name": "osv", "state": "not-known" },
+            { "name": "audit", "state": "not-known" },
+            { "name": "dependabot", "state": "not-known" },
+            { "name": "scanner", "state": "not-known" },
+        ]),
+        "{status}"
+    );
+}
+
+#[test]
+fn a_probe_held_for_a_credential_shows_the_sources_of_the_last_reading_as_not_known() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{SOURCES_ANSWER}\n") })),
+        missing_credential: true,
+        secrets: Some(("DEMO_TOKEN=x\n".to_string(), 0o600)),
+        ..Build::default()
+    }
+    .start("status-security-sources-held");
+
+    run.wait_for_status("the sources", |s| {
+        s["projects"][0]["securitySources"] != json!(null)
+    });
+    write_secrets(&run.root.join("secrets"), "OTHER=y\n");
+
+    let status = run.wait_for_status("the sources not known", |s| {
+        s["projects"][0]["securitySources"][0]["state"] == "not-known"
+    });
+    assert_eq!(
+        status["projects"][0]["securitySources"],
+        json!([
+            { "name": "osv", "state": "not-known" },
+            { "name": "audit", "state": "not-known" },
+            { "name": "dependabot", "state": "not-known" },
+            { "name": "scanner", "state": "not-known" },
+        ]),
+        "{status}"
+    );
+    assert!(!other_holds(&status).is_empty(), "{status}");
+}
+
+#[test]
+fn a_probe_that_cannot_be_started_shows_the_sources_of_the_last_reading_as_not_known() {
+    let run = Build {
+        probe: Some(json!({ "STAND_IN_STDOUT": format!("{SOURCES_ANSWER}\n") })),
+        ..Build::default()
+    }
+    .start("status-security-sources-unstartable");
+
+    run.wait_for_status("the sources", |s| {
+        s["projects"][0]["securitySources"] != json!(null)
+    });
+    fs::remove_file(run.root.join("bin").join("demo")).unwrap();
+
+    let status = run.wait_for_status("the sources not known", |s| {
+        s["projects"][0]["securitySources"][0]["state"] == "not-known"
+    });
+    assert_eq!(
+        status["projects"][0]["securitySources"],
+        json!([
+            { "name": "osv", "state": "not-known" },
+            { "name": "audit", "state": "not-known" },
+            { "name": "dependabot", "state": "not-known" },
+            { "name": "scanner", "state": "not-known" },
+        ]),
+        "{status}"
+    );
+    assert!(
+        run.stderr().contains("katabatic: cannot probe demo"),
+        "{}",
+        run.stderr()
+    );
+}
+
 /// Every file under `dir` with its contents, and every directory, by path relative to `dir`.
 /// The lock file is read by its metadata alone: opening it in the process that holds the lock
 /// would drop the lock.
