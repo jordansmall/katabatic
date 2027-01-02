@@ -108,10 +108,9 @@ jobs:
 
       # This step restores; its post-step collects, saves and purges. A limit
       # of 0 collects everything not rooted before saving, so an entry holds
-      # only what the current pins need, not every earlier pin's closures. Any
-      # run whose key missed saves, scoped to its ref. Every run then purges:
-      # purge-created: 0 deletes that ref's older caches, but never the
-      # primary key's.
+      # only what the current pins need. A run whose key missed saves, scoped
+      # to its ref. Every run then purges that ref's older caches
+      # (purge-created: 0), but never the primary key's.
       - name: Cache the Nix store
         id: cache
         if: steps.scope.outputs.docs-only != 'true'
@@ -146,12 +145,10 @@ jobs:
           > /dev/null
 
       # The cache post-step collects whatever is not rooted, and
-      # `nix flake check` leaves no roots. Root the check outputs (no-op
-      # builds) and the flake inputs, or a warm run would rebuild spindrift
-      # and refetch nixpkgs. `shell: bash` enables pipefail, so a failed eval
-      # fails the step instead of letting GC strip the store before it is saved.
-      # A primary-key hit neither collects nor saves, so rooting is skipped.
-      # A program-only run roots just its group, not all the checks it skipped.
+      # `nix flake check` leaves no roots, so without these a warm run would
+      # rebuild spindrift and refetch nixpkgs. `shell: bash` enables pipefail,
+      # so a failed eval fails the step before GC strips the store. A
+      # primary-key hit neither collects nor saves, so rooting is skipped.
       - name: Root what the next run reuses
         if: steps.scope.outputs.docs-only != 'true' && steps.cache.outputs.hit-primary-key != 'true'
         shell: bash

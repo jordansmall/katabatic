@@ -1,7 +1,6 @@
 result
 result-*
 
-# secrets
 harness.env
 
 # spindrift run state: logs, local issues, image fallback artifacts
