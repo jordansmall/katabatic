@@ -622,7 +622,7 @@ fn a_ledger_with_a_child_open_whose_facts_cannot_be_read_carries_no_child_facts(
     let root = scratch("app-ledger-open-unread");
     let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
     db.execute_batch(
-        "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+        "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v2 AS SELECT 1 AS x;",
     )
     .unwrap();
     drop(db);
@@ -3379,7 +3379,7 @@ fn with_views_the_database_cannot_query_no_log_is_served_and_the_text_says_why()
     let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
     db.execute_batch(
         "CREATE VIEW events_v1 AS SELECT 1 AS id;
-         CREATE VIEW children_v1 AS SELECT 1 AS id;",
+         CREATE VIEW children_v2 AS SELECT 1 AS id;",
     )
     .unwrap();
     drop(db);
@@ -5350,7 +5350,7 @@ fn the_child_resource_over_a_database_that_fails_a_read_says_it_cannot_be_read()
     let body = child_resource_over("unreadable", |root| {
         let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
         db.execute_batch(
-            "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+            "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v2 AS SELECT 1 AS x;",
         )
         .unwrap();
     });
@@ -6348,7 +6348,7 @@ fn an_events_database_that_cannot_be_read_is_answered_as_a_typed_fact_never_pros
             &|root| {
                 let db = rusqlite::Connection::open(root.join("katabatic.db")).unwrap();
                 db.execute_batch(
-                    "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v1 AS SELECT 1 AS x;",
+                    "CREATE VIEW events_v1 AS SELECT 1 AS x; CREATE VIEW children_v2 AS SELECT 1 AS x;",
                 )
                 .unwrap();
             },

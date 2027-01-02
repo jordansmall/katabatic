@@ -1,5 +1,5 @@
 //! The read model: the one place Katabatic's readers, such as the Dashboard, open the Events
-//! database. It reads only `events_v1` and `children_v1`, and writes nothing under the State root.
+//! database. It reads only `events_v1` and `children_v2`, and writes nothing under the State root.
 
 use std::collections::BTreeSet;
 use std::fmt::Write as _;
@@ -174,6 +174,8 @@ pub struct Child {
     /// The `at` of its `child-started`.
     pub started: Option<String>,
     pub kind: Option<Open<schedule::Kind>>,
+    /// The Security source of a security Child; none for every other kind.
+    pub source: Option<String>,
     pub slot: Option<String>,
     pub ended: bool,
     /// The `at` of the first event that ended it. For a `leftover-child-gone` or
@@ -446,7 +448,7 @@ pub fn open(state_root: &Path) -> Result<ReadModel, Unavailable> {
     let views: i64 = db
         .query_row(
             "SELECT count(*) FROM sqlite_master
-             WHERE type = 'view' AND name IN ('events_v1', 'children_v1')",
+             WHERE type = 'view' AND name IN ('events_v1', 'children_v2')",
             [],
             |row| row.get(0),
         )
@@ -532,8 +534,8 @@ fn reconciled_end() -> String {
     )
 }
 
-/// Every column `child_of` reads, in its order, of a Child `c` of `children_v1` as `reconciled`,
-/// with what `children_v1` alone cannot say:
+/// Every column `child_of` reads, in its order, of a Child `c` of `children_v2` as `reconciled`,
+/// with what `children_v2` alone cannot say:
 ///
 /// - The writer closes a row on any leftover event, an ask to stop included; but the Child may
 ///   still be running after that ask, so only `leftover-child-gone` and `leftover-child-ended`
@@ -559,7 +561,8 @@ fn reconciled_columns() -> String {
               ELSE c.issue END,
          c.pr_url, c.child_log, c.pass_logs, c.pr_merged_at,
          (SELECT json_extract(e.event, '$.settleReason') FROM events_v1 e
-          WHERE e.child_id = c.id AND e.kind = '{child_ended}' ORDER BY e.at DESC LIMIT 1)"
+          WHERE e.child_id = c.id AND e.kind = '{child_ended}' ORDER BY e.at DESC LIMIT 1),
+         c.source"
     )
 }
 
@@ -615,6 +618,7 @@ fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
         child_log: text(15)?,
         pass_logs,
         settle_reason: text(18)?,
+        source: text(19)?,
         merged_later,
         ..Child::default()
     })
@@ -623,7 +627,7 @@ fn child_of(row: &rusqlite::Row) -> rusqlite::Result<Child> {
 fn child_sql() -> String {
     let columns = reconciled_columns();
     format!(
-        "SELECT {columns} FROM children_v1 c
+        "SELECT {columns} FROM children_v2 c
          WHERE c.id = ?1 AND c.started_at IS NOT NULL AND c.state <> 'not-started'
            AND c.number IS NOT NULL AND c.project IS NOT NULL"
     )
@@ -644,7 +648,7 @@ fn history_sql(after: bool) -> String {
         ""
     };
     format!(
-        "SELECT {columns} FROM children_v1 c
+        "SELECT {columns} FROM children_v2 c
          WHERE {ended} AND coalesce(c.ended_by, '') <> 'leftover' {seek}
          ORDER BY c.ended_at DESC, c.id ASC"
     )
@@ -653,7 +657,7 @@ fn history_sql(after: bool) -> String {
 /// The Child `?1` if History shows it: a row of `history_sql` or `history_leftovers_sql`.
 fn history_cursor_sql() -> String {
     let (columns, ended) = (reconciled_columns(), ended_child());
-    format!("SELECT {columns} FROM children_v1 c WHERE c.id = ?1 AND {ended}")
+    format!("SELECT {columns} FROM children_v2 c WHERE c.id = ?1 AND {ended}")
 }
 
 /// The ended Children a leftover event closed, in the order of `history_sql` by their reconciled
@@ -666,7 +670,7 @@ fn history_cursor_sql() -> String {
 fn history_leftovers_sql() -> String {
     let (columns, end) = (reconciled_columns(), reconciled_end());
     format!(
-        "SELECT {columns} FROM children_v1 c
+        "SELECT {columns} FROM children_v2 c
          WHERE c.ended_by = 'leftover' AND c.state || '' = 'ended'
            AND c.started_at IS NOT NULL AND c.ended_at IS NOT NULL
            AND c.number IS NOT NULL AND c.project IS NOT NULL
@@ -689,10 +693,10 @@ fn projects_sql() -> String {
     let ended = ended_child();
     format!(
         "WITH RECURSIVE p(project) AS (
-             SELECT (SELECT c.project FROM children_v1 c
+             SELECT (SELECT c.project FROM children_v2 c
                      WHERE c.project IS NOT NULL AND {ended} ORDER BY c.project LIMIT 1)
              UNION ALL
-             SELECT (SELECT c.project FROM children_v1 c
+             SELECT (SELECT c.project FROM children_v2 c
                      WHERE c.project > p.project AND {ended} ORDER BY c.project LIMIT 1)
              FROM p WHERE p.project IS NOT NULL
          )
@@ -704,7 +708,7 @@ fn projects_sql() -> String {
 fn running_sql() -> String {
     let columns = reconciled_columns();
     format!(
-        "SELECT {columns} FROM children_v1 c
+        "SELECT {columns} FROM children_v2 c
          WHERE c.project = ?1 AND c.number = ?2 AND c.slot = ?3 AND c.state = 'running'
          ORDER BY c.id DESC"
     )
@@ -722,10 +726,10 @@ fn leftovers_sql() -> String {
     let columns = reconciled_columns();
     format!(
         "SELECT * FROM (
-             SELECT {columns} FROM children_v1 c
+             SELECT {columns} FROM children_v2 c
              WHERE c.state = 'running' AND c.project = ?1 AND c.number + 0 = ?2
              UNION ALL
-             SELECT {columns} FROM children_v1 c
+             SELECT {columns} FROM children_v2 c
              WHERE c.project = ?1 AND c.number = ?2 AND c.state = 'ended' AND c.ended_by = 'leftover'
                AND {GONE_AT} IS NULL AND {ASKED}
          ) ORDER BY 1 DESC"
@@ -744,7 +748,7 @@ fn leftovers_sql() -> String {
 fn spans_sql() -> String {
     let (state, ended_at) = (reconciled_state(), reconciled_end());
     let select = format!(
-        "SELECT c.project, c.started_at, {state}, {ended_at} FROM children_v1 c
+        "SELECT c.project, c.started_at, {state}, {ended_at} FROM children_v2 c
          WHERE c.started_at IS NOT NULL AND c.project IS NOT NULL AND"
     );
     format!(
@@ -1157,10 +1161,10 @@ impl ReadModel {
         self.db
             .query_row(
                 &format!(
-                    "SELECT EXISTS (SELECT 1 FROM children_v1 WHERE {live} AND state = 'running')
-                         OR EXISTS (SELECT 1 FROM children_v1
+                    "SELECT EXISTS (SELECT 1 FROM children_v2 WHERE {live} AND state = 'running')
+                         OR EXISTS (SELECT 1 FROM children_v2
                                     WHERE {live} AND state = 'ended' AND ended_at >= ?1)
-                         OR EXISTS (SELECT 1 FROM children_v1 c
+                         OR EXISTS (SELECT 1 FROM children_v2 c
                                     WHERE c.started_at IS NOT NULL AND c.project IS NOT NULL
                                       AND c.ended_by = 'leftover' AND c.ended_at < ?1
                                       AND ({state} = 'running' OR {ended_at} >= ?1))"
@@ -1608,9 +1612,9 @@ impl ReadModel {
         let mut statement = self
             .db
             .prepare(
-                "SELECT child_log FROM children_v1 WHERE typeof(child_log) = 'text'
-                 UNION SELECT value FROM children_v1, json_each(children_v1.pass_logs)
-                       WHERE json_valid(children_v1.pass_logs) AND type = 'text'
+                "SELECT child_log FROM children_v2 WHERE typeof(child_log) = 'text'
+                 UNION SELECT value FROM children_v2, json_each(children_v2.pass_logs)
+                       WHERE json_valid(children_v2.pass_logs) AND type = 'text'
                  UNION SELECT json_extract(event, '$.childLog') FROM events_v1 WHERE json_valid(event)
                  UNION SELECT json_extract(event, '$.passLog') FROM events_v1 WHERE json_valid(event)
                  UNION SELECT json_extract(event, '$.output') FROM events_v1 WHERE json_valid(event)

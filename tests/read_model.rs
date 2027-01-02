@@ -72,7 +72,7 @@ fn a_read_that_fails_after_opening_is_unreadable() {
         .execute_batch(
             "CREATE TABLE source (id TEXT);
              CREATE VIEW events_v1 AS SELECT id FROM source;
-             CREATE VIEW children_v1 AS SELECT id FROM source;
+             CREATE VIEW children_v2 AS SELECT id FROM source;
              DROP TABLE source;",
         )
         .unwrap();
@@ -205,7 +205,7 @@ fn slots_the_read_model_cannot_answer_for_give_the_reason() {
         .execute_batch(
             "CREATE TABLE source (id TEXT);
              CREATE VIEW events_v1 AS SELECT id FROM source;
-             CREATE VIEW children_v1 AS SELECT id FROM source;
+             CREATE VIEW children_v2 AS SELECT id FROM source;
              DROP TABLE source;",
         )
         .unwrap();
@@ -1422,5 +1422,37 @@ fn a_feed_through_no_older_than_the_cursor_keeps_the_size_asked() {
         assert_eq!(page.older.as_ref(), Some(&ids[3]));
         assert!(!page.capped);
     }
+    let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn a_security_child_reads_back_with_its_source_and_note() {
+    let mut start = started("demo", 1, 21, 1);
+    if let Event::ChildStarted { kind, .. } = &mut start {
+        *kind = "security".into();
+    }
+    let claim = Event::ChildClaimed {
+        project: "demo".into(),
+        slot: 1,
+        child: 21,
+        child_id: Some(child_id(1)),
+        issue: None,
+        source: Some("advisory".into()),
+        record_id: None,
+    };
+    let mut end = ended("demo", 21, 1, Some("complete"), None, None);
+    if let Event::ChildEnded { why, .. } = &mut end {
+        *why = Some("2 filed, 1 promoted, 1 dropped".into());
+    }
+    let (root, model) = seeded("security-child", &[start, claim, end]);
+
+    let read = model
+        .child(&child_id(1))
+        .expect("readable")
+        .expect("the Child is there");
+
+    assert_eq!(read.kind, Some(Open::Known(schedule::Kind::Security)));
+    assert_eq!(read.source.as_deref(), Some("advisory"));
+    assert_eq!(read.why.as_deref(), Some("2 filed, 1 promoted, 1 dropped"));
     let _ = fs::remove_dir_all(&root);
 }

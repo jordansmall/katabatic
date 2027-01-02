@@ -17,7 +17,7 @@ impl Explanation for Unavailable {
             Self::Missing => "No Events database in this State root; Katabatic may not have run yet.".into(),
             Self::Unopenable(why) => format!("The Events database cannot be opened: {why}"),
             Self::Unreadable(why) => format!("The Events database cannot be read: {why}"),
-            Self::NoViews => "The Events database lacks the events_v1 and children_v1 views this Dashboard reads.".into(),
+            Self::NoViews => "The Events database lacks the events_v1 and children_v2 views this Dashboard reads.".into(),
         }
     }
 }
@@ -43,7 +43,7 @@ mod tests {
             ),
             (
                 Unavailable::NoViews,
-                "The Events database lacks the events_v1 and children_v1 views this Dashboard reads.",
+                "The Events database lacks the events_v1 and children_v2 views this Dashboard reads.",
             ),
         ];
 
