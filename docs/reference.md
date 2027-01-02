@@ -5589,9 +5589,29 @@ It is not part of `cargo test`. Run it on its own with:
 nix build .#checks.x86_64-linux.dashboard-in-a-browser -L
 ```
 
-A new test is a `test_...(harness)` function
-in `nix/checks/browser/driver.py`, added to its `TESTS` list. The check always
-runs the whole list.
+The check runs its tests in parallel across worker processes, each with its own
+Chromium. Each test still prints its own `ok:` or `FAILED:` line, a failure with
+its traceback, whole as the test finishes, so the lines come in the order the
+tests finish, not the order of the list. The check fails if any test fails, and
+a test whose worker process dies is reported `FAILED` and the worker replaced.
+A worker that dies before it is given any test is not replaced, and tests left
+with no worker to run them are reported `FAILED`.
+What a test's Dashboards and browsers write is printed with that test's report.
+With four workers a full run takes about two minutes once the package is built.
+The check first runs the scheduler's own self-tests, `driver.py
+--check-scheduler`, which need no browser.
+
+The worker count is `KATABATIC_BROWSER_JOBS` when it is set. Otherwise it is
+the build's cores, `NIX_BUILD_CORES` or, when that is unset or 0, the machine's
+CPU count, capped at 8. It is never more than the tests selected, and
+`KATABATIC_BROWSER_JOBS=1` runs them one at a time. The `run` script below
+reads the same variable.
+
+A new test is a `test_...(harness)` function in `nix/checks/browser/driver.py`,
+added to its `TESTS` list. Because tests run at the same time and in any order,
+a test must not depend on another's state or on running alone. Each gets its own
+Harness, scratch directory and Dashboard on a free port. The check always runs
+the whole list.
 
 To iterate on one test, run `bash nix/checks/browser/run` from the flake's dev
 shell (`nix develop`, or the `ci` shell) with the names of the tests to run,
