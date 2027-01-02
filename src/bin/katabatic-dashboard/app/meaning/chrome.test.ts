@@ -87,7 +87,7 @@ test('an Events database that cannot be read is explained by its case', () => {
     'The Events database lacks the ',
     { code: 'events_v1' },
     ' and ',
-    { code: 'children_v1' },
+    { code: 'children_v2' },
     ' views this Dashboard reads.',
   ]);
 });

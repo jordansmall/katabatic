@@ -1,4 +1,4 @@
-//! The Dashboard's own reading of Events, from the database's `events_v1` and `children_v1`
+//! The Dashboard's own reading of Events, from the database's `events_v1` and `children_v2`
 //! views. It names only the fields it shows and ignores the rest, so a writer that adds a field
 //! or an event kind does not break it.
 

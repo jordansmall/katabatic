@@ -76,7 +76,7 @@ pub fn route(
     }
 }
 
-/// `/child/<identity>`, the identity `children_v1` keys the Child by.
+/// `/child/<identity>`, the identity `children_v2` keys the Child by.
 fn child_page(
     state_root: &Path,
     query: &Query,
