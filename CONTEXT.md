@@ -102,6 +102,16 @@ with no security section means none.
 _Avoid_: ready count, queue length, labelled issues (spindrift's standalone
 count, which includes blocked issues).
 
+**Security source state**:
+What the Demand probe reads of one Security source: due, not due until an
+instant (for example a spent daily budget's reset), not due until the tip
+moves (only a move of the tip lifts it), or unreadable (with spindrift's
+reason). After a probe that yielded no reading (failed, rate-limited, unable to
+ask, or not started), each source is not known: the last reading's states are
+not shown as current. Only a due source is Demand. The instant and the reason
+are published for a person; nothing schedules on them.
+_Avoid_: source status, source health.
+
 **Handoff**:
 The passing of every running Child from a Katabatic to the Applied build that
 replaces it, so that the Children never notice the change. A Katabatic that
