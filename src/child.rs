@@ -35,6 +35,7 @@ pub enum Kind {
     Research,
     Work,
     Recover,
+    Security,
 }
 
 impl Kind {
@@ -45,13 +46,14 @@ impl Kind {
             Kind::Research => "research",
             Kind::Work => "dispatch",
             Kind::Recover => "recover",
+            Kind::Security => "security",
         }
     }
 
     /// Arguments after the shared one-issue flags.
     fn extra_arguments(self) -> &'static [&'static str] {
         match self {
-            Kind::Research | Kind::Work => &[],
+            Kind::Research | Kind::Work | Kind::Security => &[],
             // The Demand probe counts Stranded claims, so the Child must adopt them too.
             Kind::Recover => &["--include-stranded"],
         }

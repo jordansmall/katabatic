@@ -228,6 +228,7 @@ impl Driver {
                             recover: 0,
                             research: 50,
                             work: 50,
+                            security: 0,
                         },
                         in_progress: BTreeMap::new(),
                     })
@@ -698,6 +699,7 @@ impl Edge {
                 recover,
                 research,
                 work,
+                security: 0,
             },
             in_progress: BTreeMap::new(),
         });

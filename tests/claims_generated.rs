@@ -465,6 +465,7 @@ impl Edge {
             recover,
             research,
             work,
+            security: 0,
         };
         self.send(Event::Reading {
             held: Vec::new(),

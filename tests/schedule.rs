@@ -182,6 +182,7 @@ fn reading(project: &str, at: Duration, work: usize) -> Event {
             recover: 0,
             research: 0,
             work,
+            security: 0,
         },
     )
 }
@@ -218,6 +219,7 @@ fn reading_with(
             recover: 0,
             research: 0,
             work,
+            security: 0,
         },
         in_progress: in_progress.into_iter().collect(),
     }
@@ -251,6 +253,7 @@ fn a_stale_reading_leaves_the_named_stranded_claims_unchanged() {
             recover: 0,
             research: 0,
             work: 0,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, stranded_group(&[issue]))]),
     };
@@ -798,6 +801,7 @@ fn a_project_with_a_cap_of_one_runs_recover_research_and_work_one_at_a_time_in_t
         recover: 1,
         research: 1,
         work: 1,
+        security: 0,
     };
     let first = without_changes(core.handle(reading_of("alpha", secs(1), demand)));
     let mut kinds = Vec::new();
@@ -1555,6 +1559,7 @@ fn a_project_with_no_kind_to_start_now_passes_the_slot_on_though_its_share_is_lo
             recover: 0,
             research: 1,
             work: 0,
+            security: 0,
         },
     ));
     claiming_each(&mut core, researching, secs(2));
@@ -1694,6 +1699,7 @@ fn a_slow_probe_does_not_eat_the_turn_bound_of_the_child_it_starts() {
             recover: 0,
             research: 0,
             work: 3,
+            security: 0,
         },
     ));
     let first = started(&actions)[0];
@@ -1722,6 +1728,7 @@ fn a_claim_made_while_the_probe_ran_is_not_counted_as_seen_by_its_reading() {
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
 
@@ -2000,6 +2007,7 @@ fn a_project_with_research_and_work_demand_starts_research_first_then_work() {
             recover: 0,
             research: 1,
             work: 2,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2021,6 +2029,7 @@ fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_
             recover: 1,
             research: 1,
             work: 1,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2029,6 +2038,57 @@ fn a_project_with_recover_research_and_work_demand_starts_recover_then_research_
         kinds(&actions),
         vec![Kind::Recover, Kind::Research, Kind::Work]
     );
+}
+
+#[test]
+fn a_project_with_every_demand_starts_recover_then_security_then_research_then_work() {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 1,
+            security: 1,
+            research: 1,
+            work: 1,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Recover, Kind::Security, Kind::Research, Kind::Work]
+    );
+}
+
+#[test]
+fn a_project_runs_at_most_one_security_child_at_a_time_and_a_second_starts_only_once_the_first_has_ended()
+ {
+    let (mut core, _) = core_at(config(4, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            security: 2,
+            research: 0,
+            work: 2,
+        },
+    ));
+    let actions = claiming_each(&mut core, first, secs(2));
+    let scanner = started(&actions)[0];
+
+    let after = core.handle(Event::ChildEnded {
+        child: scanner,
+        at: secs(10),
+    });
+
+    assert_eq!(
+        kinds(&actions),
+        vec![Kind::Security, Kind::Work, Kind::Work]
+    );
+    assert_eq!(kinds(&after), vec![Kind::Security]);
 }
 
 #[test]
@@ -2042,6 +2102,7 @@ fn while_a_recover_child_runs_the_work_children_start_before_a_second_recover_ch
             recover: 5,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2063,6 +2124,7 @@ fn a_project_with_every_demand_starts_work_and_research_out_before_any_further_r
             recover: 3,
             research: 2,
             work: 2,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2091,6 +2153,7 @@ fn a_second_recover_child_starts_with_the_work_child_so_the_exit_of_the_first_st
             recover: 2,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2119,6 +2182,7 @@ fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_s
             recover: 0,
             research: 2,
             work: 2,
+            security: 0,
         },
     ));
     let mut actions = claiming_each(&mut core, first, secs(2));
@@ -2135,6 +2199,7 @@ fn a_project_whose_readings_report_no_recover_demand_never_has_a_recover_child_s
             recover: 0,
             research: 2,
             work: 2,
+            security: 0,
         },
     ));
     actions.extend(claiming_each(&mut core, second, secs(12)));
@@ -2153,6 +2218,7 @@ fn research_starts_first_then_work_then_research_again_while_research_remains() 
             recover: 0,
             research: 5,
             work: 2,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2173,6 +2239,7 @@ fn when_the_research_child_exits_and_research_demand_remains_the_next_start_is_r
             recover: 0,
             research: 2,
             work: 1,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2197,6 +2264,7 @@ fn a_project_with_only_recover_demand_runs_three_recover_children_once_each_has_
             recover: 3,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2207,6 +2275,7 @@ fn a_project_with_only_recover_demand_runs_three_recover_children_once_each_has_
             recover: 3,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -2229,6 +2298,7 @@ fn a_project_with_only_research_demand_runs_three_research_children_once_each_ha
             recover: 0,
             research: 3,
             work: 0,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -2239,6 +2309,7 @@ fn a_project_with_only_research_demand_runs_three_research_children_once_each_ha
             recover: 0,
             research: 3,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -2311,6 +2382,7 @@ fn a_project_with_no_demand_of_either_kind_starts_nothing() {
             recover: 0,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -2327,6 +2399,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     )))[0];
     core.handle(turn_timer(work, 121));
@@ -2338,6 +2411,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
             recover: 0,
             research: 1,
             work: 1,
+            security: 0,
         },
     ));
     assert_eq!(kinds(&research), vec![Kind::Research]);
@@ -2350,6 +2424,7 @@ fn children_of_one_kind_started_and_unclaimed_do_not_reduce_the_other_kinds_dema
             recover: 0,
             research: 1,
             work: 2,
+            security: 0,
         },
     ));
     assert_eq!(kinds(&more_work), vec![Kind::Work]);
@@ -2365,6 +2440,7 @@ fn a_project_whose_research_is_running_passes_a_freed_slot_to_the_next_project()
             recover: 0,
             research: 1,
             work: 0,
+            security: 0,
         },
     ));
     claiming_each(&mut core, alpha, secs(2));
@@ -2516,6 +2592,7 @@ fn a_held_project_with_research_demand_starts_no_research_child() {
             recover: 0,
             research: 2,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -2723,6 +2800,7 @@ fn a_project_whose_forge_has_no_pull_requests_starts_no_recover_child_whatever_r
             recover: 2,
             research: 0,
             work: 2,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["5"]))]),
     });
@@ -2778,6 +2856,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["5"]))]),
     });
@@ -2793,6 +2872,7 @@ fn a_reading_whose_lists_were_discarded_leaves_the_named_stranded_claims_unchang
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, stranded_group(&["6"]))]),
     });
@@ -2868,6 +2948,7 @@ fn a_stale_reading_with_an_untraced_issue_changes_only_the_seen_counts() {
             recover: 0,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
     let before = core.status("alpha");
@@ -2882,6 +2963,7 @@ fn a_stale_reading_with_an_untraced_issue_changes_only_the_seen_counts() {
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, untraced(&["7"]))]),
     };
@@ -3397,6 +3479,7 @@ fn untraced_reading(
             recover: 0,
             research: 0,
             work,
+            security: 0,
         },
         in_progress: BTreeMap::from([(Kind::Work, untraced(issues))]),
     }
@@ -3433,6 +3516,7 @@ fn with_child_started_at_ten() -> (Core, ChildId) {
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     )))[0];
     (core, child)
@@ -3561,6 +3645,7 @@ fn a_child_started_at_the_moment_a_reading_was_answered_still_discards_its_lists
             recover: 0,
             research: 0,
             work: 2,
+            security: 0,
         },
     )))[0];
     // The claim starts the second Child at 5s, the very moment the reading is answered.
@@ -3605,6 +3690,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
 
@@ -3626,6 +3712,7 @@ fn a_discarded_reading_with_empty_lists_keeps_the_hold_until_a_clean_one_release
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
 
@@ -3821,6 +3908,7 @@ fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_star
             recover: 1,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
     assert_eq!(kinds(&first), vec![Kind::Recover]);
@@ -3833,6 +3921,7 @@ fn a_recover_child_holds_the_starting_turn_until_it_claims_and_nothing_else_star
             recover: 1,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
     assert_eq!(starts(&later), vec![]);
@@ -3855,6 +3944,7 @@ fn a_running_recover_child_fills_the_pool_so_another_project_starts_only_when_it
             recover: 1,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
     let recoverer = started(&first)[0];
@@ -3884,6 +3974,7 @@ fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to
             recover: 1,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
     let recoverer = started(&first)[0];
@@ -3910,15 +4001,164 @@ fn a_running_recover_child_counts_in_its_projects_share_so_the_next_slot_goes_to
     assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
 }
 
+#[test]
+fn a_security_child_holds_the_starting_turn_until_its_claim_of_a_source_and_nothing_else_starts_meanwhile()
+ {
+    let (mut core, _) = core_at(config(3, vec![project("alpha")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            security: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    let scanner = started(&first)[0];
+    assert_eq!(kinds(&first), vec![Kind::Security]);
+    assert_eq!(core.starting_turn(), Some(scanner));
+
+    let later = core.handle(reading_of(
+        "alpha",
+        secs(5),
+        Demand {
+            recover: 0,
+            security: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    assert_eq!(starts(&later), vec![]);
+
+    let after = core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(6),
+    });
+    assert_eq!(kinds(&after), vec![Kind::Work]);
+}
+
+#[test]
+fn a_running_security_child_counts_in_its_projects_share_so_the_next_slot_goes_to_the_other() {
+    let (mut core, _) = core_at(config(2, vec![project("alpha"), project("beta")]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            security: 1,
+            research: 0,
+            work: 2,
+        },
+    ));
+    let scanner = started(&first)[0];
+    core.handle(reading("beta", secs(2), 2));
+    let second = core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(3),
+    });
+    let worker = started(&second)[0];
+    core.handle(Event::ChildClaimed {
+        subject: Subject::Issue("1".into()),
+        child: worker,
+        at: secs(4),
+    });
+
+    let after = core.handle(Event::ChildEnded {
+        child: worker,
+        at: secs(10),
+    });
+
+    assert_eq!(starts(&after), vec![("beta".to_string(), 1)]);
+}
+
+#[test]
+fn a_security_child_counts_against_its_projects_cap() {
+    let capped = ProjectConfig {
+        cap: Some(2),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(4, vec![capped]), secs(0));
+    let first = core.handle(reading_of(
+        "alpha",
+        secs(1),
+        Demand {
+            recover: 0,
+            security: 1,
+            research: 0,
+            work: 3,
+        },
+    ));
+    let scanner = started(&first)[0];
+    let second = core.handle(Event::ChildClaimed {
+        subject: Subject::Source("web".into()),
+        child: scanner,
+        at: secs(2),
+    });
+    let worker = started(&second)[0];
+    let third = core.handle(Event::ChildClaimed {
+        subject: Subject::Issue("1".into()),
+        child: worker,
+        at: secs(3),
+    });
+
+    assert_eq!(kinds(&second), vec![Kind::Work]);
+    assert_eq!(starts(&third), vec![]);
+    assert_eq!(core.status("alpha").unwrap().running, 2);
+}
+
+#[test]
+fn a_project_with_a_cap_of_one_runs_recover_security_research_and_work_one_at_a_time_in_that_order()
+{
+    let capped = ProjectConfig {
+        cap: Some(1),
+        ..project("alpha")
+    };
+    let (mut core, _) = core_at(config(4, vec![capped]), secs(0));
+    let demand = Demand {
+        recover: 1,
+        security: 1,
+        research: 1,
+        work: 1,
+    };
+    let first = without_changes(core.handle(reading_of("alpha", secs(1), demand)));
+    let mut kinds = Vec::new();
+    let mut latest = first;
+    let mut at = 2;
+    while let [Action::StartChild { child, kind, .. }, ..] = latest[..] {
+        kinds.push(kind);
+        let claimed = core.handle(Event::ChildClaimed {
+            child,
+            at: secs(at),
+            subject: Subject::Issue(at.to_string()),
+        });
+        assert_eq!(starts(&claimed), vec![]);
+        latest = core.handle(Event::ChildEnded {
+            child,
+            at: secs(at + 1),
+        });
+        at += 2;
+    }
+
+    assert_eq!(
+        kinds,
+        vec![Kind::Recover, Kind::Security, Kind::Research, Kind::Work]
+    );
+}
+
 /// Starts and claims the one Child of `kind` that a single unit of Demand calls for.
 fn child_of(core: &mut Core, kind: Kind) -> ChildId {
     let mut demand = Demand {
         recover: 0,
         research: 0,
         work: 0,
+        security: 0,
     };
     match kind {
         Kind::Recover => demand.recover = 1,
+        Kind::Security => demand.security = 1,
         Kind::Research => demand.research = 1,
         Kind::Work => demand.work = 1,
     }
@@ -4019,6 +4259,7 @@ fn after_a_settled_recover_child_ends_its_slot_goes_to_the_next_start() {
             recover: 1,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
     let recoverer = started(&first)[0];
@@ -4089,6 +4330,7 @@ fn a_reading_with_demand_returns_the_probe_interval_to_the_base() {
             recover: 0,
             research: 1,
             work: 0,
+            security: 0,
         },
     ));
     assert_eq!(core.status("alpha").unwrap().next_probe, Some(secs(1060)));
@@ -4774,6 +5016,7 @@ fn a_repeated_end_of_a_child_leaves_the_probe_interval_alone() {
             recover: 0,
             research: 0,
             work: 0,
+            security: 0,
         };
         reading_seen("alpha", at, secs(40), none)
     };
@@ -5672,6 +5915,7 @@ fn a_probe_taken_before_the_exit_and_delivered_after_it_does_not_allow_work_chil
             recover: 0,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
 
@@ -5697,6 +5941,7 @@ fn an_empty_recover_start_stops_recover_children_and_leaves_research_and_work_al
         recover: 2,
         research: 1,
         work: 1,
+        security: 0,
     };
     let recover = core.handle(reading_of("alpha", secs(1), demand));
     assert_eq!(kinds(&recover), vec![Kind::Recover]);
@@ -5735,6 +5980,7 @@ fn a_work_child_that_finds_nothing_leaves_research_children_starting() {
             recover: 0,
             research: 1,
             work: 1,
+            security: 0,
         },
     ));
 
@@ -5848,6 +6094,7 @@ fn a_recover_child_that_finds_nothing_leaves_the_count_unchanged_and_its_claim_d
         recover: 1,
         research: 0,
         work: 0,
+        security: 0,
     };
     let recover = started(&core.handle(reading_of("alpha", secs(70), demand.clone())));
     core.handle(Event::ChildFoundNothing {
@@ -6030,6 +6277,7 @@ fn a_probe_taken_at_the_exit_time_does_not_allow_work_children() {
             recover: 0,
             research: 0,
             work: 2,
+            security: 0,
         },
     ));
 
@@ -6428,6 +6676,7 @@ fn recover_demand(n: usize) -> Demand {
         recover: n,
         research: 0,
         work: 0,
+        security: 0,
     }
 }
 
@@ -6807,6 +7056,7 @@ fn work_demand(work: usize) -> Demand {
         recover: 0,
         research: 0,
         work,
+        security: 0,
     }
 }
 
@@ -6815,6 +7065,7 @@ fn research_demand(research: usize) -> Demand {
         recover: 0,
         research,
         work: 0,
+        security: 0,
     }
 }
 
@@ -6886,6 +7137,7 @@ fn the_trial_child_is_research_while_research_demand_remains_never_recover() {
             recover: 5,
             research: 5,
             work: 5,
+            security: 0,
         },
     );
 
@@ -6903,6 +7155,7 @@ fn the_trial_child_is_work_when_no_research_demand_remains_never_recover() {
             recover: 5,
             research: 0,
             work: 5,
+            security: 0,
         },
     );
 
@@ -6920,6 +7173,7 @@ fn a_backing_off_project_with_only_recover_demand_starts_nothing_at_the_wait() {
             recover: 10,
             research: 0,
             work: 0,
+            security: 0,
         },
     );
 
@@ -6957,6 +7211,7 @@ fn a_backing_off_project_starts_no_recover_child_beside_its_trial_child() {
             recover: 5,
             research: 1,
             work: 0,
+            security: 0,
         },
     );
 
@@ -7878,6 +8133,7 @@ fn a_handed_research_child_puts_work_first_and_a_second_research_child_after_it(
             recover: 0,
             research: 2,
             work: 1,
+            security: 0,
         },
     ));
     let after_work = core.handle(Event::ChildClaimed {
@@ -7905,6 +8161,7 @@ fn a_handed_recover_child_puts_the_later_kinds_first_and_a_second_recover_child_
             recover: 2,
             research: 1,
             work: 1,
+            security: 0,
         },
     ));
     let actions = claiming_each(&mut core, first, secs(2));
@@ -10576,6 +10833,7 @@ fn a_siblings_ended_child_still_discards_a_reading_that_arrives_after_the_siblin
             recover: 0,
             research: 0,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -10894,6 +11152,7 @@ fn no_recover_child_starts_for_a_project_on_a_limited_account() {
         recover: 1,
         research: 0,
         work: 0,
+        security: 0,
     };
     let limited = core.handle(reading_of("beta", secs(5), recover));
     let released = core.handle(wait_ended(child, secs(6)));
@@ -12276,6 +12535,7 @@ fn a_disabled_project_with_a_running_child_still_shows_its_runtime_hold_and_when
             recover: 0,
             research: 0,
             work: 1,
+            security: 0,
         },
     ));
     core.handle(runtime_checked(
@@ -12959,6 +13219,7 @@ fn a_paused_project_starts_no_research_or_recover_child_until_it_resumes() {
             recover: 1,
             research: 1,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -13322,6 +13583,7 @@ fn a_pause_found_by_a_look_holds_back_every_kind_of_child_until_it_is_lifted() {
             recover: 1,
             research: 1,
             work: 0,
+            security: 0,
         },
     ));
 
@@ -14504,6 +14766,7 @@ fn demand_of(research: usize, work: usize, recover: usize) -> Demand {
         recover,
         research,
         work,
+        security: 0,
     }
 }
 
