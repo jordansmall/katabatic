@@ -37,7 +37,7 @@ returning the outcome to its caller.
   start; a Child's start ignores it, and a Box build forwards it to the core
   as a probe does (see [A Box build](#a-box-build)).
 - A Project name must be a single path component (not empty, `.` or `..`,
-  and without `/`), and the launcher must be an absolute path. Anything else
+  and without `/` or NUL), and the launcher must be an absolute path. Anything else
   is refused before anything is created.
 
 ### The environment
@@ -68,13 +68,13 @@ The host-wide extra non-secret variables are added on top. An extra variable
 that would replace one of the names above, whose name is empty or contains
 `=` or NUL, or whose value contains NUL, is refused before anything is
 created. There are no per-Project variables. The Project's credentials (see
-[Credentials](#credentials)) are added last, after the extra variables. Two
+[Credentials](#credentials)) are added after the extra variables. Two
 starts with the same inputs and the same Secrets files get the same
 environment.
 
 A run may also carry its own non-secret variables (`Run.env`), set after the
-host-wide extra ones and before the credentials, under the same name and NUL
-rules and also refused for `SPINDRIFT_REPORT_FD`.
+credentials so that a credential's name cannot displace one, under the same
+name and NUL rules and also refused for `SPINDRIFT_REPORT_FD`.
 
 When a run carries a report pipe (`Run.report_pipe`, the write end of a pipe
 made with `launch::report_pipe()`), the launcher is also given that pipe as
@@ -98,7 +98,7 @@ only Katabatic's program sets. The Project's own Runtime's program and helper
 programs come first in that `PATH`; by default these are `bwrap`, `pasta` and
 `sh` on bwrap, `podman` alone on podman and `docker` alone on docker. A
 Runtime with no Project on it adds nothing, and rancher's program has no
-default (see [Runtime program options](#runtime-program-options)).
+default (see [The Configuration flake](#the-configuration-flake)).
 Inside a
 Box, `PATH` is set by bwrap to the Box's own agent environment
 (`--setenv PATH <agentEnv>/bin`, `bwrap.go:634`), so what a Child runs inside
@@ -161,7 +161,7 @@ installs; an operator adds each by its location in
 On the bwrap Runtime, a probe, sweep or Child start never reaches
 `launcher build`'s `nix` and
 `nix-store` (`bwrap.go:1813,1817,1837,2184`; Children run with `--no-build`,
-see `src/child.rs:206`), continuous dispatch (off,
+see `child::start` in `src/child.rs`), continuous dispatch (off,
 `--continuous-dispatch=0`), `gh` (quickstart only) or `podman` (another
 Runtime), so their search path holds none of them.
 
@@ -182,7 +182,8 @@ the Project declares neither way is dropped without error. When both files
 hold a declared name, the Project's own value wins, required or optional. A
 name in both a rule and the optional names is required.
 A declared name outside `[A-Za-z_][A-Za-z0-9_]*`, or one of the base
-variables above, is refused before anything is created, optional or not.
+variables above, is refused before anything is created, optional or not. So
+is a rule with no alternatives.
 
 A Secrets file is `NAME=value` lines read as data, and `NAME_CMD=command`
 lines that supply a value by command (see
@@ -255,8 +256,9 @@ is a plain name.
   standard output closing.
 - The value is its standard output with trailing `\r` and `\n` trimmed, as
   spindrift trims it, so existing commands carry over.
-- A command that exits non-zero or cannot start gives `command-failed`, one
-  that prints nothing `command-empty` and one out of time `command-timed-out`.
+- A command that exits non-zero, cannot start or prints bytes that are not
+  valid UTF-8 gives `command-failed`, one that prints nothing `command-empty`
+  and one out of time `command-timed-out`.
   Each Holds the Project for that start (see [The Hold](#the-hold)), naming the
   file and the line, never the output or the value. A name whose command failed
   is not also reported missing. For an optional name none of these Holds: the
@@ -318,7 +320,8 @@ are Errands that declare `WaitsFor`.
 `Errands::start` takes the Errand, the Host, the Project, a time limit, the
 Project's credentials and a `Sender` for its messages. It runs the launcher
 through the launch module in the Project's state directory, with the
-environment a Child gets, under that time limit, and keeps its stdout and
+launcher environment (see [The environment](#the-environment)) and no per-run
+variables, under that time limit, and keeps its stdout and
 stderr in `katabatic-<LOG>-<nanos>-<seq>.log` there (the name
 `state_root::log_name` gives every kept log, a Child's too).
 It returns once the launcher has started (`Started::Started`).
@@ -345,8 +348,8 @@ group, as its time limit would; each is still reaped and still answers.
 `src/demand.rs` asks a Project's launcher for its Demand, as the Errand
 `AskForDemand` (see Errands), with a `Sender<Reading>`. It runs
 the Project's launcher as `demand --include-stranded --answer-cache` through
-the launch module: in the Project's state directory, with the environment a
-Child gets. `--answer-cache` keeps spindrift's conditional-request cache at
+the launch module: in the Project's state directory, with the environment
+every credentialed Errand gets. `--answer-cache` keeps spindrift's conditional-request cache at
 `.spindrift/demand-answer-cache.json` in the state directory, shared by every
 probe of the Project. A lost or damaged cache costs one full read, never a
 failed probe. A Child is never given the flag: it reads fresh before it claims.
@@ -354,7 +357,7 @@ The time limit is passed as a value; `DEFAULT_TIME_LIMIT` is 2 minutes.
 Once the launcher has started (`Started::Started`), the
 answer arrives later as one `Reading` per probe on the readings channel:
 
-- `Counts { work, research, recover, in_progress, held, held_on_route }`
+- `Counts { work, research, recover, in_progress, held, held_on_route, security }`
   carries each kind's `ready` count and the lists beside it, unchanged in
   meaning from spindrift's record:
   - `in_progress` has one `schedule::InProgress` for research and one for
@@ -388,7 +391,9 @@ answer arrives later as one `Reading` per probe on the readings channel:
   probe whose next probe waits for `reset` (see A failing probe, under
   Probing in the scheduling core).
 - `CouldNotAsk { cause, output }` is a probe that got no answer, never an
-  empty count. The cause is `Exited` (a non-zero exit, or a signal),
+  empty count. The cause is `Exited` (a non-zero exit, or a signal, with the
+  class and message of the error in the launcher's last version 1 record when
+  it left one),
   `TimedOut` (the time limit passed and the process group was killed),
   `Held` (the Project is Held, so nothing started) or `Undecodable` (exit 0
   but no version 1 record with counts). The program treats every cause but
@@ -534,15 +539,16 @@ file). A failed sweep's cause is not reported.
 ## A Child
 
 `src/child.rs` runs one Child: one launcher run for one Project and one kind,
-research, work or recover. `child::start` is given the Host,
-the Project, a Slot, the kind and a time limit, and reports by sending
+research, work, recover or security. `child::start` is given the Host,
+the Project, a Slot, the kind, a time limit, an abort wait and the Project's
+credentials, and reports by sending
 `Message`s, never by returning the outcome. It returns a `Stop` handle, inert
 when nothing was started (the Project is Held).
 
 - The launcher is run, through the launch module, as
   `<verb> --max-jobs 1 --max-parallel 1 --continuous-dispatch=0 --no-build`,
-  where the verb is `research` for research, `dispatch` for work and `recover`
-  for recover, with `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, and with a report pipe
+  where the verb is `research` for research, `dispatch` for work, `recover`
+  for recover and `security` for security, with `SPINDRIFT_SKIP_LATE_MERGE_SWEEP=1`, and with a report pipe
   on descriptor 3 named in `SPINDRIFT_REPORT_FD`. A recover Child also gets
   `--include-stranded` after those flags, because the Demand probe counts
   Stranded claims in its recover count and the Child must take what the probe
@@ -552,8 +558,9 @@ when nothing was started (the Project is Held).
   not copied or teed anywhere.
 - `Started` is sent once the launcher is running. `Held` is sent instead when
   the Project is Held, and then nothing runs.
-- `Claimed` is sent when the first Box record is read: the issue, the record
-  id and the Pass log. Later Boxes of the claimed issue, and records that
+- `Claimed` is sent when the first Box record is read: the kind, the subject
+  (an issue or a Security source), the phase, the claim time, the record id
+  and the Pass log. Later Boxes of the claimed subject, and records that
   decide nothing (model, CI wait, image build), arrive as `Event`. A recover
   Child is claimed instead at its `recover`-phase record, which names no record
   id or Pass log; a Box of another phase before it is no claim, so a recover
@@ -561,7 +568,7 @@ when nothing was started (the Project is Held).
 - `Ended` is sent once the launcher has exited or timed out and the pipe has
   closed, so a descendant that left the launcher's process group and still
   holds descriptor 3 delays it until it closes the descriptor. It carries the
-  issue (if claimed), the start and claim times, the exit, the record id, the
+  issue or the Security source (if claimed), the start and claim times, the exit, the record id, the
   pull request URL, the Child log, every Pass log, the reason (below) and the
   settle. A Child that exits without a claim ends with `Ended` carrying no
   issue, claim or settle.
@@ -580,9 +587,15 @@ when nothing was started (the Project is Held).
   carries the recover outcome (landed, released or parked), read from the
   settled record's `outcome` field (the pinned spindrift writes it only for a
   recover settle); it is empty for a value the reader does not
-  know or when the field is absent. Last, the note class: budget
+  know or when the field is absent. It carries the note class: budget
   exhausted (the note starts `budget-exhausted:`), gave up on a model limit
-  (`limit-exhausted:`), or none.
+  (`limit-exhausted:`), or none. Last, it carries the note's text (`why`,
+  absent when empty) and the record's `reason` as the launcher wrote it
+  (`settle_reason`). When several settled records arrive, the last one's
+  fields are kept, with the first one's `reason`.
+- `Merged` is sent, ahead of `Ended`, when the first settled record for a
+  claimed issue gives the reason `merged`. It carries the issue and the pull
+  request URL. A later settled record sends no second one.
 - A `limit_wait` record (spindrift's report of a Child about to sleep out a
   limit, with `reset_at` omitted for a transient backoff) is decoded by
   `src/report.rs` into `Record::LimitWait { reset_at }`. The Child sends
@@ -612,7 +625,7 @@ when nothing was started (the Project is Held).
   directory, is joined to the state directory and republished; an absolute path
   is kept as it is, and `..` is not confined.
 - `src/report.rs` reads the pipe. It accepts every version marker of the
-  pinned spindrift's breaking series (0.39.x), which today is only `v=1`; a
+  pinned spindrift's breaking series, which today is only `v=1`; a
   bump is a minor release before 1.0, so a new series means a new pin. A line
   it cannot decode is sent as an `Undecodable` event carrying the line (lossy
   UTF-8 with control characters escaped, newline dropped, clipped to 4096
@@ -621,8 +634,9 @@ when nothing was started (the Project is Held).
   marker outside the series, a known record missing a field the reader needs,
   a blank line, or a line over 4096 bytes, newline included (spindrift's
   `report.MaxLine`), which is never held whole. Unknown record types and
-  unknown fields are ignored without a note, as are records for other issues
-  than the claimed one and for chores.
+  unknown fields are ignored without a note, as are records for other subjects
+  than the claimed one and for chores that are not a Security source (a chore
+  whose `key_kind` is not `security`).
 - When the reader of the report pipe is gone, a launcher does not stop.
   Spindrift's reporter swallows write failures so that a broken pipe never
   fails a dispatch (`cmd/launcher/internal/report/report.go`, `emit`), and it
@@ -643,6 +657,8 @@ when nothing was started (the Project is Held).
   counts SIGTERM and SIGINT together and reads no third. The two signals
   differ because deliveries of one signal can coalesce. Only the launcher's
   pid is signalled, never its process group, and only while it is unreaped.
+  `Stop::abort` sends whichever of the two the Child has not yet had, so a
+  Child already draining gets only the abort.
 - `Ended` carries `stopped_on_request`: true when the launcher ended, by exit
   or by a signal, after the abort request reached it still running. A request
   that finds the launcher already exited or reaped still advances `requests`,
@@ -699,8 +715,6 @@ crosses a Handoff (`Crossing.waiting`, read as false when absent) carry it, so
 a taken-up Child still sends `WaitEnded`, and a handed Child's
 `Handed.waiting` is passed from it.
 
-Not built yet (later tickets): when Katabatic decides to stop a Child.
-
 ## A Box build
 
 `src/box_build.rs` makes a Project's Box ready by running its launcher's
@@ -708,8 +722,7 @@ Not built yet (later tickets): when Katabatic decides to stop a Child.
 [Errands](#errands)). `BuildBox::new` takes the directory of the Nix program.
 The program starts it with a time limit and a `Sender<Building>`, which
 carries what the launch found or made of the state directory (the build may be
-the start that creates it) and then the `BoxBuilt`. It is not a
-Child and takes no Slot. When to build is the scheduling core's decision (see
+the start that creates it) and then the `BoxBuilt`. When to build is the scheduling core's decision (see
 The Box Hold); the module builds once when asked. `DEFAULT_TIME_LIMIT` is 2
 hours, passed in as a value.
 
@@ -785,7 +798,7 @@ Boxes, by running `doctor --runtime-only`, outside any Slot, as
 the Errand `CheckRuntime` (see [Errands](#errands)). `CheckRuntime` takes
 whether the Project requires cgroup v2 delegation. The program starts it with a time limit and a
 `Sender<Checking>`, which carries what the launch found or made of the state
-directory and then the `RuntimeChecked`. It is not a Child and takes no Slot.
+directory and then the `RuntimeChecked`.
 `DEFAULT_TIME_LIMIT` is 2 minutes, passed in as a value; the program passes
 `runtimeCheck.timeLimit`. When to ask is the scheduling core's decision (see
 The Runtime Hold); the module checks once when asked.
@@ -801,8 +814,9 @@ The Runtime Hold); the module checks once when asked.
   `katabatic-runtime-check-<nanos>-<seq>.log` in the state directory, kept on
   every result, a pass included. `logRemoval` removes it when old, as it does
   a Box build's log.
-- The state directory report of the launch goes to the `directories` channel
-  at once, as a Box build's does.
+- The state directory report of the launch is sent on the same channel as
+  `Checking::StateDirectory`, before the answer, as a Box build's
+  `Building::StateDirectory` is.
 - One `RuntimeChecked { project, output, result }` arrives later on the
   channel, with `result`:
   - `Passed`: the launcher's `v: 1` document says `pass` and it exited 0.
@@ -845,6 +859,10 @@ after any report lines are written. `STAND_IN_STDOUT`
 is printed to its stdout and `STAND_IN_STDERR` to its stderr, after the
 record. `STAND_IN_STARTS` names a file it appends its process id to, one line
 per start, and `STAND_IN_WAIT_FOR` a path it waits to exist before exiting.
+`STAND_IN_DESCENDANT` names a file; the stand-in starts a sleeping copy of
+itself right after the record is written and writes that copy's process id to
+the file. `STAND_IN_STDOUT_WAIT_FOR` names a path it waits to exist before
+printing `STAND_IN_STDOUT`; after 60 seconds it gives up and exits 1.
 `STAND_IN_STDOUT_THEN` is printed in place of `STAND_IN_STDOUT` when the file
 named by `STAND_IN_STDOUT_SWITCH` exists once any `STAND_IN_STDOUT_WAIT_FOR`
 wait is over; a switched run with no `STAND_IN_STDOUT_THEN` prints nothing.
@@ -864,7 +882,9 @@ ignores both and keeps running.
 `STAND_IN_REPORT_ON_STOP` to the report descriptor and exit with
 `STAND_IN_EXIT`. `STAND_IN_LINGER=<seconds>` makes that exit leave a copy of
 itself asleep that long, holding the report pipe open after the launcher is
-gone. Its record has `report_fd_is_pipe`, whether the descriptor
+gone. The stand-in starts that copy, and the `STAND_IN_DESCENDANT` one (for 60
+seconds), with `STAND_IN_LINGER_ONLY=<seconds>`, which makes a stand-in sleep
+that long and do nothing else; tests never set it. Its record has `report_fd_is_pipe`, whether the descriptor
 `SPINDRIFT_REPORT_FD` names is a pipe.
 Tests hand it these variables as host-wide extra variables.
 
@@ -874,8 +894,8 @@ to the stand-in has its own. `env` is applied to every run, and `runs.<verb>`,
 keyed by the first argument, is a list of variable sets: the nth start of that
 verb across processes takes the nth, and the last once past the end. `log`
 names a file that gets one line per event, in order across processes:
-`start <verb> <pid>` after the record is written, `report <pid>` after each
-report write, `signal <TERM|INT> <pid>` and `exit <pid>` just before it exits.
+`start <verb> <pid>` after the record is written, `report <pid>` just before
+each report write, `signal <TERM|INT> <pid>` and `exit <pid>` just before it exits.
 
 The Child tests decode spindrift's producer-written fixture
 `dashboard/testdata/report-pipe/records.jsonl` from the pinned spindrift
@@ -954,29 +974,38 @@ any, holds the starting turn.
 ### Events and actions
 
 - Events in: `Configured`, `Reading` (a Project's Demand and, per kind, its
-  in-progress issues), `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
+  in-progress issues), `ProbeFailed`, `ProbeAnswered`, `CredentialsMissing`,
+  `StateDirectory`, `BoxBuilt`, `ChildStarted`, `ChildClaimed`,
   `ChildNotStarted`, `ChildFoundNothing`, `ChildBoxAbsent`,
-  `ChildEndReported`, `ChildEnded`, `RecoverSettled`, `TimerFired`, `Held`,
-  `HoldEnded`, `Swept`, `SweepFailed`, `RuntimeChecked`, `StopStarting` and
-  `ResumeStarting` (see A Handoff).
-- Actions out: `Probe`, `Sweep`, `BuildBox`, `SetTimer` (for a probe, a sweep,
-  a turn, a Trial Child, a Box build or a window change),
-  `StartChild` (with its Slot) and `WriteEvent`, the core's own event log. `WriteEvent` carries
-  `ChildStarted`, emitted right after each `StartChild`, `PoolResized`,
-  emitted when a new configuration changes the Pool size, so the log shows
-  each Pool size change, `TurnExpired`, `RecoverOutcome` (a recover Child's
-  settle, answering `RecoverSettled`, which the edge sends just before
-  `ChildEnded`, or on its own while the program is stopping; any other
-  kind's settle writes nothing), `BackingOff` and `BackingOffEnded` (see
-  Backing off; the program writes them as the `backing-off` and
-  `backing-off-ended` events), `BoxHeld` and `BoxHoldEnded` (see The Box
-  Hold), `RuntimeHeld` and `RuntimeHoldEnded` (see The Runtime Hold),
-  `ProjectAsleep` and `ProjectAwake` (see Asleep Projects), `BoxBuilt` (a
-  Box build's end, only when it is news: a Project's first build since it
-  started or was enabled, any failed or timed-out build, and the first pass
-  after a failure; the program writes it as the `box-built` event, with the
-  seconds the build ran), or one of the three Foreign claim records (see
+  `ChildEndReported`, `ChildEnded`, `RecoverSettled`, `WaitingOutALimit`,
+  `WaitingOutALimitEnded`, `TimerFired`, `Held`, `HoldEnded`, `Swept`,
+  `SweepFailed`, `RuntimeChecked`, `Request`, `RequestUnreadable`,
+  `PauseLooked`, `PauseRemoved`, `StopStarting` and `ResumeStarting` (see A
+  Handoff).
+- Actions out: `Probe`, `Sweep`, `BuildBox`, `CheckRuntime`, `SetTimer` (for a
+  probe, a sweep, a turn, a Trial Child, the gap after a counted failure, a Box
+  build, a Runtime check, a window change or a pause's end), `StartChild` (with
+  its Slot), `AbortChild`, `RemovePause`, `PauseStuck`, `WriteEvent` and
+  `Publish`.
+- `WriteEvent` carries a `Record`, which the program finishes with facts the
+  core does not hold: `ChildStarted`, emitted right after each `StartChild`,
+  and `TurnExpired`. The third `Record`, `ClaimsMatched`, writes no event (see
   Foreign claims).
+- `Publish` carries a whole event of the events library, which the program
+  writes as it stands: `PoolResized`, when a new configuration changes the Pool
+  size; `RecoverOutcome` (a recover Child's settle, answering `RecoverSettled`,
+  which the edge sends just before `ChildEnded`, or on its own while the
+  program is stopping; any other kind's settle writes nothing); `BackingOff`,
+  `BackingOffEnded` and `TrialBroughtForward` (see Backing off); `Held`,
+  `HoldEnded` and `ForeignClaimsChanged`, each `Held` and `HoldEnded` with
+  its cause (see Held Projects); `ModelAccountLimited` and
+  `ModelAccountReleased`; `ProjectAsleep` and `ProjectAwake` (see Asleep
+  Projects); `Paused`, `Resumed` and `PauseExpired` (see Paused Projects);
+  `BoxBuilt` (a Box build's end, only when it is news; see The Box Hold);
+  `DemandChanged` and `ExternalBlockersChanged`, when a reading differs from
+  the Project's last; `ProbeFailed`, `ProbeRateLimited` and `ProbeRecovered`;
+  `SweepFailed` and `SweepRecovered`; and `RequestAccepted` and
+  `RequestRefused`.
 - The Pool size and the turn bound (`Config.turn_bound`) are required in the
   configuration; there is no default in the core.
 
@@ -995,7 +1024,7 @@ any, holds the starting turn.
   the reading could not have seen: those that neither claimed nor ended at or
   before it. A Child that claimed after the reading still counts once it has
   ended, because the reading counted the issue it took. A Child of one kind
-  never reduces the other kind's remaining Demand.
+  never reduces another kind's remaining Demand.
 - A reading older than the Project's latest one is ignored: it starts nothing
   and sets no timer.
 - The Pool is filled only while remaining Demand exists and fewer Children are
@@ -1003,12 +1032,13 @@ any, holds the starting turn.
   sake. It fills one Child at a time, as each starting turn ends (see below).
   A Child's exit frees its Slot and fills it the same way, and so does a
   claim. A Project may start a Child when it is enabled, awake (see Asleep
-  Projects), not Held, its latest probe gave a reading, it is under its Cap (see below), and Demand remains for
-  a kind it may start now (see below). A free Slot, with the starting turn
+  Projects), not Paused (see Paused Projects), not Held, its latest probe gave
+  a reading, it is under its Cap (see below), and Demand remains for a kind it
+  may start now (see below). A free Slot, with the starting turn
   free, goes to the Project that may start a Child and has the lowest running
   Children divided by its Weight, not only to the Project of the Child that
-  ended. A Project's Weight is `ProjectConfig.weight`, 1 unless given, so with
-  all at 1 that is the fewest running Children.
+  ended. A Project's Weight is `ProjectConfig.weight`, 1 unless given and 0 taken as
+  1, so with all at 1 that is the fewest running Children.
   Ties go to the oldest last start, a Project never started being oldest of
   all, then to name order; a Project disabled and enabled again keeps its
   last start. Weight is a share, not a reservation: nothing is reserved for a
@@ -1037,7 +1067,7 @@ any, holds the starting turn.
   Demand remains and no security Child of the Project is running, and there
   is no security again, so a Project has at most one security Child at a time
   (with a Cap of 1 it drains recover, security and research before any work).
-  Recover, security and research thus keep their head start, so a long work
+  Recover, security and research keep their head start, so a long work
   queue never starves them, and further recover and research Children take
   only the Slots the kinds before them do not need: a Project with only
   recover or only research Demand runs as many Children as that Demand, its
@@ -1116,7 +1146,7 @@ any, holds the starting turn.
 - The ceiling is the longer of the host's `idle_ceiling` and the Project's own
   `idle_ceiling` (`ProjectConfig`, optional), and never less than the base
   interval; a shorter own value never shrinks the host's. The program passes
-  `None` for every Project for now.
+  the Project's `probe.idleCeiling`, and `None` when it sets none.
 - A reading with Demand times the next probe one base interval on and returns
   the interval to the base, unless it is slowed (next bullet).
 - A reading with Demand that arrives while the Pool is full, counting each
@@ -1132,10 +1162,12 @@ any, holds the starting turn.
 - A slowed Project does not wait out its ceiling once a Slot frees. After each
   attempt to fill the Pool, if a Slot is free (the Pool is not full, no Child
   is in its starting turn, the core is not stopping) and no Project may start a
-  Child, each enabled, awake Project whose latest reading was slowed and that
-  has no probe in flight is probed at once: a `Probe`, no `SetTimer`. Its
+  Child, each enabled, awake Project that is not Paused, whose latest reading
+  was slowed and that has no probe in flight is probed at once: a `Probe`, no
+  `SetTimer`. Its
   reading times the next probe as above: one base interval on if the Pool is
-  not full, one ceiling on if it has filled again. The slowed mark is cleared
+  not full, one ceiling on if it has filled again. A probe due as a
+  credentials re-ask (see Held Projects) is left where it is. The slowed mark is cleared
   by any reading that is not itself slowed (an empty one too), a failed probe
   and a reset. A Project not slowed is not probed early.
 - A Child of the Project exiting, other than a found-nothing exit (next
@@ -1184,7 +1216,9 @@ answers it with `request-accepted` or `request-refused`, by the first of these t
   could only be refused again.
 - Otherwise it is accepted. The Project's interval returns to the base and a
   probe starts at once, in place of the one that was due. A probe already
-  running answers it: no second probe starts. The older timer still fires at
+  running answers it: no second probe starts. A probe due as a credentials
+  re-ask (see Held Projects) is not brought forward: the Request is accepted
+  and that probe stays due. The older timer still fires at
   its old time, and starts a probe only if one is due by then, as any timer
   does.
 - What the probe finds is scheduled by the ordinary rules: no Child starts into
@@ -1233,7 +1267,7 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   whole host would abort it. A Child with no earlier stop request is sent both
   of a launcher's stop requests in order, SIGTERM then SIGINT; one already
   draining is sent only the SIGINT.
-- What follows is the abort the program already knows: the Child reaps its
+- The Child then reaps its
   Boxes and spindrift returns its issue to Dispatchable, where it may be taken
   again. The Child ends with `stopped_on_request`, is Excused, and never counts
   towards Backing off. If it is still running after `child.abortWait`,
@@ -1243,8 +1277,14 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
 
 - A probe that got no answer (`CouldNotAsk`, but for `Held`) or was refused for
   the rate limit (`RateLimited`) reaches the core as `ProbeFailed { project,
-  at, seen, reset }`. `seen` is as in `Reading`: a failure older than the
-  Project's latest reading is dropped.
+  at, seen, failure }`, the `failure` a `ProbeFailure::Failed` or a
+  `ProbeFailure::RateLimited` with its `reset`. `seen` is as in `Reading`: a
+  failure older than the Project's latest reading changes no interval and sets
+  no timer.
+- The core publishes `probe-failed` for the first failure of a failing period
+  and `probe-rate-limited` for the first refusal in a row, a dropped one
+  included, and `probe-recovered` when `ProbeAnswered` ends the period. The
+  edge sends `ProbeAnswered` just ahead of each `Reading`.
 - While the latest reading failed, the Project has no Demand of any kind, so
   no Child of any kind is started for it. A Child started on an older reading
   could miss a Foreign claim that a working probe would have shown; a failing
@@ -1268,9 +1308,10 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
 - The program puts the wall-clock reset onto the core's clock
   (`on_core_clock`) before it sends `ProbeFailed`.
 - A failed probe does not count toward Backing off (see Backing off).
-- A credentials-Held Project and a probe that would not spawn are not failed
-  probes to the core: the program asks again after one base interval
-  (`reprobe_later`), with no backoff.
+- A probe that found credentials missing and a probe that would not spawn are
+  not failed probes to the core. The first reaches it as `CredentialsMissing`
+  (see Held Projects). For the second the program asks again after one base
+  interval (`reprobe_later`), with no backoff.
 
 ### Sweeping
 
@@ -1407,17 +1448,20 @@ the same Slot. The core answers it with `request-accepted` or `request-refused`:
   launcher, show a failing Project Backing off, getting one Trial Child, and
   sharing the Pool again once that Child completes, with a `backing-off` and a
   `backing-off-ended` event for the Backing off.
-- The program maps a Child's end to an ending (`ending` in `src/program.rs`),
-  the same for every kind; the core applies the recover rule from its own
-  record of the kind:
+- The core maps a Child's end to an ending (`ChildEnd::ending` in
+  `src/schedule.rs`), the same for every kind, then applies the recover and
+  security rules from its own record of the kind:
   - A settled Child: `complete` is `Complete`; otherwise `Excused` if it
     stopped on request, `SettledSpent` if the settle names a note class, else
     `SettledFailing`.
   - An unsettled Child: `Excused` if it stopped on request, exited 7 (stopped
-    on request) or 8 (Box absent); no ending for 2 or 3 (found nothing), left
+    on request) or 8 (Box absent) with no claim, exited 0 with no claim, or
+    ended unwatched; no ending for 2 or 3 with no claim (found nothing), left
     to the found-nothing rule; otherwise `Failed`.
-  - A Child that could not be started sends `Failed`. A Child given back
-    because its Project became Held sends none: it is not a failure.
+  - A Child that could not be started is reported with the exit `NotStarted`,
+    which reads as `Failed`. For a Child given back because its Project became
+    Held the program sends `ChildNotStarted` alone, with no end: it is not a
+    failure.
 
 ### A new configuration
 
@@ -1439,7 +1483,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 [Disabled and failing Projects](#disabled-and-failing-projects).
 
 - A disabled Project is never probed and never started for. The core holds no
-  state for it, so a reading or timer for it does nothing.
+  scheduling state for it, so a timer for it does nothing and a reading for it
+  starts nothing and sets no timer.
 - A Project disabled by a new configuration keeps the Children it already
   has running; their exits start nothing for it. Its status reports those
   Children with no next probe, and is `None` once none run.
@@ -1456,19 +1501,29 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - When the last cause ends, the Demand the Project has is acted on at once,
   with no trial step first.
 - Other Projects are unaffected and are started for as usual.
-- The status lists each cause in `held` (the Foreign claim as `foreign-claim`,
-  the Box as `box`, the Runtime as `runtime`, the Model account as
-  `model-account`), and none once all have ended.
+- The core raises five causes itself, with no `Held` event: `foreign-claim`,
+  `box`, `runtime`, `model-account` (see the sections below) and
+  `credentials`. The program sends neither `Held` nor `HoldEnded`.
+- `CredentialsMissing { project, need, files, at }`, sent when a probe or a
+  Child about to start could not read the Project's credentials, Holds the
+  Project for `credentials` and publishes one `held` event with `need` and
+  `files`. Unless a probe is already due, the core sets the next probe exactly
+  one base interval on, not lengthened (the credentials re-ask). The next
+  `ProbeAnswered` ends the Hold and publishes `hold-ended`. The status carries
+  the cause as `credentials_hold`.
+- The status lists each cause in `held` (`foreign-claim`, `box`, `runtime`,
+  `model-account`, `credentials`), and none once all have ended.
 - A Project outside its Awake window is asleep, not Held: it is missing
   nothing, and its status says `asleep` apart from `held` (see Asleep
   Projects).
-- No command releases a Project from Held; only `HoldEnded` does.
+- No command releases a Project from Held; only the end of each cause does.
 - Holds are not persisted: they start empty at every start of Katabatic. A
   hold an edge reported is kept while its Project is disabled and applies
   again once it is enabled; a `Held` for a Project not yet enabled holds it
   once it is. While such a Project has no running Children, `status` returns
-  `None`, so its causes are not listed until it is enabled. The Box Hold is
-  the core's own and is not kept (see The Box Hold).
+  `None`, so its causes are not listed until it is enabled. The Box, Runtime
+  and credentials Holds are kept through a disable the same way (see The Box
+  Hold).
 
 #### The Box Hold
 
@@ -1505,12 +1560,12 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   rebuild runs. One that passes changes nothing and writes no core event, so
   no `box-built` line and nothing on stdout; its log is still written, and
   log removal still clears it. One that
-  fails Holds the Project for its Box and writes `BoxHeld` once, and is
+  fails Holds the Project for its Box and writes `held` once, and is
   retried as any failed build is.
 - A Child that ends with its Box absent (spindrift's `box-absent-exit` code,
   reason `box-absent`) has claimed nothing. The edge sends `ChildBoxAbsent` just before `ChildEnded`,
-  and the core Holds the Project for its Box at once (writing `BoxHeld` if it
-  was not Held) with its build due at once, in the first group. The starting
+  and the core Holds the Project for its Box at once (writing `held` if it
+  was not Held for it) with its build due at once, in the first group. The starting
   turn ends at the exit, as for any exit without a claim, and the end counts
   as neither a failure nor a completion. While a build of the Project runs,
   no second one is asked for: that build's result decides the Hold. The
@@ -1519,7 +1574,7 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   failed build is.
 - A Project a new configuration disables is not built and loses its last
   build, but keeps its Box Hold, as any Hold is kept. Enabled again, it is
-  built afresh and writes no second `BoxHeld`. A build still running for it
+  built afresh and writes no second `held`. A build still running for it
   keeps its place and releases nothing: its end changes no Hold, and the
   Project is not built again until it ends.
 - The core writes a `box-built` record for a build only when it is news: the
@@ -1529,10 +1584,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   them, writes none. A passing build asked before a disable is not a first
   build. The record carries the `result`, the `output` and the `seconds` the
   build ran.
-- The core writes one record when the Hold begins (`BoxHeld`) and one when it
-  ends (`BoxHoldEnded`, carrying the passed build's `output`). The program
-  writes them as the `held` and `hold-ended` lines with `cause` `box`; the
-  `hold-ended` line carries `output`. A failed build ends no Hold and writes
+- The core publishes one event when the Hold begins (`held` with `cause`
+  `box`) and one when it ends (`hold-ended` with `cause` `box`, carrying the
+  passed build's `output`). A failed build ends no Hold and writes
   no `hold-ended`; its `box-built` line shows it (see A Box build). These
   lines are internal until the Published surfaces spec shapes them.
 - `Core::status` reports `last_box_build` (the latest build's `at`, `result`
@@ -1560,8 +1614,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   that passes ends the Hold, and the Demand the Project has is acted on at
   once, as when any Hold ends. A failed check leaves the failure count, the
   probe interval and the Box build wait unchanged.
-- The core writes one record when the Hold begins (`RuntimeHeld`) and one when
-  it ends (`RuntimeHoldEnded`, carrying the reason of the Hold that ended),
+- The core publishes one event when the Hold begins (`held` with `cause`
+  `runtime`) and one when it ends (`hold-ended` with `cause` `runtime`,
+  carrying the reason of the latest failed check),
   none for a check that changes no Hold. The Hold is kept while the Project is
   disabled, as any Hold is.
 - The program carries out `CheckRuntime` as an Errand with
@@ -1581,15 +1636,15 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   - for a check that could not be started, `the check could not be started`,
     with `katabatic: cannot check the Runtime of <project>: <error>` on
     stderr.
-- The program writes the Hold's records as the `held` and `hold-ended` lines
-  with `cause` `runtime` and the `reason`, escaped to one line as a probe's
+- Both events carry the `reason`, escaped to one line as a probe's
   message is. The status file's `held` lists the Hold with its `reason`.
 - The program does not stop or replace itself while a check runs, because its
   launcher would outlive the program.
 
 #### The Model account Hold
 
-- Each Project has one Model account: its `model_account`, absent meaning the
+- Each Project has one Model account: its `ProjectConfig.model_acct` (the
+  Project's `modelAccount` setting), absent meaning the
   host's, which every Project naming none shares. The name is a label.
 - A Model account is limited while at least one running Child of a Project on
   it is Waiting out a limit (`Event::WaitingOutALimit { child, at, reset }`).
@@ -1610,9 +1665,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 - The core never ends a wait and never reads the reset; it is carried for the
   status only.
 - A waiting Child handed to a new core limits its account from the start, and
-  `Core::new` asks for the limited record.
-- The core writes one `ModelAccountLimited` record when an account becomes
-  limited and one `ModelAccountReleased` when it is released, however many
+  `Core::new` publishes the limited event.
+- The core publishes one `model-account-limited` event when an account becomes
+  limited and one `model-account-released` when it is released, however many
   Children wait, ahead of any start it unblocks.
 - After a Handoff the new Katabatic records `model-account-limited` again for a
   limit still in force, so the event log can show two limited events for one
@@ -1628,15 +1683,15 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   (a missing kind has none): `untraced` (no Local trace), `live` (a Local
   trace and a live launcher) and `stranded` (a Local trace and no launcher),
   each a plain list of issue ids. The program's edge passes each probe's
-  lists unchanged. The core does not use #62's starting-turn mark, judging
-  overlap from its own record of Children.
+  lists unchanged.
 - Each `ProjectConfig` names its Issue Tracker's `tracker` name and `scope`.
   A sibling of a Project is another enabled Project on the same tracker and
   scope, the scope compared without letter case. The program passes the
   tracker and scope the build's description names.
 - A sibling has traced an issue when its latest clean reading lists it `live`
   or `stranded`, whatever that reading's age, or when one of its running
-  Children has claimed it: `ChildClaimed` carries the claimed `issue`, and a
+  Children has claimed it: `ChildClaimed` carries the claimed `subject`, whose issue the core keeps
+  (a subject that is no issue traces nothing), and a
   `Handed` Child carries the `issue` it claimed before the handover. A
   disabled Project has no reading, so an issue only it has traced can be a
   Foreign claim for an enabled sibling.
@@ -1693,8 +1748,7 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   `issues` and the `history`, `already-in-progress` or `not-katabatic`, with
   `stampedAt` when stamped; a `foreign-claims-changed` event when the set
   changes while Held, and a `hold-ended` event with `cause` `foreign-claim`
-  and `issues` (the issues that ended) when none remain. In the core these are
-  `ForeignClaimHeld`, `ForeignClaimsChanged` and `ForeignClaimEnded`.
+  and `issues` (the issues that ended) when none remain.
 - Whole-program runs in `tests/program.rs`, with the stand-in as the probe,
   show a Foreign claim Holding only its own Project while a Project on another
   Issue Tracker scope keeps starting Children, one `held` and one `hold-ended`
@@ -1792,29 +1846,33 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 - A Project is Paused while it has a pause file,
   `<state root>/projects/<name>/pause.json`, whose end is still to come (see
-  The pause and resume commands). The core holds the end as `paused_until`, on
-  its own clock. A Paused Project is not Held and not asleep: nothing is
+  The pause and resume commands). The core holds the pause as a `Pause`, its end (`ends`) on
+  the core's own clock. A Paused Project is not Held and not asleep: nothing is
   missing, the operator asked for the quiet.
 - Paused, it starts nothing of any kind (work, research, recover, security or Trial) and
   is not probed. The timers for those that fire are ignored, and no probe is
   set until the pause ends. Children already running carry on, and their exits
   are counted as for any Child. Late-merge sweeps go on, and so do its Box
-  builds: the pause holds back Children only. Backing off is kept and carries
+  builds and Runtime checks: the pause holds back Children and probes only. Backing off is kept and carries
   on: its failures and its wait are not changed. Other Projects are
   unaffected.
 - A Request for a Paused Project is refused as `paused`, whatever its kind:
   both check for work now and try again now. The refusal comes before the
   asleep one.
-- A pause ends in one of three ways. The core sets a `Timer::PauseEnd(project)`
-  for its end; when it fires the core tells the program
-  (`Action::PauseExpired`), which removes the file, writes `pause-expired` with
-  the pause's own end and answers `Event::Resumed`. Until then the Project
-  stays Paused, so a pause made over the ending one in the meantime holds it
-  on to its new end. `katabatic resume` removes the file
-  at once, and the program, seeing it go, writes `resumed`. Pausing again
-  replaces the file, and with it the end: the program writes `paused` for the
-  new end, and the older timer, which the core cannot cancel, does nothing when
-  it fires. When a pause ends, by either way, the Project's first probe is
+- A pause ends in one of two ways. The core sets a `Timer::PauseEnd(project)`
+  for its end; when it fires the core asks the program to remove the file
+  (`Action::RemovePause`), and the program answers `Event::PauseRemoved`. On a
+  removal the core publishes `pause-expired` with the pause's own end. Until
+  the answer the Project stays Paused, and a pause made over the ending one in
+  the meantime is left in place and holds the Project on to its new end. A
+  file that cannot be removed is reported once on stderr (`katabatic: cannot
+  remove the ended pause of <project>: <error>`) and the pause is lifted with
+  no `pause-expired`. `katabatic resume` removes the file at once; the
+  program's next look finds none (`Event::PauseLooked`) and the core publishes
+  `resumed`. Pausing again replaces the file, and with it the end: the core
+  publishes `paused` for the new end, and the older timer, which the core
+  cannot cancel, does nothing when
+  it fires. When a pause ends, either way, the Project's first probe is
   placed as after waking (see Asleep Projects), and the starts that the Demand
   it already showed allows are acted on at once.
 - The program reads the pause files on the link watcher's tick, every
@@ -1824,8 +1882,9 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   is removed and recorded as `pause-expired`.
 - A pause lasts. It is a file, so it survives a stop and a start, a Handoff to
   a build that replaces the running one, and an Apply. At a start the program
-  reads each enabled Project's pause before the core exists and gives the core
-  those still in force. It writes no `paused` for them: a running Katabatic
+  reads each enabled Project's pause before the core exists and gives each to
+  `Core::new_paused`. The core writes no `paused` for those still in force: a
+  running Katabatic
   wrote it when it first saw the pause, and a restart or a Handoff would
   otherwise write it again. A pause made while Katabatic was down, or while it
   was waiting to replace itself, never gets one, so a `resumed` or
@@ -1932,7 +1991,8 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   stop request the core is never told to start again.
 - `Core::new(config, at, source, handed)` takes the Children a Handoff passes
   over, each a `Handed`: its `ChildId`, Project, kind, Slot, whether it has
-  `claimed`, and whether it is `waiting` (Waiting out a limit). A start with a
+  `claimed` and the `issue` it claimed, whether it is `waiting` (Waiting out a
+  limit), and the Model account it started under (`acct`). A start with a
   Handoff passes the Children it took up (see The Applied build), each with the
   id and Slot it had; a start without one passes each leftover Child (see The
   start without a Handoff), with a fresh id, and a fresh Slot when another
@@ -1945,13 +2005,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
   it gives work the Project's next start while work Demand remains, and further
   research Children start once it does not. Its later claim, ending and exit
   are handled as any Child's: its exit frees its Slot and its ending counts
-  towards its Project's failures. A leftover's end is told as a Child stopped
-  on request with no outcome, which counts neither way.
+  towards its Project's failures. A leftover's end is told with the exit
+  `Unwatched` and no settle, which reads as `Excused` and counts neither way.
 - A handed Child that has not claimed counts as started and unclaimed against
   remaining Demand, but it does not hold the starting turn, and no turn timer
   is set for it. New Children get ids past the highest handed one.
-- What crosses is each Child: its id, Project, kind, Slot, claim and whether it
-  is Waiting out a limit. An open wait stays open, and the Child's next
+- What crosses is each Child: its id, Project, kind, Slot, claim, Model account
+  and whether it is Waiting out a limit. An open wait stays open, and the Child's next
   Box-started record or its exit ends it as for any Child. The new program
   writes `waiting-out-a-limit-ended` when a crossed Child's wait ends, and no
   `waiting-out-a-limit` again for that wait; a leftover after a start without a
@@ -1964,13 +2024,13 @@ The operator disables a Project with `projects.<name>.enabled = false`; see
 
 - The core's state is rebuilt at every start; nothing of it is persisted. The
   edge's Child records (see "Child records") are the only state read back.
-- A handed Child's `waiting` is taken in and limits its Project's Model account
-  as any wait does; the reset it reported is not handed, so it shows none.
+- The reset a handed waiting Child reported is not handed, so its wait shows
+  none.
 - Nothing damps the share across Projects: it follows running Children at
   once.
-- A credentials-Held Project and a probe that would not spawn are asked again
-  by the program's edge after one probe base interval, with no backoff and
-  not lengthened; the core retries neither.
+- A probe that would not spawn is asked again by the program's edge after one
+  probe base interval, with no backoff and not lengthened; the core does not
+  retry it. The credentials re-ask has no backoff either (see Held Projects).
 
 ## The Configuration flake
 
@@ -1993,22 +2053,21 @@ katabatic.lib.mkConfiguration {
 | ------------------------ | ---------------------------------------------------------- |
 | `pool.size`              | How many Boxes the Pool runs at once. A positive integer, required, no default. |
 | `runtime`                | The host's Runtime, which is the Runtime of every Project that names none. Required, no default. The accepted values are the Runtimes of Katabatic's pinned spindrift (`bwrap`, `podman`, `docker` and `rancher`), read from its runner rows; any other value fails as `runtime ... is not of type`. |
-| `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A string, required, no default. |
-| `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A string, required, no default. |
+| `git.name`               | The git `user.name` every launcher gets when its Consumer flake sets none. A non-empty string, required, no default. |
+| `git.email`              | The git `user.email` every launcher gets when its Consumer flake sets none. A non-empty string, required, no default. |
 | `secretsFile`            | The host-wide Secrets file, offered to every Project: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) all fail the evaluation as `secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The description omits it when `null`. |
-| `extraVars`              | Extra non-secret variables every launcher receives, as plain data. An attribute set of strings, default `{}`. A name that is a spindrift setting (taken from spindrift's env-schema registry) fails the build as `extraVars.<name>: a spindrift setting`, with the ways through, so a Project is configured through its Consumer flake and never the environment. So does a name the launcher reserves for itself (`PATH`, `HOME`, `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, the same list as `BASE_VARS` in `src/launch.rs`; `XDG_RUNTIME_DIR` stays reserved on macOS, where the launcher does not set it), and an empty name or one containing `=`; the launcher would refuse each at every start. One message names every refused name, with the ways through (rename or remove it from `extraVars`). A Connector's own settings, which are registered per Consumer, are not seen by this refusal. The description always carries it, as `{}` when none. |
+| `extraVars`              | Extra non-secret variables every launcher receives, as plain data. An attribute set of strings, default `{}`. A name that is a spindrift setting (taken from spindrift's env-schema registry) fails the build as `extraVars.<name>: a spindrift setting`, so a Project is configured through its Consumer flake and never the environment. So does a name the launcher reserves for itself (`PATH`, `HOME`, `USER`, `XDG_RUNTIME_DIR`, `TMPDIR`, `LANG`, `GIT_CONFIG_GLOBAL`, `GIT_CONFIG_NOSYSTEM`, the same list as `BASE_VARS` in `src/launch.rs`; `XDG_RUNTIME_DIR` stays reserved on macOS, where the launcher does not set it), and an empty name or one containing `=`; the launcher would refuse each at every start. One message names every refused name, with the ways through (rename or remove it from `extraVars`). A Connector's own settings, which are registered per Consumer, are not seen by this refusal. The description always carries it, as `{}` when none. |
 | `revision`               | The Configuration flake's own revision; an operator passes `self.rev or null`. Optional, default `null`. A dirty tree has no `rev`, and the description then omits it. |
 | `projects.<name>.flake`  | The Project's Consumer flake input, required for each entry. The entry's name is the Project's identity and a directory name in the result, so it must not be empty, `.`, `..` or contain `/`. The input must resolve to a commit, as set out below. `projects` itself defaults to none. |
 | `projects.<name>.enabled` | Whether the Project is evaluated, built and checked. A bool, default `true`. A disabled Project's Consumer flake is never read, so it has no harness and no `projects/<name>` in the result, and the description lists it by name as disabled. |
 | `projects.<name>.driver` | Which of the Consumer flake's Drivers (the keys of `drivers` in its `spindriftHarnessArguments` export) the Project runs. A non-empty string, optional, default `null`, which runs the export's `defaultDriver`. Only the Driver the Project runs is evaluated; the others are never read, so a broken Driver nobody runs cannot fail the build, and naming one is the first time it is checked. |
 | `projects.<name>.secretsFile` | The Project's own Secrets file, offered to this Project only: an absolute path, as a string, to a file outside the Nix store that holds credential values as plain data. Optional, default `null`. A Nix path value, a relative path, any other type, a path under the Nix store and a string that interpolates a store path (which carries store context) fail the evaluation as `projects.<name>.secretsFile ... is not of type`, the type being an absolute path outside the Nix store. The refusal stops the build, but the interpolation has already put the file in the store, so name the file by its location on the host as a plain string. The build never reads it, so the file need not exist when the Configuration is built, and the description omits it when `null`. |
-| `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is still not read. |
+| `projects.<name>.runtime` | The Runtime this Project's harness is built for, replacing the host's `runtime` for this Project only. One of the values `runtime` accepts, optional, default `null`, which uses the host's. The Consumer flake's own Runtime is not read. |
 | `projects.<name>.weight` | The Project's relative claim on the Pool: a Project with twice the Weight is owed twice the share of Slots. A positive integer, default 1. |
 | `projects.<name>.cap`    | The most Children the Project may have running at once, however free the Pool is. A positive integer, optional, default `null`, which is no Cap. |
 | `projects.<name>.modelAccount` | A label naming the Model account the Project draws on; it is not a credential and holds none. A non-empty string, optional, default `null`, which is the host's one Model account. Declared and carried only. |
 | `projects.<name>.probe.idleCeiling` | A ceiling for this Project's probe interval while it stays idle, in seconds, replacing the host's `probe.idleCeiling` for this Project. A positive integer, optional, default `null`, which uses the host's. It may only lengthen the host's: a shorter one fails the build (see below). It is the only `probe` option a Project entry has. A disabled Project's is not checked. |
 | `projects.<name>.awakeWindow` | The spans of the week in which Katabatic acts for this Project, inside the host's `awakeWindow`: a Project is awake only inside both. A list of spans (see `awakeWindow`), default `[]`, which narrows nothing. Needs the host's `timeZone`. A Project outside either window is asleep (see Asleep Projects). |
-
 | `probe.baseInterval`     | The base interval between probes of a Project's Demand, in seconds. A positive integer, default 60 (1 minute). |
 | `probe.idleCeiling`      | The ceiling the probe interval grows to while a Project stays idle, in seconds. A positive integer, default 600 (10 minutes). |
 | `probe.timeLimit`        | The time limit on a Demand probe, in seconds. A positive integer, default 120 (2 minutes). |
@@ -2027,7 +2086,7 @@ katabatic.lib.mkConfiguration {
 | `childrenRemoval.enable` | Whether Katabatic removes Children that ended long ago from the Events database (`children_v1` and `children_v2`; their events stay until `eventsRemoval` removes them, and their log files until `logRemoval` does). A bool, default `false`. |
 | `childrenRemoval.days`   | How long ago a Child must have ended before it is removed, in days. A positive integer, default 120. |
 | `checkInterval`          | The interval between Runtime checks and routine Box rebuilds, in seconds. A positive integer, default 300 (5 minutes); it may not be shorter than `probe.baseInterval`. |
-| `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Every Project is asleep outside it: nothing is started, probed, swept or built for it, though Children already running finish (see Asleep Projects). An empty list is always awake. A span is read against the local wall clock in `timeZone`, so a daylight-saving change shifts it in elapsed time, not in clock time. |
+| `awakeWindow`            | The spans of the week in which Katabatic acts for any Project; it is awake only inside them. A list of spans, default `[]`, which is always awake. A span is `{ start, end, days }`. `start` and `end` are a time of day as `HH:MM`, `00:00` to `23:59` with two digits for each part, in the host's `timeZone`; an `end` earlier than `start` means the span crosses midnight into the next day, and an `end` equal to `start` means it lasts a whole 24 hours. `days` is a non-empty list drawn from `mon`, `tue`, `wed`, `thu`, `fri`, `sat`, `sun`, the days the span starts on (a span that crosses midnight ends on the day after; a day listed twice counts once), and defaults to `null`, which is every day. A malformed time of day, a day that is not one of those, or an empty `days` fails the evaluation naming the option. Every Project is asleep outside it: nothing is started, probed, swept or built for it, though Children already running finish (see Asleep Projects). A span is read against the local wall clock in `timeZone`, so a daylight-saving change shifts it in elapsed time, not in clock time. |
 | `timeZone`               | The one time zone, as an IANA name such as `Europe/London`, in which every Awake window is read. Optional, default `null`, and shaped like an IANA name: letters, digits, `_`, `+` and `-`, with components separated by `/`, so a path such as `../x` fails naming `timeZone`. Required once `awakeWindow` is declared on the host or on an enabled Project; the name is not checked against the time zone database when the Configuration is evaluated, but the build puts the zone's TZif file from nixpkgs' `tzdata` in its description (`host.timeZoneFile`), so a name tzdata has no file for builds and is refused at the program's start and by `katabatic check` (see Running a build). |
 | `appliedBuild.checkInterval` | The interval at which the running Katabatic checks the Applied-build link (see The Applied build), in seconds. A positive integer, default 2. |
 | `appliedBuild.applyWait` | How long Apply waits for the running Katabatic to become the new build, in seconds. A positive integer, default 300 (5 minutes). |
@@ -2297,7 +2356,7 @@ would run outside a Box, the Nix build sandbox and the Connector sandbox:
   host's podman, which Katabatic does not run (it forces `builderFallback`
   off), but a setting is never silently ignored. Under bwrap it is not refused
   but listed in `ignoredSettings` (see Consumer settings Katabatic ignores).
-  `imageAttrName` names the Box image and is still dropped.
+  `imageAttrName` names the Box image and is dropped.
 
 These were looked at and are not refused:
 
@@ -2380,7 +2439,8 @@ exported harness arguments:
   `extraClosures` on bwrap or `defaults.bwrapHostPrebuild` on an OCI Runtime.
   This is read from `lib.unhonouredSettings` for the Runtime's runner family, so Katabatic
   keeps no list of its own. A network mode the Runtime does not honour is not
-  among them: it fails the build (see Runtime fit). A name already listed
+  among them: it fails the build (see
+  [The Configuration flake](#the-configuration-flake)). A name already listed
   above is listed once, as the host's entry. See
   [ADR 0008](adr/0008-a-setting-its-runtime-does-not-honour-is-recorded-not-refused.md).
 
@@ -2555,19 +2615,28 @@ Published surface.
 `katabatic --description <path>` on its own reads the `description.json` at
 `<path>`. It exits 0 when it can read it, printing nothing; it evaluates no Nix,
 starts no process and never touches the State root or what is Applied. With no
-arguments or any other arguments it prints
-`usage: katabatic --description <path>`, with a second line for
-`katabatic --description <path> run [--state-root <dir>]` (see Running a build),
-a third for `katabatic --description <path> check --state-root <dir>` (see The
-check command), a fourth for `katabatic --description <path> disk [--json]
---state-root <dir>` (see The disk command), a fifth for `katabatic status
-[--json] --state-root <dir>` (see The status command), a sixth for `katabatic
-stats <project> --state-root <dir>` (see The stats command), a seventh for
-`katabatic compare [<old-build>] <new-build> [--json]` (see The comparison
-command) and an eighth for `katabatic apply <build> [--state-root <dir>]` (see
-Apply), and exits 2;
-`--state-root` with no command is such a usage error. When it cannot read the
-description it exits 1 with
+arguments, or with arguments that match no command, it prints this usage to
+standard error and exits 2. `--state-root` with no command is such a usage
+error.
+
+```
+usage: katabatic --description <path>
+       katabatic --description <path> run [--state-root <dir>]
+       katabatic --description <path> check --state-root <dir>
+       katabatic --description <path> disk [--json] --state-root <dir>
+       katabatic --description <path> takes-up-children
+       katabatic status [--json] --state-root <dir>
+       katabatic check-now <project> --state-root <dir>
+       katabatic try-again <project> --state-root <dir>
+       katabatic abort <child> --state-root <dir>
+       katabatic pause <project> [<length>] --state-root <dir>
+       katabatic resume <project> --state-root <dir>
+       katabatic stats <project> --state-root <dir>
+       katabatic compare [<old-build>] <new-build> [--json]
+       katabatic apply <build> [--state-root <dir>]
+```
+
+When it cannot read the description it exits 1 with
 
 ```
 katabatic: cannot read the description of the build at <dir>: <why>
@@ -2586,7 +2655,8 @@ component, a `launcher` that is not an absolute path, a `katabatic`,
 `runtimeProgram` or `helperPrograms` entry that is not an absolute path to a
 file in a directory without `:`, a `host.nixProgram` that is not an absolute
 path (the same rule as the Runtime program), a credential name that is empty,
-malformed or shadows the base, a `host.extraVars` name that is empty,
+malformed or shadows the base, a credential rule with no alternatives, a
+`host.extraVars` name that is empty,
 malformed or shadows the base, a `host.extraVars` value containing NUL, a
 `host.secretCommandPrograms` entry that is not an absolute path or is not
 valid UTF-8 or contains `:`, and a `host.secretsFile`, Project `secretsFile`
@@ -2603,7 +2673,7 @@ threshold and Box build concurrency as counts. It also hands out the host's
 Awake window (`awake_window`, a list of `Span { start, end, days }`) and time
 zone (`time_zone`, an optional string, not checked against any database) and its
 `time_zone_file` (an optional path), and each
-Project's `weight`, `cap` (`None` for no Cap), `model_account` (`None` for the
+Project's `weight`, `cap` (`None` for no Cap), `model_acct` (`None` for the
 host's one Model account), `probe_idle_ceiling` (an optional `Duration`) and
 `awake_window`. A `Span`'s `start` and `end` are a `TimeOfDay { hour, minute }`
 and its `days` an optional list of `Weekday`s, `None` for every day. The reader
@@ -2611,13 +2681,6 @@ refuses a time of day that is not `HH:MM` with two digits each, `00:00` to
 `23:59`, and a day that is not `mon` to `sun`. It does not check that a window
 has a `time_zone` or that a Project's idle ceiling is no shorter than the
 host's; the builder has done both.
-Running a build, below, uses the Pool size, the probe interval and time limit,
-`child.turnBound`, `child.abortWait`, `appliedBuild.checkInterval`,
-`secretsFile`, `secretCommandPrograms`, `extraVars` and each
-Project's enabled flag and `secretsFile`, and for Box builds `nixProgram`,
-`boxBuild.timeLimit`, `boxBuild.concurrency` and `checkInterval`, and for
-Runtime checks `runtimeCheck.timeLimit` and `checkInterval`; the other timings
-are not used yet.
 
 ### Running a build
 
@@ -2625,13 +2688,14 @@ are not used yet.
 root, finds what is Applied there (see below), reads the description as above,
 then runs the build until it is asked to stop. The result's `bin/katabatic`
 forwards its arguments, so `bin/katabatic run [--state-root <dir>]` runs it.
-Its `apply`, `status` and `stats` forms work as the bare program's do, and
-none of the three reads the build's description (`stats` reads that of the
+Its `apply`, `status`, `check-now`, `try-again`, `abort`, `pause`, `resume`,
+`stats` and `compare` forms work as the bare program's do, and none of them
+reads the build's description (one that needs a description reads that of the
 build Applied at the State root):
 `<build>/bin/katabatic apply <build> [--state-root <dir>]`,
 `<build>/bin/katabatic status [--json] --state-root <dir>`, and
 `<state root>/applied/bin/katabatic status --state-root <state root>`. The
-program skips a leading `--description <path>` before these three forms.
+program skips a leading `--description <path>` before these forms.
 `src/program.rs` is the edge around the scheduling core.
 
 - Before it writes anything, it takes the State root lock (see below). A
@@ -2639,16 +2703,16 @@ program skips a leading `--description <path>` before these three forms.
 - The edge builds the core's `Config` from the description: the Pool size, the
   probe base interval, `probe.idleCeiling` as the idle ceiling,
   `child.turnBound` as the turn bound and each Project's enabled flag. A
-  Project's own idle ceiling is `None` until the build supplies one.
-- It probes with `probe.timeLimit`. It starts research and work Children with
-  no time limit (there is no setting for one yet) and `child.abortWait` as the
-  abort wait.
+  Project's own idle ceiling is its `probe.idleCeiling`, `None` when it sets
+  none.
+- It probes with `probe.timeLimit`. It starts every Child with no time limit
+  (no setting bounds a Child's whole run) and `child.abortWait` as the abort
+  wait.
 - Each event it gives the core carries the time since the program started. It
   fires the timers the core sets.
 - Each core record and edge report is an event: a row in the Events database
   (see [The Events database](#the-events-database)) and one line on stdout.
-  Katabatic no longer writes, reads or removes `<state root>/events/`. Each
-  line is recorded in the database, then written to stdout, by a thread of its
+  Each line is recorded in the database, then written to stdout, by a thread of its
   own that writes in the order the events happened: a database that is locked
   or slow delays the lines, never what the program does. A database that cannot be written holds
   its events in a queue (see [The Events database](#the-events-database)),
@@ -2688,8 +2752,8 @@ program skips a leading `--description <path>` before these three forms.
   on this host and sorts by when the Child started. A Child keeps it across
   a Handoff, and one taken up from a record an earlier build wrote without
   one gets one then. Paths are absolute. A value from a launcher or the
-  file system (`why`, `message`, `class`, `error`) is clipped and escaped as
-  a probe's message has always been; JSON escaping keeps every event on one
+  file system (`why`, `message`, `class`, `error`) is clipped to 4096 bytes
+  and escaped; JSON escaping keeps every event on one
   line. No credential value is written: a Hold names variables, files and
   line numbers only.
 - `katabatic: ...` lines on stderr are not events.
@@ -2739,7 +2803,7 @@ program skips a leading `--description <path>` before these three forms.
 | `sweep-recovered` | `project` | a sweep succeeded after a failure |
 | `late-merge-recorded` | `project`, `issue` | a sweep reported a late merge of `issue`; one for each issue, every time a sweep reports them, on a success or a failure |
 | `request-accepted` | `request`, `kind` (`check-now`, `try-again`, `abort`), `target`, `origin` (`{"via": "cli", "user": <the Unix user>}`, or `{"via": "dashboard"}`) | a Request was taken up: for `check-now` its probe is, or is now, under way (see A check now), for `try-again` the Trial Child may start now, or is already running (see A try again), and for `abort` its Child is being aborted (see An abort); `request` is the Request's id, not the line's `id`, and `target` is the Project's name or, for an abort, the Child's identity |
-| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `paused`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `no-such-child` for `abort` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests). The reasons are a closed list that later tickets extend |
+| `request-refused` | `request`, `kind`, `target`, `origin`, `reason` (`no-such-project`, `disabled`, `asleep`, `paused`, `rate-limited` for `check-now` only, `not-backing-off` for `try-again` only, `no-such-child` for `abort` only, `stale`, `unreadable`) | a Request was turned away; the other fields are as for `request-accepted`, except that for `unreadable` the file could not be read as a Request, so `request` is the file's name without `.json` and there is no `kind`, `target` or `origin` (see Requests) |
 | `trial-brought-forward` | `project`, `request` | a `try-again` Request ended a Project's Backing-off wait early; written right after that Request's `request-accepted`, and not for a Request accepted with a Trial Child already running or the wait already ended. It tells a Trial Child started by hand from one started by the wait |
 | `paused` | `project`, `made`? (RFC 3339), `origin`?, `ends` (RFC 3339) | a running Katabatic first saw the Project's pause file, or saw its end replaced (pausing again writes another with the new end); `made` and `origin` are as in the file, and absent when the file could be read only for its end. None is written at a start for a pause already in force (see Paused Projects) |
 | `resumed` | `project` | the Project's pause file went away before its end (see The pause and resume commands); Katabatic only sees the file go, so the event does not say who resumed |
@@ -2830,18 +2894,22 @@ program skips a leading `--description <path>` before these three forms.
   Claimed message, and later ones as the Child reports them.
 - Other failures go to stderr as `katabatic: ...` lines; a failed probe is a
   `probe-failed` event, unless the last probe failed too.
-- A Child's `Started`, `Claimed` and `Ended` become the core's `ChildStarted`,
-  `ChildClaimed` and `ChildEnded`. A start refused for credentials becomes
-  `Held`, then `ChildNotStarted`; an io error starting a Child becomes
-  `ChildNotStarted`.
-- A Counts reading becomes `Reading`, preceded by `HoldEnded` when the Project
-  was Held for credentials. The `Reading` carries the probe's start as `seen`,
-  so a claim made while the probe ran is not counted as seen by it. It and
-  `HoldEnded` are stamped with the time the edge handles them, so the turn
-  bound and the next probe run from then. A probe refused for credentials
-  Holds the Project. The recover count goes to the core with the others.
-- A probe that yields no reading is asked again after one probe base interval,
-  with no backoff. This stands in for the core's retry until #90.
+- A Child's `Started` and `Claimed` become the core's `ChildStarted` and
+  `ChildClaimed`, and its `Ended` becomes `ChildEndReported`, then
+  `ChildEnded`. A start refused for credentials becomes `CredentialsMissing`,
+  then `ChildNotStarted`; an io error starting a Child becomes
+  `ChildEndReported`, then `ChildNotStarted`.
+- A Counts reading becomes `ProbeAnswered`, on which the core ends a Hold for
+  credentials, then `Reading`. The `Reading` carries the probe's start as
+  `seen`, so a claim made while the probe ran is not counted as seen by it.
+  Both are stamped with the time the edge handles them, so the turn bound and
+  the next probe run from then. A probe refused for credentials becomes
+  `CredentialsMissing`, which Holds the Project. The recover count goes to the
+  core with the others.
+- A probe that fails or is refused for the rate limit becomes the core's
+  `ProbeFailed`, and the core times the next probe. A probe whose launcher
+  cannot be started sends no reading, so the edge asks again after one probe
+  base interval.
 
 #### The Events database
 
@@ -2851,17 +2919,15 @@ first write that can open it, in WAL mode so a reader never blocks the writer,
 with a busy timeout of 5 seconds and incremental auto-vacuum. Its descriptors
 are close-on-exec, so none survives a Handoff.
 
-- The Events files, `<state root>/events/<YYYY-MM-DD>.jsonl`, are retired.
-  Katabatic no longer writes, reads or removes them; old ones are left where
-  they are, neither imported nor removed, and `katabatic disk` keeps measuring
-  them. Each is JSON lines, one event per line, so `jq -c . <state
-  root>/events/*.jsonl` reads them. A build earlier than this one, started
-  again by Apply, records events as files and not in the database, which
-  leaves a gap in it.
+- Katabatic does not write, read, import or remove the Events files an
+  earlier build left, `<state root>/events/<YYYY-MM-DD>.jsonl`. `katabatic
+  disk` measures them. Each is JSON lines, one event per line, so `jq -c .
+  <state root>/events/*.jsonl` reads them. A build from before the Events
+  database, when Apply goes back to it, records events as files and not in
+  the database, which leaves a gap in it.
 - The published surface is the views `events_v1`, `children_v1` and
-  `children_v2`, and a reader uses nothing else. `children_v2` is
-  `children_v1` with `source` added, and `children_v1` stays as it was. The
-  columns of `events_v1` are:
+  `children_v2`, and a reader uses nothing else. The columns of `events_v1`
+  are:
 
   | Column | Meaning |
   | ------ | ------- |
@@ -2936,11 +3002,9 @@ are close-on-exec, so none survives a Handoff.
 - The tables beneath the views are internal and may change between versions.
   So is `PRAGMA user_version`, the mark Katabatic uses to bring an older
   database up to date at open, in one transaction that also redefines
-  `events_v1`, `children_v1` and `children_v2`, so each view keeps its columns
-  and, apart from `pr_url` now also giving the pull request a Child waited on
-  CI for, their meanings. A `_v1` never changes its columns, so a new column
-  comes in a `_v2` beside it, as `children_v2` did for `source`.
-- An event whose `id` is already present is not inserted again.
+  `events_v1`, `children_v1` and `children_v2`, so each view keeps its columns.
+  A `_v1` never changes its columns, so a new column comes in a `_v2` beside
+  it, as `source` does in `children_v2`.
 - Each event, with its Child row update, joins a queue in memory, and the
   whole queue is written in order, in one transaction, on each event; it is
   emptied only when that commits. While the database can be written, an event
@@ -2962,7 +3026,7 @@ are close-on-exec, so none survives a Handoff.
 - Before it replaces itself in a Handoff, the program tries the queue once
   more. Events still queued are lost, since the queue is not carried across,
   and stderr says `katabatic: N events not yet in the Events database, lost
-  to the Handoff`.
+  to the Handoff` (`1 event` for one).
 - A database whose `PRAGMA user_version` is newer than this build, as after a
   rollback, is refused: `database is newer than this build (user_version N,
   this build M)`. It is checked, read-only, before anything else is done to
@@ -3134,7 +3198,8 @@ made absolute when the program starts, as for the Events database.
   UTC to the second), `null` while the Trial Child runs.
 - `pause` is `null` unless the Project is Paused (see Paused Projects), else
   `{made, origin, ends}`: `made` and `ends` are RFC 3339 UTC to the second,
-  and `origin` is `{"via": "cli", "user": <the Unix user>}` as for a Request.
+  and `origin` is `{"via": "cli", "user": <the Unix user>}` or
+  `{"via": "dashboard"}`, as for a Request.
   For a pause file the program could read only for its end, `made` and
   `origin` are omitted. It is `null` for a disabled Project, whose pause is
   not read.
@@ -3220,16 +3285,15 @@ reports a build other than the running one and no wait is under way, once:
   start nothing new (`StopStarting`; see A Handoff). A Child that holds the
   starting turn keeps it until it claims, exits or its bound expires.
 - The rule for the old build: from then on it starts no launcher of any kind.
-  A probe or late-merge sweep the core still asks for is not run, nor is a
-  start whose credential read finishes now (that Child never ran: its Slot and
-  starting turn go back, not counted as a failure unless its turn had already
-  expired during the read, and neither `child-started` nor `turn-expired` is
-  written for it), and so for
-  anything later that starts a launcher (Box builds, Runtime checks). Anything
-  of the old build in flight (a probe, a late-merge sweep, and in future a Box
-  build or Runtime check) is ended with its process group, as its time limit
-  would end it, then reaped, and its result is discarded: the core is not told
-  of it. A later kind of launcher follows this rule.
+  A probe, late-merge sweep, Box build or Runtime check the core still asks
+  for is not run, nor is a start whose credential read finishes now (that
+  Child never ran: its Slot and starting turn go back, not counted as a
+  failure unless its turn had already expired during the read, and neither
+  `child-started` nor `turn-expired` is written for it). A probe or late-merge
+  sweep of the old build in flight is ended with its process group, as its
+  time limit would end it, then reaped, and its result is discarded: the core
+  is not told of it. A Box build or Runtime check in flight runs to its end
+  and the core hears its result; the replacement waits for it.
 - Once no Child holds the starting turn, no leftover Child is held (see The
   start without a Handoff), nothing of the old build is in flight and every
   running Child has a record, it replaces itself in the same process, with the
@@ -3301,8 +3365,8 @@ The wait ends in one of these ways, besides the exec:
 - The link names the running build again before the replacement (the watcher
   reports it, or the link is read so at the replacement): `replacement-cancelled`
   (`running`, `applied`) is written at once, `applied` being the build waited
-  for. The core is told it may start again (`ResumeStarting`) once no probe or
-  sweep that the wait ended is still out, and the program goes on as the same
+  for. The core is told it may start again (`ResumeStarting`) once no probe,
+  sweep, Box build or Runtime check is still out, and the program goes on as the same
   process, as if it had not waited. A move to another build in between starts a
   new wait.
 - A stop request during the wait: `replacement-cancelled` is written, then
@@ -3516,10 +3580,12 @@ of each running Child, for a later Katabatic to find.
   set. A write that fails is reported on stderr and the Child goes on.
 - It holds the Child id, the Child's identity (`child_id`; absent in a
   record an earlier build wrote, and given one when the Child is taken up),
-  the Project, the kind (`recover`, `research` or `work`), the Slot, the
+  the Project, the kind (`recover`, `research`, `security` or `work`), the
+  Slot, the
   Applied build, the launcher's process id and the start time the operating
   system reports for it, the start time (seconds since the Unix epoch),
-  whether the claim is made and the issue, the Child log, the Pin, the
+  whether the claim is made and the issue (or, for a security Child, the
+  Security source it claimed, as `source`), the Child log, the Pin, the
   spindrift version, the Model account it started under (written as `null`
   for the host's; a record with no such field, written before it existed,
   also reads as the host's) and the Configuration revision (absent for a
@@ -3669,9 +3735,9 @@ Request (see Requests, next), waits for the answer, and writes nothing else.
   for, not that it has finished or found work.
 - On `request-refused` it prints `katabatic: refused: <reason in words>` on
   stderr and exits 1. The reasons are those of A check now: there is no
-  Project of that name, it is disabled, it is outside its Awake window, or its
-  probe is rate limited, it was made too long ago to be taken up, or it could
-  not be read.
+  Project of that name, it is disabled, it is Paused, it is outside its Awake
+  window, its probe is rate limited, the Request was made too long ago to be
+  taken up, or the Request could not be read.
 - With no answer within the bound it prints `katabatic: no answer from
   Katabatic within <n> seconds` on stderr and exits 1. The Request may still be
   taken up later: the bound is the command's wait, not the Request's life.
@@ -3690,8 +3756,9 @@ up to `requests.maxAge`.
   a Slot and the starting turn as any Child does.
 - On `request-refused` it prints `katabatic: refused: <reason in words>` on
   stderr and exits 1. The reasons are those of A try again: there is no
-  Project of that name, it is disabled, it is outside its Awake window, or it
-  is not Backing off.
+  Project of that name, it is disabled, it is Paused, it is outside its Awake
+  window, or it is not Backing off. A Request that is too old or cannot be
+  read is refused as for `check-now`.
 
 #### The abort command
 
@@ -3806,9 +3873,9 @@ Projects, so it comes first, as with `check`.
   `<dir>/katabatic.db`, together with the write-ahead log and the other files
   SQLite keeps beside it (`-wal`, `-shm`, `-journal`); the old Events files in
   `<dir>/events` together (everything under it counts, whatever its name), so
-  an operator can see they can be reclaimed, since Katabatic no longer writes,
-  reads or removes them; and the leftovers: each directory under `<dir>/projects` that matches
-  no Project of the description. The Events database is not measured when
+  an operator can see they can be reclaimed, since Katabatic does not write,
+  read or remove them; and the leftovers: each directory under
+  `<dir>/projects` that matches no Project of the description. The Events database is not measured when
   there is none, nor the Events files when there is no `<dir>/events`.
 - Sizes are apparent bytes (file lengths, not blocks), summed over regular
   files. A symlink is never followed and counts for nothing. A Runtime's image
@@ -3871,9 +3938,7 @@ Applied.
   `runtimeProgram`, `helperPrograms`, `issueTracker.name`,
   `issueTracker.scope`, `issueTracker.route`, `credentials`,
   `optionalCredentials`, `secretsFile`, `weight`, `cap`, `modelAccount`,
-  `probeIdleCeiling` and `awakeWindow`. A
-  Project enabled in both builds is `changed` when its pin or any setting or
-  fact differs.
+  `probeIdleCeiling` and `awakeWindow`.
 - A Project newly running (`added` or `enabled`) has `null` for every old
   value, lists every one of its settings and facts in `host` and `box`
   whether or not the value is `null`, and carries `ignoredSettings`: the
@@ -3994,24 +4059,27 @@ instance to read what happened after a crash.
   `/api/v0/openapi.json` describes and which also serves, to `GET`, the Live
   view, the Events list, the Projects facts (`/api/v0/projects`: what a
   Project's card shows beyond the Live view), one Child's facts
-  (`/api/v0/children/<id>`, below) and History (`/api/v0/history`, below).
+  (`/api/v0/children/<id>`, below), History (`/api/v0/history`, below) and
+  what became of a Request (`/api/v0/requests/<id>`: `pending`, `accepted` or
+  `refused` with its reason).
   Any other method is answered `405` with `Allow: GET, HEAD`, as plain text
   (`This address only answers GET and HEAD.`) and, below `/api/v0`, as
   `{"error":"method-not-allowed"}`. There are no form endpoints: a `POST` to
   `/abort`, `/check-now`, `/try-again`, `/pause` or `/resume` is answered `405`
   like any other address outside `/api/v0`. `404` is for a path that is not
-  below (the `404` page is described under `/events`). It is a plain HTTP
+  below (the `404` page is described below). It is a plain HTTP
   server on the standard library, one thread per connection and at most 32 at
   once; a connection beyond that is answered `503`.
-- `GET` and `HEAD` for `/assets/<name>` answer the app's bundle (JavaScript)
-  and the stylesheet, which every page the app draws links. `<name>` carries a hash of the asset's
-  bytes, so it changes with each build that changes the asset, and a name
-  from another build is answered `404`. Each is sent
+- `GET` and `HEAD` for `/assets/<name>` answer the app's bundle (JavaScript),
+  its first-frame script and the stylesheet, which every page the app draws
+  links. `<name>` carries a hash of the asset's bytes, so it changes with each
+  build that changes the asset, and a name from another build is answered
+  `404`. Each is sent
   gzipped when `Accept-Encoding` accepts gzip (named, or by `*`, with a weight
   above zero) and uncompressed otherwise, with `Vary: Accept-Encoding` and
   `Cache-Control: public, max-age=31536000, immutable`.
-- A link that leaves the Dashboard (an event's pull request, a History row's
-  `PR` and a GitHub issue) opens in a new tab and is announced to a screen
+- A link that leaves the Dashboard (a GitHub issue, a pull request and a CI
+  run) opens in a new tab and is announced to a screen
   reader as opening one; every link within the Dashboard opens in place. The
   app builds a link to a pull request, a CI run or an issue only for a
   Project whose Tracker is GitHub.
@@ -4099,9 +4167,10 @@ instance to read what happened after a crash.
   `claiming` and the kind before it has an issue or a source), the Pass
   or the build in the same words as its Slot card (a chip, absent where the
   Slot card names neither), `waiting on CI` while the Slot card says so,
-  linking the CI run the event names, else its PR, and no link for a URL that
-  is not http or https (the link sits above the card's own link, never inside
-  it), `waiting out a limit, resets HH:MM` (without the time when none
+  linking the CI run when its number is known, else its pull request, and
+  only on a GitHub Tracker whose scope is a plain `owner/repo` (the link sits
+  above the card's own link, never inside it),
+  `waiting out a limit, resets HH:MM` (without the time when none
   was reported), and how long the Child has run, from its `child-started` event
   (else the status file's `started`), right-aligned in the same form as
   History's duration: seconds under a minute (`45s`), then whole minutes
@@ -4158,7 +4227,7 @@ instance to read what happened after a crash.
   a move off the Ledger with one open draws nothing,
   while a move to the Ledger with one open, such as Back, draws its logs
   down as a reader's open does. With reduced motion preferred they appear and
-  go at once. The issue link and the abort on the run line work as before. An
+  go at once. An
   `open` that names no Child on a card, or is not plain (`A-Za-z0-9-._~:`),
   opens nothing and the Ledger is drawn as usual; a bookmarked `/?open=<id>`
   opens that Child. That Child's facts (`GET /api/v0/children/<id>`, below)
@@ -4216,7 +4285,8 @@ instance to read what happened after a crash.
   in the menu or pressing the switch applies at once, without a page load,
   and the browser remembers it, so a new tab opens in it. A script loaded
   from its own file, ahead of the first draw, puts the remembered choice on
-  the page, so it does not flash; the content security policy is unchanged.
+  the page, so it does not flash; the content security policy allows only the
+  Dashboard's own scripts.
   With nothing remembered, the default look applies and the theme follows
   the system. `look=` in a link applies for that visit only and leaves the
   remembered choice alone; choosing from the menu during such a visit makes
@@ -4256,8 +4326,10 @@ instance to read what happened after a crash.
   or a recover that `landed`, muted for `nothing-to-do`, `nothing-claimed`
   or `none-dispatchable`, and red otherwise; an older row with code 0, no
   issue and `reason` `failed` reads as `nothing-claimed`. A pull request
-  shows as a `PR` link only when its URL is http or https, else as nothing.
-  On a row with a `PR` link whose outcome is `complete`, the settle reason
+  shows as a `PR` link to `https://github.com/<scope>/pull/<number>` on a
+  GitHub Tracker whose scope is a plain `owner/repo`, else as plain
+  `PR #<number>`.
+  On a row with a pull request whose outcome is `complete`, the settle reason
   reads `merged` (green), `auto-merge queued` for `auto-merge-enqueued`
   (amber), and `left open` (amber) for `manual`, `merge-guard-hit`,
   `merge-guard-check-error`, `tuning-provenance` or `merge-blocked`. A later
@@ -4364,16 +4436,12 @@ instance to read what happened after a crash.
   missing, cannot be opened or read, or lacks its views is explained in place
   of the rows, and the status file's parts still show; Running (after its
   cards) and Last 24 hours explain it the same way, each in its own place.
-  The Projects page reads only the status file.
-  The Ledger draws these parts (headline, Slots, Projects line, Last 24
-  hours, Running and History) from Panels registered by name, with an abort
-  on each Running card when actions are on (see below). It asks for the Live
+  The Ledger asks for the Live
   view about once a second while the tab is
   visible, and for History, with the `ETag` it holds, only when Live's
   `versions.history` moves or its query changes. History's filters
   move the page in place (below) and show a new page, while scrolling adds
-  older rows to the one on show (above). Times are in the browser's own time
-  zone. `/projects`, whether actions are on or off, is the app's page, like
+  older rows to the one on show (above). `/projects`, whether actions are on or off, is the app's page, like
   `/events`: drawn from Panels registered by name, from the
   Live view and the Projects facts, both served inside the page so the first
   view arrives filled in. It asks for the Live view about once a second while
@@ -4440,18 +4508,18 @@ instance to read what happened after a crash.
   as `#N` when the event has one (a security Child's event names its source
   instead, as `Child 9 claimed dependabot` and `Child 9 (dependabot) started a
   build Box`). A `waiting-on-ci` event reads
-  `Child 3 (#212) began waiting on CI for its PR` when it names no run, and
-  `Child 3 (#212) is waiting on CI run <run URL> for its PR` when it does (a
-  later report means the run appeared or changed, not that the wait began);
-  `its PR` links the event's `prUrl` and the run is a link, each only for an
-  `http` or `https` URL. An event of a
-  kind this Dashboard does not know, as from a newer Katabatic, reads as its
-  kind, then `for` its Child (linked as below) and issue when it has them, then
-  its `why` when it has one, such as `sleeping-on-it for Child 7 (#212): why`;
-  an event with no kind reads as `(no kind)`. A `child-ended` sentence takes
-  History's tone (success, neutral or failure, by History's rule). The pull
-  request of a `child-ended` or `pr-merged` sentence is a link only for an
-  `http` or `https` URL, and plain text otherwise. Every field the event carries
+  `Child 3 (#212) began waiting on CI for its PR #<pr>` when it names no run,
+  and `Child 3 (#212) is waiting on CI run <run> for its PR #<pr>` when it
+  does (a later report means the run appeared or changed, not that the wait
+  began); the run and the pull request are numbers in plain text, not links.
+  An event of a kind this Dashboard does not know, as from a newer Katabatic,
+  reads as its kind alone, such as `sleeping-on-it`, with no time, Project or
+  Slot, and its disclosure lists only the kind; one whose fields cannot be
+  read says `<kind>: its fields could not be read`; an event with no kind
+  reads as `(no kind)`. A `child-ended` sentence takes History's tone
+  (success, neutral or failure, by History's rule). A `child-ended` sentence
+  names its pull request as `pull request #<pr>` and a `pr-merged` sentence
+  as `PR #<pr>`, both plain text. Every field the event carries
   except `schema`, `at`, `project` and `slot`, including its `event` and
   `child`, is listed, escaped, in a disclosure on the row. A row whose `event`
   is not JSON or carries another marker is shown raw with why beside the dated
@@ -4613,7 +4681,7 @@ instance to read what happened after a crash.
   the Child log. The raw and readable views each take keyboard focus, named
   `Raw log` and `Readable log`, so the keyboard scrolls them. The page asks
   `/log` for the view, as below. The app follows the open log from the `/log`
-  addresses, which are unchanged: it asks for the last 64 KiB (from the first
+  addresses: it asks for the last 64 KiB (from the first
   whole line), and every two seconds while the tab is visible and `live=off` is not
   in the address, for only the bytes past what it has, as a `Range` request, with
   `Log-View: readable` for rows. No new bytes changes nothing, and a log
@@ -4623,7 +4691,7 @@ instance to read what happened after a crash.
   `/log` cannot read says `unreadable` in its place, once. An id that names no
   row, one whose Child never started (no `child-started`, or `not-started`),
   and one holding a character outside `A-Za-z0-9-._~:` are answered `404`
-  with the app's `Not found` page (below); the id is compared as received,
+  with the app's `Not found` page (above); the id is compared as received,
   never decoded.
   A Child an earlier Katabatic left behind is shown ended by its
   `leftover-child-gone` or `leftover-child-ended`, at the first of them; a
@@ -4672,8 +4740,8 @@ instance to read what happened after a crash.
   included, answers `416` with `Content-Range: bytes */<length>`. Any other
   `Range` form (a closed range such as `bytes=0-4`, several ranges, another
   unit, `bytes=-0`) is ignored and the whole file is served `200`. The range
-  is a header, so the as-received path comparison is unchanged and a path the
-  database does not name is still `404`. A `Log-View: readable` header
+  is a header, so the path is compared as received all the same and a path
+  the database does not name is `404`. A `Log-View: readable` header
   beside an honoured range asks for the range's readable rows instead of its
   bytes: `206` as `text/html; charset=utf-8`, one escaped `<li data-kind="<kind>">` per row by
   the readable view's rules, a line that is not JSON shown as written. Its
@@ -4757,9 +4825,10 @@ the page:
   resume commands), with origin `{"via": "dashboard"}`, from the Applied
   build's description. They work whether or not Katabatic runs, so they are
   never refused for it. What the commands refuse is refused alike, with `400`
-  and the sentence the command prints: a Project that is disabled or not
-  declared. `409` with why is for no Applied build to read, and
-  `500` for a file that cannot be written or removed. A `resume` of a Project
+  and `{"error":"refused","refused":"<reason>"}` (below), which the app puts
+  into words: a Project that is disabled or not declared. `409`
+  `{"error":"no-description"}` is for no Applied build to read, and `500`
+  `{"error":"cannot-write"}` for a file that cannot be written or removed. A `resume` of a Project
   that was not Paused is not an error.
 - With a non-loopback `dashboard.listenAddress`, the Dashboard exits 1 at start
   unless `dashboard.actions.behindAuthenticatingProxy` is also set, saying
@@ -4817,7 +4886,8 @@ the page:
   command), so it waits for the next tick of the link watcher. An accepted
   `/pause` or `/resume` writes no Request; a pause made on the Dashboard reads
   `made on the Dashboard` in the sentence of its `paused` event, as a Request
-  does.- The app tells what became of an ask in a status region on the card it was
+  does.
+- The app tells what became of an ask in a status region on the card it was
   asked on, announced as its text changes: a Running card's for an abort
   (above), and for a Project, in these words, the Project's card's on the
   Projects page. A check or a try again shows `Asking Katabatic to <do it>.` at once,
@@ -4859,21 +4929,26 @@ Run from a build, the Dashboard follows the Applied build:
 
 #### Stopping
 
-SIGTERM or SIGINT stops the program. The first writes the `stopping` event (after
-`replacement-cancelled`, when it comes during the wait to replace the program, so
-the next start runs the Applied build), starts
-nothing more (the core is no longer consulted, and a start whose credential
-read finishes then starts nothing; the stop does not wait for the read) and
-sends each live Child its
-first stop request, the drain. Each later signal sends the next request; the
-second is the abort, and only then does `abort_wait` bound the wait: after a single
-SIGTERM a draining Child keeps the program running, unbounded, until it ends. The
-program exits 0 once no Child is live and no probe is
-in flight. A Child that reports `DidNotStop` is no longer waited for, and keeps its record. While
-stopping, claims, Boxes, reports and ends are still written as events, but a
-probe's reading heard then writes none. The
-signals are caught by a handler, not blocked, because a launcher inherits a
-blocked signal mask.
+SIGTERM or SIGINT stops the program. The first signal writes the `stopping`
+event. When it comes during the wait to replace the program, it writes
+`replacement-cancelled` first, so the next start runs the Applied build. The
+program then starts nothing more. A start whose credential read finishes after
+the signal starts nothing, and the stop does not wait for the read. The core
+still hears a recover settle and the end of a Box build or Runtime check, so
+the outcome is written, but it starts nothing.
+
+The first signal also sends each live Child its first stop request, the drain.
+The second signal sends the abort, and later signals send nothing. Only the
+abort starts the `child.abortWait` bound: after a single signal a draining
+Child keeps the program running, unbounded, until it ends. The program exits 0
+once no Child is live and no Errand is out (a probe, a late-merge sweep, a Box
+build or a Runtime check). It stops waiting for a Child that reports
+`DidNotStop`, and that Child keeps its record.
+
+While stopping, the program still writes claims, Boxes, reports and ends as
+events. It writes nothing for a probe's reading or a sweep's answer that
+arrives then. A handler catches the signals; they are not blocked, because a
+launcher inherits a blocked signal mask.
 
 #### The home-manager module
 
@@ -4996,8 +5071,7 @@ gate does not run before the store is mounted. The wrapper is a script in the
 store that sets `NIX_SSL_CERT_FILE` unless `NIX_SSL_CERT_FILE` or
 `SSL_CERT_FILE` is already set. Both `exec`, so Katabatic and every Child
 inherit `NIX_SSL_CERT_FILE`, and a Child built from nixpkgs (git, curl) uses
-it. The systemd unit sets no environment. Katabatic itself reads nothing the
-supervisor sets.
+it. The systemd unit sets no environment.
 
 The installed plist names the wrapper's store path, which the systemd unit's
 `ExecStart` does not. A `home-manager switch` that changes the plist, as a
@@ -5108,11 +5182,14 @@ description, and that the program refuses a truncated description naming the
 build and the reason. It also checks that host programs ignore the Consumer's
 overlay, that the Runtime comes from the Configuration, that the revision is
 the Consumer's commit, that no Box is built, and that a Project name with
-spaces or shell syntax reaches the result verbatim. It runs the launcher
-with a hostile `PATH` and checks that `bwrap`, `pasta` and `sh` still come
-from Katabatic by default, and that the shell step `pasta` runs, given only
-the `PATH` the launcher builds, starts and finds `bwrap`; that check makes
-`pasta`'s exec itself, since `pasta` cannot run in the Nix sandbox. It checks
+spaces or shell syntax reaches the result verbatim. It assembles the search
+path the description gives the launcher and checks that the `bwrap`, `pasta`
+and `sh` found on it are Katabatic's by default, that a declared bwrap program
+and helper list replace them, and that a program given as a location is the
+one found (`runner-programs-come-from-katabatic`). It checks that the shell
+step `pasta` runs, given only that search path, starts and finds `bwrap`
+(`pasta-chain-reaches-bwrap`). That check makes `pasta`'s exec itself, since
+`pasta` cannot run in the Nix sandbox. It checks
 that a declared bwrap program, helper list and Nix program reach the
 description, each alone in its directory under its expected name: `bwrap` and
 `nix` for those two, the helper's own `meta.mainProgram` for a helper
@@ -5325,7 +5402,7 @@ byte-identical to the module's unit and pass the same property assertions
 the module's installed plist, and its arguments must be the module's installed
 arguments less the certificate wrapper, with `$HOME` expanded. Its script is
 also run under `/bin/sh`, once for a plain home and once for a home with a
-space and a quote. Without the Applied-build link it exits 0. With the link,
+space, a quote and a `%`. Without the Applied-build link it exits 0. With the link,
 it execs Katabatic in place of the launched process, with the arguments
 `run --state-root $HOME/.local/state/katabatic` (`plain-launchd-agent`). Neither check runs a supervisor.
 The starter template is checked: filled in, it builds
@@ -5338,13 +5415,14 @@ Every Nix file in
 the repository must be formatted with nixfmt (`nix-format`); `nix fmt` formats
 them all. Every Nix file must also be free of statix and deadnix findings
 (`nix-lint`). CI runs the flake check as the `flake-check` job, which
-reports on every pull request. The `macos` job builds the program and its
-Dashboard on aarch64-darwin with `nix build .#katabatic` and lints it with
-clippy, without the checks.
+reports on every pull request. The `macos` job runs only on a push to `main`.
+It builds the program and its Dashboard on aarch64-darwin with
+`nix build .#katabatic`, lints it with clippy and runs `cargo test`, without
+the flake checks.
 
 A pull request that changes only documentation, meaning files under `docs/`
 and files ending in `.md` outside `nix/`, `src/`, `tests/`, `examples/` and
-`.github/`, still gets a `flake-check` run, which passes without running
+`.github/`, gets a `flake-check` run that passes without running
 `nix flake check`. Other extensions, such as `.markdown`, run the full
 check. The job cannot be path-filtered away, because the merge
 gate would then wait for a required check that never reports.
@@ -5362,10 +5440,11 @@ The group, defined at the end of `nix/checks/default.nix`, holds
 `result-holds-the-program`, `result-holds-the-dashboard`,
 `result-applies-and-reports-like-the-program`,
 `program-refuses-an-unreadable-description`, `launcher-base-vars-in-step`,
-`dashboard-in-a-browser` and `dashboard-app-wording`;
-building any of them builds the package, which catches a crate that builds
+`dashboard-in-a-browser`, `dashboard-app-wording` and `dashboard-api-schema`.
+Building the group builds the package, which catches a crate that builds
 under cargo but not under Nix. A new check that runs the build's program or
-Dashboard, or reads the crate's sources, belongs in that group.
+Dashboard, or reads the crate's sources or `nix/checks/browser/driver.py`,
+belongs in that group.
 
 Any other change runs the full check: a Nix file, `flake.lock`, `Cargo.toml`,
 `Cargo.lock`, the test fixtures, the examples, and `.github/`, classifiers
@@ -5434,8 +5513,7 @@ its reason or stale, with a failed ask's reason shown too, while Katabatic is
 not running included.
 
 On narrow screens it checks that History and Events do not scroll sideways at
-320 pixels, that a project-filtered History stacks its rows there, and that
-History and Events wrap their cells instead of cutting text off (at 320 and
+320 pixels and that History and Events wrap their cells instead of cutting text off (at 320 and
 1280 pixels, under the text spacing of WCAG 1.4.12). It also checks that every
 header control on the Ledger, Events and Projects pages is reachable at 320
 pixels, with and without a status file.
@@ -5448,7 +5526,7 @@ comes back on Back and after a reload, that a link is fetched ahead of its
 click on a resting pointer, on focus and on press, that the progress bar shows
 only after 300 ms and pulses only without reduced motion, that focus lands on
 the heading after a change and the page is usable by keyboard alone, and that a
-modified or middle click, and a link to another page, are left to the browser.
+modified click on a Look link is left to the browser.
 On the Projects page it checks that moving between Projects
 and Events is in place and that Back and Forward follow, that a pause written
 to a Project shows without a reload, that the page has one top-level heading
@@ -5474,8 +5552,7 @@ It is not part of `cargo test`. Run it on its own with:
 nix build .#checks.x86_64-linux.dashboard-in-a-browser -L
 ```
 
-The page's refresh is fixed at five seconds, so a run takes about twenty
-seconds once the package is built. A new test is a `test_...(harness)` function
+A new test is a `test_...(harness)` function
 in `nix/checks/browser/driver.py`, added to its `TESTS` list. The check always
 runs the whole list.
 
@@ -5506,8 +5583,9 @@ newest cache with the same OS prefix, searching the run's own ref first and
 then the base branch, so a pull request's first run restores the one `main`
 saved, and builds only what changed. A change to `flake.lock`, such as moving
 the spindrift pin, or to any `.nix` file therefore misses the key. Before
-saving, the job collects every store path the run did not root, and it roots
-the checks and the flake inputs, while `keep-outputs` keeps the outputs they
+saving, the job collects every store path the run did not root. It roots
+the checks it built (only the `program-checks` group in a program-only run)
+and the flake inputs, while `keep-outputs` keeps the outputs they
 were built from, so an entry holds only what the current pins need rather than
 every earlier pin's closures. A run that hits the key skips the rooting, since
 it saves nothing. Any successful run whose key missed saves a cache scoped to
