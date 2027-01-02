@@ -178,6 +178,7 @@ export function childView(child: Child, query: PageQuery, now: number, zone?: st
     { label: 'Project', kind: 'project', text: child.project, colour },
     text('Kind', child.kind === null ? null : wordText(child.kind)),
     text('Issue', child.issue, repository === null || child.issue === null ? null : `${repository}/issues/${child.issue}`),
+    ...(child.source === null ? [] : [text('Source', child.source)]),
     text('Slot', child.slot),
     child.result === null
       ? { label: 'Outcome', kind: 'outcome', text: 'none yet: this Child is still running', tone: null }
