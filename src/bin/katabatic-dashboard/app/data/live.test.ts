@@ -7,7 +7,7 @@ import { loadLive, readLive } from './live.ts';
 const golden = readFileSync(new URL('../../../../../tests/fixtures/dashboard-api/live.json', import.meta.url), 'utf8');
 
 test('the inlined Live view is the decoded resource', () => {
-  assert.equal(readLive(golden)?.pool?.size, 3);
+  assert.equal(readLive(golden)?.pool?.size, 4);
   // The server writes `<` as an escape so the JSON cannot end its script element.
   assert.deepEqual(readLive(golden.replaceAll('"quiet"', '"\\u003c/script>"'))?.projects[0]?.name, '</script>');
 });
@@ -32,7 +32,7 @@ test('the Live view is asked for conditionally, and the answer carries its versi
   };
   const answer = await loadLive('"l1"', get);
   assert.deepEqual(asked, [['/api/v0/live', { 'If-None-Match': '"l1"' }]]);
-  assert.equal(answer.kind === 'live' && answer.live.pool?.size, 3);
+  assert.equal(answer.kind === 'live' && answer.live.pool?.size, 4);
   assert.equal(answer.kind === 'live' && answer.etag, '"l2"');
   await loadLive(undefined, get);
   assert.equal(asked[1]?.[1], undefined);

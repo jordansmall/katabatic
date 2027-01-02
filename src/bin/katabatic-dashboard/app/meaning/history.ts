@@ -22,6 +22,8 @@ const history = object({
         number,
         kind: nullable(word),
         issue: nullable(string),
+        source: nullable(string),
+        note: nullable(string),
         started: nullable(number),
         ended: nullable(number),
         duration: nullable(number),

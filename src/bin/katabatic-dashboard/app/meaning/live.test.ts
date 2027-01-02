@@ -11,8 +11,8 @@ const golden = (): unknown =>
 
 test('the golden live.json decodes', () => {
   const live = decodeLive(golden());
-  assert.equal(live.pool?.size, 3);
-  assert.equal(live.children.length, 1);
+  assert.equal(live.pool?.size, 4);
+  assert.equal(live.children.length, 2);
   assert.equal(live.projects.length, 6);
 });
 

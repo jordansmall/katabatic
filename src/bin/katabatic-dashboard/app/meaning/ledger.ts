@@ -31,7 +31,7 @@ export type RunningCard = {
   /** The Child's id, which stays with the card as the Slots around it change. */
   key: string | null;
   project: { name: string; colour: number };
-  /** `claiming` for a Child with no issue yet. */
+  /** The Security source a security Child sweeps when it has no issue; `claiming` when it has neither yet. */
   issue: { text: string; href: string | null };
   kind: string | null;
   /** The chip: the pass, or building the Box image. */
@@ -128,9 +128,13 @@ function progress(child: LiveChild | undefined): string | null {
   return child.kind === 'recover' || child.phase === null || child.phase === 'recover' ? null : passWords(child.phase);
 }
 
-/** The issue and kind of the work in a Slot; a Child with no issue has not claimed one yet. A leftover has no kind. */
-function held(slot: LiveSlot, child: LiveChild | undefined): { issue: number | null; kind: string | null } {
-  return { issue: child?.issue ?? slot.holder?.issue ?? null, kind: child === undefined || child.leftover ? null : child.kind };
+/** The issue, Security source and kind of the work in a Slot; a Child with neither issue nor Security source has not claimed yet. A leftover has no kind. */
+function held(slot: LiveSlot, child: LiveChild | undefined): { issue: number | null; source: string | null; kind: string | null } {
+  return {
+    issue: child?.issue ?? slot.holder?.issue ?? null,
+    source: slot.holder?.source ?? child?.source ?? null,
+    kind: child === undefined || child.leftover ? null : child.kind,
+  };
 }
 
 /** An upper bound on the width of a character in tenths of `ch` (a regular "0") across common `system-ui` fonts, bold included; anything outside ASCII counts a full CJK em plus margin. */
@@ -167,12 +171,12 @@ function runningCard(live: Live, slot: LiveSlot, query: PageQuery, now: number, 
   const child = childOf(live, slot);
   const name = slot.holder?.project ?? child?.project ?? '';
   const id = child?.id ?? slot.holder?.id ?? null;
-  const { issue, kind } = held(slot, child);
+  const { issue, source, kind } = held(slot, child);
   const repository = repositoryOf(live.projects.find((project) => project.name === name)?.tracker);
   return {
     key: id,
     project: { name, colour: paletteSlot(name) },
-    issue: issue === null ? { text: 'claiming', href: null } : { text: `#${issue}`, href: repository === null ? null : `${repository}/issues/${issue}` },
+    issue: issue === null ? { text: source ?? 'claiming', href: null } : { text: `#${issue}`, href: repository === null ? null : `${repository}/issues/${issue}` },
     kind,
     progress: progress(child),
     ci: child?.ciWait ? { text: WAITING_ON_CI, href: ciHref(repository, child.ciWait) } : null,
@@ -234,7 +238,7 @@ function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
   const key = String(slot.slot ?? 0);
   if (slot.state !== 'busy') return { key, kind: 'free', text: 'free' };
   const child = childOf(live, slot);
-  const { issue, kind } = held(slot, child);
+  const { issue, source, kind } = held(slot, child);
   const name = slot.holder?.project ?? '';
   const id = child?.id ?? slot.holder?.id ?? null;
   return {
@@ -242,7 +246,7 @@ function slotItem(live: Live, slot: LiveSlot, query: PageQuery): SlotItem {
     holder: { child: slot.holder?.child ?? child?.child ?? null, id, leftover: slot.holder?.leftover ?? child?.leftover ?? false },
     kind: 'busy',
     project: { name, colour: paletteSlot(name) },
-    work: [issue === null ? 'claiming' : `#${issue}`, ...optional(kind), ...optional(progress(child)), ...(child?.ciWait ? [WAITING_ON_CI] : [])].join(' · '),
+    work: [issue === null ? (source ?? 'claiming') : `#${issue}`, ...optional(kind), ...optional(progress(child)), ...(child?.ciWait ? [WAITING_ON_CI] : [])].join(' · '),
     open: id !== null && isPlain(id) ? `/${query.without('tab').with('open', id)}` : null,
   };
 }

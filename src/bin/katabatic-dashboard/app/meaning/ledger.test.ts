@@ -21,6 +21,7 @@ const holder = (slot: number, project = 'demo', over: object = {}) => ({
   child: slot + 1,
   id: `01945f2c-0000-7000-8000-0000000000${String(slot).padStart(2, '0')}`,
   issue: null,
+  source: null,
   leftover: false,
   ...over,
 });
@@ -450,4 +451,15 @@ test('a Running card offers an abort of its Child only when actions are on and i
   assert.deepEqual(offers(true, [busy(0), busy(1)]), [id(0), id(1)]);
   assert.deepEqual(offers(false, [busy(0), busy(1)]), [null, null]);
   assert.deepEqual(offers(true, [{ slot: 0, state: 'busy', holder: { ...holder(0), id: null } }]), [null]);
+});
+
+test('a running security Child shows the source it sweeps where an issue would be, never claiming', () => {
+  const live = withSlots(1, [busy(0, 'demo', { source: 'dependabot' })], { children: [childOf(0, 'demo', 'security', null, { source: 'dependabot' })] });
+  const status = statusOf(live);
+  const card = status.running.cards[0];
+  assert.deepEqual(card?.issue, { text: 'dependabot', href: null });
+  assert.equal(card?.kind, 'security');
+  assert.equal(status.slots.items[0]?.kind === 'busy' ? status.slots.items[0].work : null, 'dependabot · security');
+  // Before it claims, with no source either, it is still claiming.
+  assert.equal(statusOf(withSlots(1, [busy(0)], { children: [childOf(0, 'demo', 'security', null)] })).running.cards[0]?.issue.text, 'claiming');
 });
