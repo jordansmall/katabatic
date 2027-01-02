@@ -1,5 +1,40 @@
 # Changelog
 
+## [0.5.1](https://github.com/jordansmall/katabatic/compare/v0.5.0...v0.5.1) (2027-01-02)
+
+
+### Features
+
+* **browser:** run named tests on an incremental build ([8913ead](https://github.com/jordansmall/katabatic/commit/8913ead9b8707427af00d38a20d52cdfb83acc95))
+* **browser:** run only the tests named on the command line ([b06899f](https://github.com/jordansmall/katabatic/commit/b06899f7f044e737229b89570771e14007af2cc6))
+* **browser:** run the browser tests in parallel ([32c65c7](https://github.com/jordansmall/katabatic/commit/32c65c7b9a6b25bd8626cb1bbf13b21e647f1fe3))
+* **child:** read a Security source's box and settled ([6a56d44](https://github.com/jordansmall/katabatic/commit/6a56d448936c0453a5fdff8e961235e86be3154c))
+* **configuration:** stop recording security settings ([c69ef51](https://github.com/jordansmall/katabatic/commit/c69ef5101966b0ee15904e66c901ca4b0bcd772f))
+* **dashboard:** give Child facts and History a source ([a8e9736](https://github.com/jordansmall/katabatic/commit/a8e97362bd2bed4c4fa8dced747cb79b67690c5e))
+* **dashboard:** give the Live view a Child's source ([4f8108c](https://github.com/jordansmall/katabatic/commit/4f8108c2266c51db5b4e4754e899ab22c0e69dd2))
+* **dashboard:** read a security Child's events by source ([be71699](https://github.com/jordansmall/katabatic/commit/be716998bad98f4fc66f5f8229f2bd6a8434597e))
+* **dashboard:** show a security Child's source in History ([b1aa4d0](https://github.com/jordansmall/katabatic/commit/b1aa4d026b86938d1ffed79b78c42be05461c038))
+* **dashboard:** show a security Child's source on the Ledger ([b6ad5ef](https://github.com/jordansmall/katabatic/commit/b6ad5ef6a419c81de6d333877558bdedb5ee8220))
+* **demand:** read the security section of an answer ([2625271](https://github.com/jordansmall/katabatic/commit/26252711c43a893918870cf9dead0a41ae94da65))
+* **events:** add a children_v2 view with the source ([d313c7e](https://github.com/jordansmall/katabatic/commit/d313c7e4379934a6630198c6dc995d01ea7de847))
+* **events:** publish a security Child's source ([63780fc](https://github.com/jordansmall/katabatic/commit/63780fc05105c72411e5a34d65a3c357318c0da1))
+* **program:** route a Security source's claim ([aec6cd0](https://github.com/jordansmall/katabatic/commit/aec6cd04f4f822bd692b6c78cf1e0adadb9acd2e))
+* **read-model:** read children_v2 and a Child's source ([34a8b45](https://github.com/jordansmall/katabatic/commit/34a8b4545f25cc9eecf59ac67c43bc3a2dcd9662))
+* **schedule:** a boxed security sweep counts neither way ([1dfb1f0](https://github.com/jordansmall/katabatic/commit/1dfb1f03b0690869e67806ea0485e4f8dbd70a68))
+* **schedule:** start one security Child per Project ([119f92b](https://github.com/jordansmall/katabatic/commit/119f92b1f6d0e0a8e12df49f788646d1f137be66))
+* **status:** print each Security source's state ([cc87fd1](https://github.com/jordansmall/katabatic/commit/cc87fd1ad6ab94742014e26c7f3d1575f7f4f872))
+* **status:** read each Security source's state ([98a699b](https://github.com/jordansmall/katabatic/commit/98a699bf2996375e42e0bf0eb4af9a32ca12acce))
+* **status:** show a security Child's source and Demand ([737b6c3](https://github.com/jordansmall/katabatic/commit/737b6c347ac278049fd0c85f071c29316d924e48))
+* **status:** show each Security source's state ([bd2a473](https://github.com/jordansmall/katabatic/commit/bd2a4730db080f46368e7c83f1110d8fb2a87f33))
+
+
+### Bug Fixes
+
+* **core:** ask no Runtime check on enable while stopped ([1278399](https://github.com/jordansmall/katabatic/commit/127839910d8e09ffaa441a838deccc90cc0c420a))
+* **core:** check a Project enabled while stopped at resume ([2fbe5c2](https://github.com/jordansmall/katabatic/commit/2fbe5c251297d01d1b42be72fbf448a11e656f91))
+* **nix:** lift the Box memory cap on Linux ([6be170f](https://github.com/jordansmall/katabatic/commit/6be170f374472d8076a5bb3a1879c3fe9f81205f)), refs [#730](https://github.com/jordansmall/katabatic/issues/730)
+* **schedule:** keep a disabled Project's pause ([5063805](https://github.com/jordansmall/katabatic/commit/5063805a3d73f667769da78af04934775c5c774a)), refs [#760](https://github.com/jordansmall/katabatic/issues/760)
+
 ## [0.5.0](https://github.com/jordansmall/katabatic/compare/v0.4.2...v0.5.0) (2027-01-02)
 
 
