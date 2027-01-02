@@ -3051,7 +3051,7 @@ made absolute when the program starts, as for the Events database.
 | `pool` | `size`; `slots`, one `{slot, state (idle, busy), project?, child?}` per Slot; `startingTurn`, `{child, since}` for the Child that has started and not yet claimed or exited, else `null` |
 | `children[]` | `child`, `project`, `slot`, `kind` (`research`, `work`, `recover`, `security`; `unknown` for a Child handed across by a build whose kind this one does not know), `issue` and `claimed` (`null` until the claim), `source`? (the Security source a `security` Child claimed, left out otherwise), `started`, `pin`, `spindriftVersion`, `configurationRevision`, `waiting` (`null`, or `{reset}` while the Child waits out a limit, `reset` being the time it reported, as reported and unchecked, or `null` when it reported none); sorted by `child` |
 | `leftovers[]` | `child`, `project`, `slot`, `issue` (`null` until it claimed), `source`? (the Security source a `security` Child claimed, left out otherwise), `state` (always `asked-to-stop`); one for each leftover Child holding a Slot after a start without a Handoff; sorted by `slot` |
-| `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `pause`, `running`, `olderBuildChildren`, `demand`, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
+| `projects[]` | `name`, `enabled`, `tracker`, `asleep`, `awakeWindow`, `weight`, `cap`, `held`, `probeFailed`, `probeIntervalSeconds`, `sweepFailing`, `lastSweep`, `backingOff`, `pause`, `running`, `olderBuildChildren`, `demand`, `securitySources`?, `externalBlockers`, `heldOnRoute`, `pin`, `spindriftVersion`; in name order |
 
 - Every Project of the configuration is listed. A disabled one has
   `enabled: false`, `tracker: null`, `asleep: false`, `awakeWindow: null`, `weight: null`, `cap: null`, `held: []`, `probeFailed: false`, `probeIntervalSeconds: null`, `sweepFailing: false`, `lastSweep: null`, `backingOff: null`, `pause: null`, `running: 0`,
@@ -3092,6 +3092,18 @@ made absolute when the program starts, as for the Events database.
   it is set when the probe fails, is refused for the rate limit or is refused
   for credentials (which also Holds the Project); it is `false` while the
   ask is in flight and after an answer. So `count` can be older than `asked`.
+- `securitySources` is left out while the Project has no enabled Security
+  source in its latest reading. Otherwise it lists one `{name, state}` per
+  such source, in the launcher's order. `state` is `due`; `not-due`, with
+  `until`, the RFC 3339 instant it becomes due (for example a spent daily
+  budget's reset); `not-due-until-tip-move`, which only a move of the tip
+  lifts; `unreadable`, with `reason`? as spindrift gave it, word for word; or
+  `not-known`, when the latest probe yielded no reading (it failed, was refused
+  for the rate limit, could not ask, or would not start), so the last
+  reading's states are not shown as current and only its names are kept.
+  `until` and `reason` are published only: nothing schedules on them. The
+  status reader accepts a file with or without the section, and reads a state
+  word it does not know as unknown, not as an error.
 - `probeFailed` is narrower: true from a probe failure (exit, time out,
   undecodable) until the next answer, the same period as `probe-failed` to
   `probe-recovered`. A rate-limit refusal or a credentials Hold neither sets
@@ -3618,6 +3630,11 @@ it only asks who holds it.
   is Paused has a `Paused:` row under it, `Paused: until <end>, made <time> by
   <user> via cli`; `made`, `by` and `via` are left out when the status does
   not carry them.
+- After a Project's `Demand:` row, each Security source has a row,
+  `Security source <name>: <state>`, with the state `due`, `not due until
+  <until>`, `not due until the tip moves`, `unreadable: <reason>` (`unreadable`
+  when none was given), `not known`, or `state <word>` for a state this build
+  does not know.
 - `--json` is a Published surface: one pretty-printed document,
   `{"schema": 1, "running": bool, "ageSeconds": int, "status": <document>}`.
   `schema` is this form's own integer marker, currently `1`, independent of
