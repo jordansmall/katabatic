@@ -10,10 +10,9 @@
 }:
 {
   name,
-  # Nix source for the arguments after `system`. A valid `git` is supplied
-  # unless the source sets `git` itself (which replaces it whole), so a case
-  # only has to spell out the setting it breaks.
-  # Lazy: only the default `call` reads it, so a `call` case can leave it out.
+  # Nix source for the arguments after `system`. A valid `git` is the default,
+  # so a case spells out only the setting it breaks. Only the default `call`
+  # reads this, so a `call` case can leave it out.
   configuration ? throw "eval-fails: ${name} sets neither configuration nor call",
   # Nix source for a function of the builder, for a case that reaches it by
   # some other route than a plain call, such as a flake's own outputs.

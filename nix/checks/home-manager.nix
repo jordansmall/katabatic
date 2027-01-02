@@ -544,7 +544,7 @@ in
     root = "/tmp/katabatic-check/it's 100% a state root";
   };
 
-  # Each platform gets its own supervisor and not the other's.
+  # Neither platform gets the other's supervisor.
   home-manager-launchd-agent-only-on-darwin =
     let
       linux = (homeFor { }).config;
