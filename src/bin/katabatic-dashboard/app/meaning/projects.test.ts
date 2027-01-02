@@ -314,7 +314,7 @@ test('the page is the Pool block and a card for each Project, from the golden an
   const view = goldenView();
   assert.ok(view.kind === 'cards');
   assert.equal(view.heading, 'Projects');
-  assert.deepEqual(view.pool, poolSettings(3));
+  assert.deepEqual(view.pool, poolSettings(4));
   assert.deepEqual(
     view.cards.map((card) => [card.name, card.state.word, card.state.tone]),
     [

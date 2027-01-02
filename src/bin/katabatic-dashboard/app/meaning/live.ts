@@ -37,6 +37,7 @@ const holderFields = {
   child: nullable(number),
   id: nullable(string),
   issue: nullable(number),
+  source: nullable(string),
   leftover: boolean,
 };
 const holder = object(holderFields);

@@ -31,6 +31,7 @@ const child = object({
   number: number,
   kind: nullable(word),
   issue: nullable(number),
+  source: nullable(string),
   slot: nullable(number),
   note: nullable(string),
   why: nullable(string),
