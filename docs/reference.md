@@ -2369,9 +2369,12 @@ exported harness arguments:
   For a Project on a Driver other than the export's default, `daemonApp` and
   `daemonSelfApp` are left out, because spindrift's flake module writes them
   itself and they are not the Consumer's.
-- Every `defaults.butler*` and `defaults.security*` key, with `notRun` true,
-  because Katabatic runs no butler or Security sweep. The others have `notRun`
-  false.
+- Every `defaults.butler*` key, with `notRun` true, because Katabatic runs no
+  butler Chores. The others have `notRun` false. A Consumer's
+  `defaults.security*` keys are not listed: Katabatic honours them through
+  the launcher, which sweeps the sources the Consumer flake declares. At the
+  Apply that brings this in, a Project starts sweeping only if its Consumer
+  flake already declares sources.
 - Every setting spindrift declares the Project's Runtime does not honour
   (the host's, or the Project's own), with `notRun` false, such as
   `extraClosures` on bwrap or `defaults.bwrapHostPrebuild` on an OCI Runtime.
@@ -5219,10 +5222,10 @@ unset (`driver-default-of-several`), a single Driver needs no name
 (`driver-single-form`), a named Driver is the one built (`driver-named`), and a
 broken Driver nobody runs does not fail the build
 (`driver-unrun-broken-builds`). A Consumer flake that sets each kind of ignored
-setting builds with each listed, the butler and Security ones as not run
-(`ignored-settings-recorded`), and its Project keeps the host's Runtime and
-Pool size (`ignored-settings-not-honoured`); one that sets none lists nothing
-(`ignored-settings-none`, and under an oci Runtime
+setting builds with each listed, the butler ones as not run and the Security
+ones absent (`ignored-settings-recorded`), and its Project keeps the host's
+Runtime and Pool size (`ignored-settings-not-honoured`); one that sets none
+lists nothing (`ignored-settings-none`, and under an oci Runtime
 `ignored-settings-none-oci`), and the Daemon app names spindrift writes for a
 non-default Driver are not listed (`driver-named`), while a Consumer's own
 Daemon app on its default Driver is listed
