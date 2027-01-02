@@ -26,9 +26,10 @@ from playwright.sync_api import expect, sync_playwright
 
 SERVE_TIMEOUT_SECONDS = 30
 
-# The schema of src/events_database.rs as of migration 2, without migration 3's indexes. The read
-# model opens the file read-only and needs only the two views, not the current user_version.
-# Keep in step with MIGRATIONS and VIEWS there.
+# The schema of src/events_database.rs as of migration 5, without migration 3's indexes. The read
+# model opens the file read-only and needs only `events_v1` and `children_v2`, not the current
+# user_version; `children_v1` is kept because it is still published. Keep in step with MIGRATIONS
+# and VIEWS there.
 EVENTS_SCHEMA = """
 CREATE TABLE events (
     id TEXT NOT NULL PRIMARY KEY, at TEXT NOT NULL, kind TEXT NOT NULL, project TEXT,
@@ -42,7 +43,7 @@ CREATE TABLE children (
     signal INTEGER, reason TEXT, time_limit_seconds INTEGER, stopped_on_request INTEGER,
     outcome TEXT, note TEXT, why TEXT, recover TEXT, pr_url TEXT, pr_merged_at TEXT,
     child_log TEXT, pass_logs TEXT NOT NULL DEFAULT '[]', limit_waits INTEGER NOT NULL DEFAULT 0,
-    adopted INTEGER NOT NULL DEFAULT 0, ended_by TEXT
+    adopted INTEGER NOT NULL DEFAULT 0, ended_by TEXT, ci_pr_url TEXT, source TEXT
 );
 CREATE VIEW events_v1 AS
     SELECT id, at, kind, project, slot, child_id, child, event FROM events;
@@ -53,10 +54,22 @@ CREATE VIEW children_v1 AS
            CAST(strftime('%s', ended_at) AS INTEGER)
                - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
            issue, record_id, exit, code, signal, reason, time_limit_seconds,
-           stopped_on_request, outcome, note, why, recover, pr_url, pr_merged_at,
+           stopped_on_request, outcome, note, why, recover,
+           COALESCE(pr_url, ci_pr_url) AS pr_url, pr_merged_at,
            child_log, pass_logs, limit_waits, adopted, ended_by
     FROM children;
-PRAGMA user_version = 2;
+CREATE VIEW children_v2 AS
+    SELECT id, number, project, kind, slot, model_account, pin, spindrift_version,
+           configuration_revision, state, not_started_why, not_started_error,
+           started_at, claimed_at, ended_at,
+           CAST(strftime('%s', ended_at) AS INTEGER)
+               - CAST(strftime('%s', started_at) AS INTEGER) AS seconds,
+           issue, record_id, exit, code, signal, reason, time_limit_seconds,
+           stopped_on_request, outcome, note, why, recover,
+           COALESCE(pr_url, ci_pr_url) AS pr_url, pr_merged_at,
+           child_log, pass_logs, limit_waits, adopted, ended_by, source
+    FROM children;
+PRAGMA user_version = 5;
 """
 
 
