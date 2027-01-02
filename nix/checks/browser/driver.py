@@ -2465,6 +2465,23 @@ REVERSE_SAMPLER = """() => {
 }"""
 
 
+def click_marking_frames(page, selector, also=None):
+    """Click selector and return the sampler's frame count just before it; a browser round trip between the two would let frames pass.
+
+    With `also`, a JS expression read in the same turn before the click, return (its value, the count).
+    """
+    seen, at = page.evaluate(
+        f"""s => {{
+      const seen = {also or 'null'};
+      const at = window.frames.length;
+      document.querySelector(s).click();
+      return [seen, at];
+    }}""",
+        selector,
+    )
+    return at if also is None else (seen, at)
+
+
 def test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_and_leaves_the_card_as_it_was(harness):
     errors = []
     page, section = open_fixture(harness, "fold-reverse")
@@ -2476,9 +2493,10 @@ def test_taking_a_close_back_while_it_is_moving_runs_it_backwards_with_no_jump_a
     toggle = 'section[data-part="running"] a[aria-label="Close Child log"]'
     page.locator(toggle).click()
     page.wait_for_timeout(600)
-    at = page.evaluate("window.frames.length")
-    assert page.evaluate("document.querySelector('section[data-part=\"open-child\"]').hasAttribute('data-fold')")
-    page.evaluate(f"document.querySelector('{toggle}').click()")
+    folding, at = click_marking_frames(
+        page, toggle, also="""document.querySelector('section[data-part="open-child"]').hasAttribute('data-fold')"""
+    )
+    assert folding
     page.wait_for_timeout(1800)
     frames = page.evaluate("window.sampling = false, window.frames")
     mid = frames[at - 1]["height"]
@@ -2545,8 +2563,7 @@ def test_taking_a_close_back_in_its_crossfade_opens_the_logs_again_from_the_peek
         """(() => { const peek = document.querySelector('li[data-colour] > pre.peek');
         const o = Number(getComputedStyle(peek).opacity); return peek.hasAttribute('data-fold') && o > 0.2 && o < 0.8; })()""",
     )
-    at = page.evaluate("window.frames.length")
-    page.evaluate(f"document.querySelector('{toggle}').click()")
+    at = click_marking_frames(page, toggle)
     page.wait_for_timeout(1500)
     frames = page.evaluate("window.frames")
     closed = min(f["height"] for f in frames)
@@ -2591,12 +2608,7 @@ def test_closing_again_after_taking_a_close_back_restarts_it_from_where_the_reve
     page.wait_for_timeout(600)
     page.evaluate(f"document.querySelector('{toggle}').click()")
     page.wait_for_timeout(250)
-    # The mark and the click share one in-page turn: a browser round trip between them lets frames of the reversal pass.
-    at = page.evaluate(f"""(() => {{
-      const at = window.frames.length;
-      document.querySelector('{toggle}').click();
-      return at;
-    }})()""")
+    at = click_marking_frames(page, toggle)
     page.wait_for_timeout(3000)
     frames = page.evaluate("window.frames")
     heights = [f["height"] for f in frames]
@@ -2667,8 +2679,7 @@ def test_taking_back_a_close_that_took_over_a_growing_open_ends_growing_on_with_
     page.evaluate(REVERSE_SAMPLER)
     page.locator('section[data-part="running"] a[aria-label="Open Child log"]').click()
     settled(page, f"document.querySelector('section[data-part=\"running\"] li[data-colour]').getBoundingClientRect().height > {closed + 60}")
-    at = page.evaluate("window.frames.length")
-    page.evaluate(f"document.querySelector('{toggle}').click()")
+    at = click_marking_frames(page, toggle)
     page.wait_for_timeout(300)
     assert page.evaluate("document.querySelector('section[data-part=\"open-child\"]').hasAttribute('data-fold')")
     page.evaluate(f"document.querySelector('{toggle}').click()")
