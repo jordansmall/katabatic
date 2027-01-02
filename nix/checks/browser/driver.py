@@ -4,8 +4,13 @@ Run with KATABATIC_DASHBOARD naming the katabatic-dashboard program and KATABATI
 naming the fixture description. Test function names on the command line select which tests run.
 """
 
+import collections
+import contextlib
 import fcntl
+import io
 import json
+import multiprocessing
+import multiprocessing.connection
 import os
 import random
 import re
@@ -17,6 +22,8 @@ import sys
 import tempfile
 import time
 import traceback
+import unittest
+import unittest.mock
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
@@ -246,13 +253,27 @@ class Harness:
 
     def close(self):
         # Each context keeps its renderer processes; left open, the run runs out of processes once the suite grows.
+        # A close that raises after a Chromium crash must not leave the rest running into the next test, so
+        # each is attempted and the first error is raised at the end.
+        first = None
+
+        def attempt(action):
+            nonlocal first
+            try:
+                action()
+            except Exception as error:
+                if first is None:
+                    first = error
+
         for context in self.contexts:
-            context.close()
+            attempt(context.close)
         for browser in self.extra_browsers:
-            browser.close()
+            attempt(browser.close)
         for process in self.processes:
-            process.terminate()
-            process.wait()
+            attempt(process.terminate)
+            attempt(process.wait)
+        if first is not None:
+            raise first
 
 
 def record_fades(page):
@@ -7175,29 +7196,468 @@ def selected_tests(names):
     return [by_name[name] for name in names] if names else TESTS
 
 
+MAX_DEFAULT_JOBS = 8
+
+
+def job_count(test_count):
+    """How many worker processes, each holding a Chromium. KATABATIC_BROWSER_JOBS sets it outright;
+    otherwise the build's cores (NIX_BUILD_CORES, 0 meaning all), capped so a big machine does not
+    start a browser per core."""
+    chosen = os.environ.get("KATABATIC_BROWSER_JOBS")
+    if chosen:
+        try:
+            jobs = int(chosen)
+        except ValueError:
+            jobs = 0
+        if jobs < 1:
+            message = f"KATABATIC_BROWSER_JOBS must be a whole number of at least 1, not {chosen!r}"
+            print(message, file=sys.stderr)
+            sys.exit(2)
+    else:
+        cores = int(os.environ.get("NIX_BUILD_CORES") or 0) or os.cpu_count() or 1
+        jobs = min(cores, MAX_DEFAULT_JOBS)
+    return min(jobs, test_count)
+
+
+class Chromium:
+    """A worker's Playwright and its Chromium, launched on first use and again if it has crashed, so a
+    crash or a failed launch fails only the test it happens in."""
+
+    def __init__(self, playwright):
+        self.playwright = playwright
+        self.browser = None
+
+    def launch(self, **options):
+        # The nixpkgs browsers hold the full Chromium, not the separate headless shell Playwright picks by default.
+        return self.playwright.chromium.launch(channel="chromium", **options)
+
+    def connected(self):
+        if self.browser is None or not self.browser.is_connected():
+            self.close()
+            self.browser = self.launch()
+        return self.browser
+
+    def close(self):
+        if self.browser is not None:
+            with contextlib.suppress(Exception):
+                self.browser.close()
+            self.browser = None
+
+
+@contextlib.contextmanager
+def playwright_chromium():
+    # One Playwright per worker: its sync API is not thread-safe.
+    with sync_playwright() as playwright:
+        chromium = Chromium(playwright)
+        try:
+            yield chromium
+        finally:
+            chromium.close()
+
+
+def run_tests(program, scratch, connection):
+    """A worker process: runs each (number, name) the parent sends on `connection`, in a Harness of
+    its own, until it is sent None. See `serve` for what it answers and captures."""
+    by_name = {test.__name__: test for test in TESTS}
+
+    def run(chromium, number, name):
+        harness = Harness(chromium.connected(), program, Path(scratch) / str(number), chromium.launch)
+        try:
+            harness.scratch.mkdir()
+            by_name[name](harness)
+        finally:
+            harness.close()
+
+    serve(connection, scratch, run, playwright_chromium)
+
+
+def write_whole(stream, text):
+    """One write and flush, so a report never splits mid-line. Workers do not write to the check's
+    output: their fds 1 and 2 point at log files, which the parent reads back into the reports."""
+    stream.write(text)
+    stream.flush()
+
+
+def report(name, out, err, failure):
+    """Writes a finished test's captured output and its `ok:` or `FAILED:` line; true if it passed."""
+    if failure is None:
+        if err:
+            write_whole(sys.stderr, err)
+        write_whole(sys.stdout, out + f"ok: {name}\n")
+        return True
+    if out:
+        write_whole(sys.stdout, out)
+    write_whole(sys.stderr, err + f"FAILED: {name}\n" + failure)
+    return False
+
+
+READY = "ready"
+
+
+def schedule(names, jobs, scratch, target, args):
+    """Runs every name in `names` exactly once across up to `jobs` worker processes, each started as
+    `target(*args, scratch, connection)`, and returns how many failed. A worker sends READY once it is up
+    and is given its first test only then."""
+    failed = 0
+    # Spawned, not forked, so no worker inherits another's browser or pipes.
+    context = multiprocessing.get_context("spawn")
+    pending = collections.deque(enumerate(names))
+    unreported = set(names)
+    # The parent hands each worker one test at a time over a pipe of its own, not through a queue
+    # they share: a worker killed mid-write leaves a shared queue's lock held and stalls the rest.
+    workers = {}
+    assigned = {}
+    ready = set()
+    served = set()
+
+    def start():
+        connection, child = context.Pipe()
+        process = context.Process(target=target, args=(*args, scratch, child), daemon=True)
+        process.start()
+        child.close()
+        workers[connection] = process
+        return connection
+
+    def lose(name, reason, output=""):
+        nonlocal failed
+        failed += 1
+        unreported.discard(name)
+        write_whole(sys.stderr, f"{output}FAILED: {name}\n{reason}\n")
+
+    def give(connection):
+        """Sends the worker its next test, or None once none is left; false if it is gone."""
+        task = pending.popleft() if pending else None
+        try:
+            connection.send(task)
+        except OSError:
+            if task is not None:
+                pending.appendleft(task)
+            return False
+        if task is not None:
+            assigned[connection] = task
+            served.add(connection)
+        return True
+
+    def drop(connection):
+        process = workers.pop(connection)
+        process.join()
+        task = assigned.pop(connection, None)
+        was_ready, was_served = connection in ready, connection in served
+        ready.discard(connection)
+        served.discard(connection)
+        if task is not None:
+            number, name = task
+            # Whatever the dying worker wrote to fd 2, its own traceback if it had one, is in the test's
+            # log.
+            lose(name, f"its worker process exited with code {process.exitcode} before reporting it",
+                 read_log(Path(scratch) / f"{number}.log"))
+        elif process.exitcode:
+            # Workers empty their log into each report, so this is only what they wrote since.
+            output = read_log(Path(scratch) / f"worker-{process.pid}.log")
+            when = "after" if was_ready else "before"
+            exited = f"a worker process exited with code {process.exitcode} {when} it was ready"
+            write_whole(sys.stderr, f"{output}{exited}\n")
+        # A worker that was ever given a test had got past startup, so a replacement would not just die
+        # there again, and each replacement follows a test that worker consumed, so the run ends. One that
+        # was never given a test is not replaced.
+        if was_served and pending:
+            start()
+
+    for _ in range(jobs):
+        start()
+    while workers:
+        for connection in multiprocessing.connection.wait(list(workers)):
+            try:
+                message = connection.recv()
+            except (EOFError, OSError):
+                drop(connection)
+                continue
+            if message == READY:
+                ready.add(connection)
+                if not give(connection):
+                    drop(connection)
+                continue
+            name, out, err, failure = message
+            del assigned[connection]
+            unreported.discard(name)
+            if not report(name, out, err, failure):
+                failed += 1
+            if not give(connection):
+                drop(connection)
+    for name in sorted(unreported):
+        lose(name, "no worker process was left to run it")
+    return failed
+
+
+@contextlib.contextmanager
+def fds_into(path):
+    """Points fds 1 and 2 at the file `path` for the block. The fds, not just sys.stdout and sys.stderr:
+    the Dashboards and browsers a test starts inherit the fds, and what they write would otherwise
+    land in the check's output, split into the middle of another test's report."""
+    sys.stdout.flush()
+    sys.stderr.flush()
+    saved = os.dup(1), os.dup(2)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    try:
+        os.dup2(fd, 1)
+        os.dup2(fd, 2)
+        yield
+    finally:
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os.dup2(saved[0], 1)
+        os.dup2(saved[1], 2)
+        for each in (fd, *saved):
+            os.close(each)
+
+
+def read_log(path):
+    """The text in `path`; none if it was never written."""
+    try:
+        return Path(path).read_bytes().decode(errors="replace")
+    except FileNotFoundError:
+        return ""
+
+
+def serve(connection, scratch, run, setup=contextlib.nullcontext):
+    """The worker loop. Inside `setup()`, a context manager whose value `run` gets, it sends READY, then
+    answers each (number, name) with (name, output, errors, traceback or None) until it is sent None.
+    `run(context, number, name)` runs one test. Nothing it raises escapes, cleanup included; it is the
+    test's traceback. Its fds 1 and 2, and so its children's, go to `scratch/<number>.log`, and what the
+    worker itself wrote meanwhile to `scratch/worker-<pid>.log`; both are added to the test's errors."""
+    scratch = Path(scratch)
+    worker_log = scratch / f"worker-{os.getpid()}.log"
+    with fds_into(worker_log):
+        try:
+            with setup() as context:
+                serve_tasks(connection, scratch, run, context, worker_log)
+        except Exception:
+            # Printed while fd 2 is still the log: past this block it would reach the check's output.
+            traceback.print_exc()
+            sys.exit(1)
+
+
+def serve_tasks(connection, scratch, run, context, worker_log):
+    connection.send(READY)
+    while (task := connection.recv()) is not None:
+        number, name = task
+        log = scratch / f"{number}.log"
+        out, err = io.StringIO(), io.StringIO()
+        failure = None
+        with fds_into(log):
+            try:
+                with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                    run(context, number, name)
+            except Exception:
+                failure = traceback.format_exc()
+        from_test = read_log(log)
+        from_worker = read_log(worker_log)
+        # fd 2 is O_APPEND, so what the worker writes next starts a fresh file. A write landing between
+        # the read and the truncate is lost.
+        os.truncate(worker_log, 0)
+        connection.send((name, out.getvalue(), err.getvalue() + from_test + from_worker, failure))
+
+
+def stub_worker(dying, scratch, connection):
+    """A scheduler self-test worker: answers each test with one line, but dies on the `dying` names."""
+    def run(context, number, name):
+        if name in dying:
+            os._exit(3)
+        print(f"ran {name}")
+
+    serve(connection, scratch, run)
+
+
+def stub_worker_noisy(scratch, connection):
+    """A self-test worker whose tests are noisy: t1 fails in its cleanup, t2 starts a child that writes
+    to fd 2, t3 writes to fd 2 itself and dies, and the rest say a line."""
+    def run(context, number, name):
+        try:
+            if name == "t2":
+                subprocess.run(["sh", "-c", "printf 'child says hi\\n' >&2"], check=True)
+            if name == "t3":
+                os.write(2, b"last words\n")
+                os._exit(3)
+            print(f"ran {name}")
+        finally:
+            if name == "t1":
+                raise RuntimeError("cleanup broke")
+
+    serve(connection, scratch, run)
+
+
+def stub_worker_exits_after_report(scratch, connection):
+    """A self-test worker that is killed right after it reports t1, before it is given another test."""
+    class Connection:
+        def recv(self):
+            return connection.recv()
+
+        def send(self, message):
+            connection.send(message)
+            if isinstance(message, tuple) and message[0] == "t1":
+                os._exit(3)
+
+    serve(Connection(), scratch, lambda context, number, name: print(f"ran {name}"))
+
+
+@contextlib.contextmanager
+def broken_setup():
+    raise RuntimeError("no browser")
+    yield
+
+
+def stub_worker_broken_setup(scratch, connection):
+    serve(connection, scratch, lambda context, number, name: None, broken_setup)
+
+
+def stub_worker_dead_on_start(scratch, connection):
+    os._exit(4)
+
+
+class SchedulerTests(unittest.TestCase):
+    """Run by `--check-scheduler`: the scheduling, without Chromium."""
+
+    def run_schedule(self, count, jobs, target, args):
+        names = [f"t{number}" for number in range(count)]
+        out, err = io.StringIO(), io.StringIO()
+        with tempfile.TemporaryDirectory() as scratch:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                failed = schedule(names, jobs, scratch, target, args)
+        return failed, out.getvalue(), err.getvalue()
+
+    def test_every_test_runs_once_when_no_worker_dies(self):
+        failed, out, err = self.run_schedule(10, 3, stub_worker, ((),))
+        self.assertEqual(failed, 0)
+        expected = [line for n in range(10) for line in (f"ok: t{n}", f"ran t{n}")]
+        self.assertEqual(sorted(out.splitlines()), sorted(expected))
+        self.assertEqual(err, "")
+
+    def test_a_worker_that_dies_is_replaced_so_the_other_tests_still_run_once(self):
+        dying = ("t5", "t7")  # past the first two, so some worker has reported by the time they are given out
+        failed, out, err = self.run_schedule(10, 2, stub_worker, (dying,))
+        self.assertEqual(failed, 2)
+        self.assertEqual(sorted(line for line in out.splitlines() if line.startswith("ok:")),
+                         sorted(f"ok: t{n}" for n in range(10) if f"t{n}" not in dying))
+        for name in dying:
+            self.assertEqual(err.count(f"FAILED: {name}\n"), 1)
+        self.assertEqual(err.count("exited with code 3"), 2)
+        self.assertNotIn("no worker process was left", err)
+
+    def test_a_worker_that_dies_on_its_first_test_before_any_report_is_replaced(self):
+        dying = ("t0", "t1")
+        failed, out, err = self.run_schedule(10, 2, stub_worker, (dying,))
+        self.assertEqual(failed, 2)
+        self.assertEqual(sorted(line for line in out.splitlines() if line.startswith("ok:")),
+                         sorted(f"ok: t{n}" for n in range(2, 10)))
+        for name in dying:
+            self.assertEqual(err.count(f"FAILED: {name}\n"), 1)
+        self.assertNotIn("no worker process was left", err)
+
+    def test_a_test_whose_cleanup_raises_fails_with_the_traceback_and_the_worker_goes_on(self):
+        failed, out, err = self.run_schedule(3, 1, stub_worker_noisy, ())
+        self.assertEqual(err.count("FAILED: t1\n"), 1)
+        self.assertIn("RuntimeError: cleanup broke", err)
+        self.assertIn("ok: t0", out)
+
+    def test_what_a_child_writes_to_fd_2_lands_in_its_tests_report_and_nowhere_else(self):
+        failed, out, err = self.run_schedule(3, 1, stub_worker_noisy, ())
+        self.assertEqual(err.count("child says hi\n"), 1)
+        self.assertEqual(out.count("child says hi"), 0)
+        self.assertEqual([line for line in err.splitlines() if "child says hi" in line], ["child says hi"])
+        self.assertIn("ok: t2", out)
+
+    def test_a_worker_that_writes_to_fd_2_and_dies_mid_test_has_its_text_in_that_tests_report(self):
+        failed, out, err = self.run_schedule(5, 1, stub_worker_noisy, ())
+        self.assertEqual(failed, 2)
+        self.assertEqual(err.count("last words\n"), 1)
+        self.assertLess(err.index("last words\n"), err.index("FAILED: t3\n"))
+        self.assertLess(err.index("FAILED: t3\n"), err.index("exited with code 3"))
+        self.assertIn("ok: t4", out)
+
+    def test_a_worker_that_dies_between_tests_is_replaced_whether_or_not_the_next_send_fails(self):
+        # Whether the parent's send to the dead worker raises is a race; a parent slow to report loses it.
+        def slowly(delay, reporter=report):
+            def report_slowly(*arguments):
+                time.sleep(delay)
+                return reporter(*arguments)
+            return report_slowly
+
+        for delay in (0, 0.1) * 5:
+            with unittest.mock.patch.object(sys.modules[__name__], "report", slowly(delay)):
+                failed, out, err = self.run_schedule(6, 1, stub_worker_exits_after_report, ())
+            self.assertNotIn("no worker process was left", err)
+            self.assertNotIn("before it was ready", err)
+            if delay:
+                self.assertIn("exited with code 3 after it was ready\n", err)
+            for number in range(6):
+                name = f"t{number}"
+                reported = out.count(f"ok: {name}\n") + err.count(f"FAILED: {name}\n")
+                self.assertEqual(reported, 1, (name, out, err))
+                if number > 2:
+                    self.assertIn(f"ok: {name}\n", out)
+            self.assertLessEqual(failed, 1)
+
+    def test_a_worker_whose_setup_fails_has_its_traceback_written_whole_and_is_not_replaced(self):
+        failed, out, err = self.run_schedule(4, 2, stub_worker_broken_setup, ())
+        self.assertEqual(failed, 4)
+        self.assertEqual(err.count("RuntimeError: no browser\n"), 2)
+        self.assertEqual(err.count("a worker process exited with code 1 before it was ready\n"), 2)
+        for number in range(4):
+            self.assertEqual(err.count(f"FAILED: t{number}\n"), 1)
+
+    def test_workers_that_die_at_startup_fail_every_test_once_and_are_not_replaced(self):
+        failed, out, err = self.run_schedule(5, 2, stub_worker_dead_on_start, ())
+        self.assertEqual(failed, 5)
+        self.assertEqual(out, "")
+        for number in range(5):
+            self.assertEqual(err.count(f"FAILED: t{number}\n"), 1)
+
+    def jobs(self, test_count, **environment):
+        variables = {"KATABATIC_BROWSER_JOBS": "", "NIX_BUILD_CORES": "", **environment}
+        with unittest.mock.patch.dict(os.environ, variables):
+            return job_count(test_count)
+
+    def test_the_job_count_is_chosen_by_the_variable_and_capped_by_the_tests(self):
+        self.assertEqual(self.jobs(10, KATABATIC_BROWSER_JOBS="3"), 3)
+        self.assertEqual(self.jobs(2, KATABATIC_BROWSER_JOBS="5"), 2)
+        self.assertEqual(self.jobs(100, NIX_BUILD_CORES="64"), MAX_DEFAULT_JOBS)
+        self.assertEqual(self.jobs(100, NIX_BUILD_CORES="2"), 2)
+
+    def test_no_tests_start_no_workers(self):
+        self.assertEqual(self.jobs(0, KATABATIC_BROWSER_JOBS="3"), 0)
+        self.assertEqual(self.run_schedule(0, 0, stub_worker, ((),)), (0, "", ""))
+
+    def test_a_job_count_that_is_not_a_positive_integer_exits_2_naming_the_variable(self):
+        for value in ("many", "0", "-1", "1.5"):
+            err = io.StringIO()
+            with self.assertRaises(SystemExit) as raised, contextlib.redirect_stderr(err):
+                self.jobs(10, KATABATIC_BROWSER_JOBS=value)
+            self.assertEqual(raised.exception.code, 2)
+            self.assertIn("KATABATIC_BROWSER_JOBS", err.getvalue())
+
+    def test_closing_a_harness_whose_context_will_not_close_still_stops_its_processes(self):
+        class Stuck:
+            def close(self):
+                raise RuntimeError("browser has crashed")
+
+        process = subprocess.Popen(["sleep", "60"])
+        self.addCleanup(process.kill)
+        harness = Harness(None, "unused", tempfile.gettempdir())
+        harness.contexts.append(Stuck())
+        harness.processes.append(process)
+        with self.assertRaisesRegex(RuntimeError, "browser has crashed"):
+            harness.close()
+        self.assertIsNotNone(process.poll())
+
+
 def main():
+    if sys.argv[1:] == ["--check-scheduler"]:
+        unittest.main(argv=sys.argv[:1], module=__name__)
     tests = selected_tests(sys.argv[1:])
     program = os.environ["KATABATIC_DASHBOARD"]
-    failed = 0
-    with sync_playwright() as playwright, tempfile.TemporaryDirectory() as scratch:
-        # The nixpkgs browsers hold the full Chromium, not the separate headless shell Playwright picks by default.
-        def launch(**options):
-            return playwright.chromium.launch(channel="chromium", **options)
-
-        browser = launch()
-        for number, test in enumerate(tests):
-            harness = Harness(browser, program, Path(scratch) / str(number), launch)
-            harness.scratch.mkdir()
-            try:
-                test(harness)
-                print(f"ok: {test.__name__}")
-            except Exception:
-                failed += 1
-                print(f"FAILED: {test.__name__}", file=sys.stderr)
-                traceback.print_exc()
-            finally:
-                harness.close()
-        browser.close()
+    with tempfile.TemporaryDirectory() as scratch:
+        names = [test.__name__ for test in tests]
+        failed = schedule(names, job_count(len(tests)), scratch, run_tests, (program,))
     sys.exit(1 if failed else 0)
 
 
