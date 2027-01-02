@@ -150,12 +150,10 @@ pub struct Stop {
     /// When the abort signal reached a live launcher; see `Signaller::signal_then`.
     aborted: Arc<Mutex<Option<SystemTime>>>,
     launcher: launch::Signaller,
-    /// `None` for a Stop that holds no launcher: there is nothing to give up on.
+    /// `None`, like `launched` and `control`, for a Stop that holds no launcher.
     give_up: Option<GiveUp>,
-    /// `None` for a Stop that holds no launcher.
     launched: Option<Launched>,
-    /// `None` for a Stop that holds no launcher; emptied by `release`, shared by every clone so
-    /// that only one of them releases.
+    /// Emptied by `release`, and shared by every clone so that only one of them releases.
     control: Option<Arc<Mutex<Option<Control>>>>,
 }
 
@@ -269,7 +267,7 @@ pub fn start(
     let sequence = SEQUENCE.fetch_add(1, Ordering::Relaxed);
     let output = state_root::log_name("child", nanos, sequence);
     // The launcher runs inside the state directory, so a relative path would mislead its reader.
-    // Resolved before anything is sent: a failure after `Started` would leave no `Ended` to follow it.
+    // Resolved before anything is sent: a failure after `Started` would leave it no `Ended`.
     let state_dir = std::path::absolute(state_root::project_dir(&host.state_root, &project.name))?;
     let child_log = state_dir.join(&output);
     let (read, write) = launch::report_pipe()?;
@@ -820,9 +818,9 @@ impl Watch {
                 recover,
                 reason,
             }) if self.claim.as_ref().is_some_and(|c| c.subject == subject) => {
-                // Only the first `settled` decides `pr-merged`, even if a later one differs: that dedupes
-                // a repeat, and a PR left open then merged arrives as the sweep's late `pr-merged`. The
-                // reason stays the first's so `settleReason` agrees with it.
+                // Only the first `settled` decides `pr-merged`, even if a later one differs. That
+                // dedupes a repeat, and a PR left open then merged arrives as the sweep's late
+                // `pr-merged`. The reason stays the first's so `settleReason` agrees with it.
                 if self.settled.is_none()
                     && reason.as_deref() == Some("merged")
                     && let Subject::Issue(issue) = &subject

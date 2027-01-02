@@ -96,7 +96,6 @@ impl Zone {
         })
     }
 
-    /// A zone from the TZif file at `path`.
     pub fn load(path: &std::path::Path) -> Result<Zone, String> {
         let bytes = std::fs::read(path).map_err(|e| format!("{}: {e}", path.display()))?;
         Zone::from_tzif(&bytes).map_err(|e| format!("{}: {e}", path.display()))

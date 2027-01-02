@@ -60,7 +60,6 @@ pub enum Reading {
         recover: u64,
         /// One entry per issue-backed kind, research and work.
         in_progress: BTreeMap<schedule::Kind, schedule::InProgress>,
-        /// Issues waiting on an External blocker.
         held: Vec<Held>,
         /// Issues waiting on a blocker on the Project's own route.
         held_on_route: u64,

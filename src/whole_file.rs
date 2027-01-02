@@ -1,6 +1,5 @@
-//! Whole-file replacement: `replace` swaps a file's contents so a reader sees the old contents or
-//! the new, never part of either. The contents are written to a temporary file beside the target
-//! and renamed over it. Directories are not created, and nothing is synced to disk.
+//! Whole-file replacement: `replace` writes the contents to a temporary file beside the target and
+//! renames it over the target.
 
 use std::ffi::OsString;
 use std::fs;
@@ -10,8 +9,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 static TEMPORARY: AtomicU64 = AtomicU64::new(0);
 
-/// Replaces `target` whole, so a reader sees the old contents or the new. The parent directory
-/// must exist (none is created), and nothing is synced to disk.
+/// Replaces `target` whole, so a reader sees the old contents or the new, never part of either.
+/// The parent directory must exist (none is created), and nothing is synced to disk.
 pub fn replace(target: &Path, contents: &[u8]) -> io::Result<()> {
     let name = target
         .file_name()

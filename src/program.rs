@@ -58,15 +58,12 @@ enum Input {
     Reprobe(String),
     /// `child::start` failed outright, so no message will ever come for the Child.
     StartFailed(ChildId),
-    /// A sweep ended.
     Swept(Swept),
     /// `Errands::start` failed outright for a sweep, so no `Swept` will ever come for it.
     SweepNotStarted(String),
-    /// A Box build ended.
     BoxBuilt(BoxBuilt),
     /// Starting the Box build failed outright, so no report will ever come for the build.
     BoxBuildNotStarted(String),
-    /// A Runtime check ended.
     RuntimeChecked(RuntimeChecked),
     /// Starting the Runtime check failed outright, so no report will ever come for the check.
     RuntimeCheckNotStarted(String),
@@ -131,7 +128,6 @@ impl schedule::Source for Drawn {
 /// database already costs its busy timeout per attempt, so retries cannot pile up on one.
 const QUEUE_RETRY: Duration = Duration::from_secs(1);
 
-/// What the writer thread is asked to do.
 enum WriteRequest {
     Write(SystemTime, Box<events::Event>),
     /// Answered, once everything sent before it has been tried, with how many events the
@@ -139,10 +135,9 @@ enum WriteRequest {
     Drain(Sender<usize>),
 }
 
-/// The Writer on a thread of its own. SQLite waits out its busy timeout on a locked database,
-/// and a Child's start must never wait on that: the Edge only queues, and the one thread writes
-/// in order, so the database still comes before stdout for each event. Dropping it writes what
-/// is queued, then stops the thread.
+/// The Writer on a thread of its own, so a Child's start never waits out SQLite's busy timeout
+/// on a locked database. The one thread writes in order, so the database still comes before
+/// stdout for each event. Dropping it writes what is queued, then stops the thread.
 struct EventWriter {
     requests: Option<Sender<WriteRequest>>,
     thread: Option<thread::JoinHandle<()>>,
@@ -318,10 +313,8 @@ struct Edge {
     pausable: Vec<String>,
     /// The stops `step` has heard; `stop_unheard` compares it with what the signal handler took.
     stops_heard: u64,
-    /// Leftover Children handed to the core and not yet gone, by the core's id for each: record
-    /// ids restart in every Katabatic, so two can share one. A replacement skips the settle that
-    /// finds them again, so the new build would run its Children beside them uncounted. Each comes
-    /// with the build its record names.
+    /// Leftover Children handed to the core and not yet gone, each with the build its record
+    /// names, by the core's id: record ids restart in every Katabatic, so two can share one.
     leftovers: HashMap<ChildId, (status::LeftoverStatus, PathBuf)>,
     /// The build of each Child this program holds a record file for, by that file: live Children,
     /// those taken up across a Handoff, leftovers being watched, and a Child that did not stop,
@@ -409,8 +402,6 @@ fn aborted_child(live: &HashMap<(String, u32), Live>, target: &str) -> Option<Ch
         .map(|l| l.child)
 }
 
-/// A Project's pin, the spindrift version it runs, the Model account its Children use, its issue
-/// tracker and its own Awake window.
 struct Build {
     pin: String,
     spindrift_version: String,
@@ -430,11 +421,9 @@ pub struct Handoff {
     pub children: Vec<(child_record::Record, child::Released, bool)>,
 }
 
-/// Runs the program on `description` until it is asked to stop and its Children have ended. A
-/// start without a `handoff` takes the State root lock and settles what a dead program left; one
-/// with it already holds the lock and supervises the Children it was handed. `build` is the build
-/// this program runs from, as `main` resolved and checked it: the Applied-build link is not read
-/// again for it, since it may have moved since.
+/// Runs until asked to stop and its Children have ended. Without a `handoff` it takes the State
+/// root lock and settles what a dead program left; with one it already holds the lock and
+/// supervises the Children handed over. `build` is as `main` resolved it: the link may have moved.
 pub fn run(
     description: &Description,
     state_root: PathBuf,
@@ -1273,6 +1262,7 @@ impl Edge {
             // A Child with no record has nothing for the new program to take it up from.
             && self.live.values().all(|live| live.record.is_some())
             && self.errands.out() == 0
+            // The new build skips the settle that finds a leftover, so it would not count it.
             && self.leftovers.is_empty();
         self.replacing.as_deref().filter(|_| ready)
     }
@@ -1421,8 +1411,8 @@ impl Edge {
                 });
                 self.carry_out(actions);
             }
-            // Likewise the missing credentials, so the hold is written ahead of the child-not-started
-            // the Child's message translates to.
+            // Likewise the missing credentials, so the hold is written ahead of the
+            // child-not-started the Child's message translates to.
             if let Input::Child(Message::Held {
                 project,
                 slot,
@@ -1578,14 +1568,11 @@ impl Edge {
         }
     }
 
-    /// Takes every Child's record up to date with what releasing it gives back, keeps each report
-    /// pipe open, and replaces this program with the build the link names (see `replace_itself`).
-    /// Comes back, having replaced nothing, when it must wait: a Child had ended, a stop request
-    /// came, its records could not be written, or the build takes up no Children and one still
-    /// runs. The Children are then supervised here again, and the next input tries once more.
-    /// A build that cannot be started is given up on (`replacement_failed`), the Children again
-    /// supervised here. Otherwise comes back only with the failure to supervise a Child again or
-    /// to undo the exec's preparation, which ends the program.
+    /// Releases every Child, brings its record up to date, and replaces this program with the
+    /// build the link names (see `replace_itself`). Returns `None`, with the Children supervised
+    /// here again, when it must wait (a Child had ended, a stop came, a record could not be
+    /// written, or the build takes up no Children) or when the build cannot be started. Returns
+    /// an error only when it cannot supervise a Child again or undo the exec's preparation.
     fn replace(
         &mut self,
         core: &mut Core,
@@ -1876,9 +1863,8 @@ impl Edge {
             .arg("--handoff")
             .arg(lock.descriptor().to_string())
             .arg(&self.build);
-        // The exec ends the writer thread with the process: what it has not written is lost. The
-        // drain can take long, so it comes first: a stop signal arriving during it is caught by
-        // the check below.
+        // The exec ends the writer thread and loses what it has not written. The drain can take
+        // long, so it comes before the stop check, which then catches a signal arriving during it.
         let lost = self.writer.drain();
         // A signal landing after this check, before the new program installs its handler, is
         // still lost; the window is the exec itself.
@@ -1940,7 +1926,7 @@ impl Edge {
                 eprintln!(
                     "katabatic: the Child of {project} in Slot {slot} did not stop within {abort_wait:?}; not waiting for it"
                 );
-                // The record stays: the Child may still be running, and the next start must find it.
+                // The record stays: the Child may still run, and the next start must find it.
                 self.live.remove(&(project, slot));
             }
             Input::Child(Message::Claimed {
@@ -2123,7 +2109,7 @@ impl Edge {
         });
     }
 
-    /// The number, identity and claim of the live Child in `slot`; one that has claimed nothing has no claim.
+    /// The number, identity and claim of the live Child in `slot`, if it has claimed anything.
     fn claimed_child(&self, project: &str, slot: u32) -> Option<(u64, Option<String>, Subject)> {
         let live = self.live.get(&(project.to_string(), slot))?;
         Some((live.child.0, live.child_id.clone(), live.subject.clone()?))
@@ -2199,7 +2185,7 @@ impl Edge {
         Some((live.child.0, live.child_id.clone()))
     }
 
-    /// A Child's settle said its PR merged; a Child the edge no longer holds is skipped, its event dropped.
+    /// A Child's settle said its PR merged. Nothing is written for a Child the edge does not hold.
     fn pr_merged(&mut self, project: &str, slot: u32, issue: String, pr_url: Option<String>) {
         let Some(live) = self.live.get(&(project.to_string(), slot)) else {
             return;
@@ -2216,7 +2202,7 @@ impl Edge {
         });
     }
 
-    /// The end of a Child the edge still holds; one without an id has nothing to name it by.
+    /// Writes the end of a Child the edge still holds.
     fn ended(&mut self, end: &child::End) {
         let Some(live) = self.live.get(&(end.project.clone(), end.slot)) else {
             return;
@@ -2248,8 +2234,8 @@ impl Edge {
                 cause: Cause::Held { missing, files },
                 ..
             } => {
-                // A Held Project is not failing, so ProbeFailed is not for it: the core holds it and
-                // asks again.
+                // A Held Project is not failing, so ProbeFailed is not for it: the core holds it
+                // and asks again.
                 vec![credentials_missing(&project, &missing, &files, at)]
             }
             Reading::CouldNotAsk { cause, output, .. } => {
@@ -2515,7 +2501,7 @@ impl Edge {
                         self.write_record(&record);
                         continue;
                     };
-                    // Written once the Child is live, as their events report the Child's log and slot.
+                    // Written once the Child is live: the events report its log and slot.
                     if let Some(queue) = self.awaiting_credentials.get_mut(child) {
                         queue.push(record);
                     } else {
@@ -3330,7 +3316,7 @@ fn handed(survivors: &[(PathBuf, child_record::Record)]) -> Vec<Handed> {
                 slot,
                 claimed: record.claimed,
                 issue: record.issue.clone(),
-                // A leftover is only asked to stop, never supervised, so no `WaitEnded` would follow.
+                // A leftover is asked to stop, never supervised, so no `WaitEnded` would follow.
                 waiting: false,
                 acct: record.model_acct.clone(),
             }
@@ -3719,7 +3705,7 @@ mod tests {
 
     #[test]
     fn the_words_written_for_a_reason_and_a_kind_are_the_words_serde_reads() {
-        // Readers of the Events parse these words through serde, so the two spellings must not drift.
+        // Readers of the Events parse these words through serde, so the spellings must not drift.
         use child::Reason::*;
         for reason in [
             NothingToDo,

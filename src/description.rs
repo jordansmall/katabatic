@@ -19,16 +19,17 @@ pub struct Description {
     pub host_settings: HostSettings,
     /// Where the Dashboard listens unless told otherwise, as written: not yet a parsed address.
     pub dashboard_listen_address: String,
-    /// The Dashboard look it opens in, as written: the Dashboard owns the list of looks and checks the name.
+    /// The look the Dashboard opens in, as written: the Dashboard checks the name.
     pub dashboard_look: Option<String>,
     /// Whether the Dashboard renders actions and accepts writes.
     pub dashboard_actions_enable: bool,
-    /// The operator's word that an authenticating proxy fronts the Dashboard; actions at a non-loopback address need it.
+    /// The operator's word that an authenticating proxy fronts the Dashboard; actions at a
+    /// non-loopback address need it.
     pub dashboard_actions_behind_authenticating_proxy: bool,
     pub spindrift_version: String,
     /// The program this description was built beside, not the result's wrapper.
     pub katabatic: PathBuf,
-    /// The git configuration file in the build result, which every launcher reads in place of git's own.
+    /// The build result's git configuration file, which every launcher reads in place of git's own.
     pub git_config: PathBuf,
     /// The `nix` a Box build runs; its directory reaches a Box build's search path only.
     pub nix_program: PathBuf,
@@ -36,17 +37,18 @@ pub struct Description {
     pub nix_program_location: Option<PathBuf>,
     /// Absent when the Configuration flake was built from a dirty tree.
     pub revision: Option<String>,
-    /// The host-wide Secrets file, offered to every Project; absent when the Configuration names none.
+    /// The host-wide Secrets file, offered to every Project; absent when none is configured.
     pub secrets_file: Option<PathBuf>,
     /// Non-secret variables every launcher starts with, on top of the base.
     pub extra_vars: BTreeMap<String, String>,
-    /// The directories a Secret command searches after Katabatic's own, in order; never a launcher's.
+    /// The directories a Secret command searches after Katabatic's own, in order; never a
+    /// launcher's.
     pub secret_command_programs: Vec<PathBuf>,
     /// The spans of the week in which Katabatic acts for any Project; empty means always awake.
     pub awake_window: Vec<Span>,
     /// The zone every Awake window is read in; the builder requires it once any window is declared.
     pub time_zone: Option<String>,
-    /// The TZif file for `time_zone` in the build's closure; absent when the Configuration names no zone.
+    /// The TZif file for `time_zone` in the build's closure; absent when no zone is configured.
     pub time_zone_file: Option<PathBuf>,
     /// The enabled Projects, in name order.
     pub projects: Vec<Project>,
@@ -72,19 +74,16 @@ pub struct HostSettings {
     pub child_leftover_check_interval: Duration,
     /// How long a Child may hold the starting turn before it passes on.
     pub child_turn_bound: Duration,
-    /// How many Box builds run at once.
     pub box_build_concurrency: u64,
     pub box_build_time_limit: Duration,
     pub runtime_check_time_limit: Duration,
     /// The interval between Runtime checks and routine Box rebuilds.
     pub check_interval: Duration,
-    /// The interval at which the running Katabatic checks the Applied-build link.
     pub applied_build_check_interval: Duration,
     /// How long Apply waits for the running Katabatic to become the new build.
     pub applied_build_apply_wait: Duration,
     /// The staleness bound on a Request: how long the command waits for the answering event.
     pub requests_max_age: Duration,
-    /// The longest a Project may be paused for.
     pub pause_longest: Duration,
     /// Files older than this are removed from the Child logs, the kept output of failed probes,
     /// sweeps and Box builds; `None` removes nothing.
@@ -107,22 +106,25 @@ pub struct Project {
     pub driver: String,
     pub runtime: String,
     pub spindrift_version: String,
-    /// The spindrift the Project's Consumer flake was written for: in Katabatic's breaking series, but possibly newer.
+    /// The spindrift the Project's Consumer flake was written for: in Katabatic's breaking series,
+    /// but possibly newer.
     pub consumer_spindrift_version: String,
     pub launcher: PathBuf,
     pub runtime_program: PathBuf,
     pub helper_programs: Vec<PathBuf>,
-    /// The host location the operator gave for each program given as one, keyed by the search-path entry it reaches.
-    /// Never a PATH directory: `launch_project` keeps to `runtime_program` and `helper_programs`.
+    /// The host location the operator gave for each program given as one, keyed by the search-path
+    /// entry it reaches. Never a PATH directory: `launch_project` keeps to `runtime_program` and
+    /// `helper_programs`.
     pub program_locations: BTreeMap<PathBuf, PathBuf>,
     pub settings: BTreeMap<String, String>,
     pub issue_tracker: IssueTracker,
-    /// Whether the Project's Code Forge has pull requests.
     pub has_pull_requests: bool,
-    /// Whether the Project runs under bwrap with a memory or pids limit of its own, which only a delegated cgroup v2 subtree can enforce.
+    /// Whether the Project runs under bwrap with a memory or pids limit of its own, which only a
+    /// delegated cgroup v2 subtree can enforce.
     pub requires_cgroup_delegation: bool,
     pub credentials: Vec<CredentialRule>,
-    /// The names a Driver's env files and merges read: passed on when a Secrets file supplies them, never required.
+    /// The names a Driver's env files and merges read: passed on when a Secrets file supplies
+    /// them, never required.
     pub optional_credentials: Vec<String>,
     /// The Consumer settings Katabatic ignores, sorted by `setting`.
     pub ignored_settings: Vec<IgnoredSetting>,
@@ -133,15 +135,16 @@ pub struct Project {
     /// The most Children the Project may have running at once; None means no Cap.
     #[serde(deserialize_with = "present")]
     pub cap: Option<u64>,
-    /// The label of the Model account the Project draws on; None means the host's one Model account.
+    /// The label of the Model account the Project draws on; None means the host's one.
     /// Spelled `acct` in code because CodeQL reads any name containing "account" as sensitive
     /// data and flags it wherever it reaches a log, an event line or a test message.
     #[serde(rename = "modelAccount", deserialize_with = "present")]
     pub model_acct: Option<String>,
-    /// A longer idle ceiling for the Project's Demand probe than the host's; None means the host's applies.
+    /// A longer idle ceiling for the Project's Demand probe; None means the host's applies.
     #[serde(deserialize_with = "optional_seconds")]
     pub probe_idle_ceiling: Option<Duration>,
-    /// The spans of the week in which Katabatic acts for the Project, inside the host's; empty adds no limit.
+    /// The spans of the week in which Katabatic acts for the Project, inside the host's; empty
+    /// adds no limit.
     pub awake_window: Vec<Span>,
 }
 
@@ -163,9 +166,10 @@ fn optional_seconds<'de, D: serde::Deserializer<'de>>(
 #[serde(deny_unknown_fields)]
 pub struct Span {
     pub start: TimeOfDay,
-    /// Earlier than `start` means the span crosses midnight into the next day; equal to `start` means a whole 24 hours.
+    /// Earlier than `start` means the span crosses midnight; equal means a whole 24 hours.
     pub end: TimeOfDay,
-    /// The days the span starts on, so a span crossing midnight ends on the day after; a day listed twice counts once; None means every day.
+    /// The days the span starts on, so one crossing midnight ends the day after. A day listed
+    /// twice counts once; None means every day.
     pub days: Option<Vec<Weekday>>,
 }
 
@@ -212,7 +216,7 @@ impl<'de> Deserialize<'de> for TimeOfDay {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub struct IgnoredSetting {
-    /// The setting's path in the Consumer's exported harness arguments, e.g. `defaults.maxParallel`.
+    /// Its path in the Consumer's exported harness arguments, e.g. `defaults.maxParallel`.
     pub setting: String,
     /// Whether what it configures is not run at all, rather than run on the host's own settings.
     pub not_run: bool,

@@ -135,7 +135,7 @@ pub struct ChildStatus {
     /// `None` until the Child has claimed its issue.
     pub issue: Option<String>,
     /// The Security source a `security` Child claimed, in place of an issue; left out for any
-    /// other Child, so the document of a Project with no sources is unchanged.
+    /// other Child.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source: Option<String>,
     /// RFC 3339.
@@ -183,7 +183,8 @@ pub enum LeftoverState {
     AskedToStop,
 }
 
-/// A Child of the Project, live or leftover, whose record names a build other than the Applied build.
+/// A Child of the Project, live or leftover, whose record names a build other than the Applied
+/// build.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OlderBuildChild {
@@ -257,8 +258,7 @@ pub struct ProjectStatus {
     /// `None` unless the Project is Paused.
     pub pause: Option<PauseStatus>,
     pub running: u64,
-    /// Running Children of this Project, live or leftover, whose record names a build other than
-    /// the Applied build. Empty once Apply has fully taken effect for the Project.
+    /// Empty once Apply has fully taken effect for the Project.
     pub older_build_children: Vec<OlderBuildChild>,
     /// Keyed by kind name: `recover`, `research` and `work`, plus `security` when a source is due.
     pub demand: BTreeMap<String, DemandReading>,

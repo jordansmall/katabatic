@@ -1,54 +1,7 @@
-//! Stand-in for a Project's launcher, used by the integration tests.
-//!
-//! It records what it was started with (to `STAND_IN_RECORD`) and then
-//! behaves as directed by `STAND_IN_*` variables. Being an example, it is
-//! never part of an operator's build.
-//!
-//! Where it would exit with `STAND_IN_EXIT`, `STAND_IN_KILL=<signal number>`
-//! makes it send that signal to itself instead, after any report lines are
-//! written.
-//!
-//! `STAND_IN_SIGNALS=<path>` makes it take SIGTERM and SIGINT as data: the file
-//! is created at once and each signal received is appended as a `TERM` or
-//! `INT` line. Alone, that is a launcher that ignores both and keeps running.
-//! `STAND_IN_EXIT_ON_SIGNAL=<n>` makes the nth signal write
-//! `STAND_IN_REPORT_ON_STOP` to the report pipe and exit with `STAND_IN_EXIT`,
-//! as a launcher exits 7 after a stop. Combine with `STAND_IN_HANG=1` to stop
-//! mid-issue. `STAND_IN_LINGER=<seconds>` leaves a copy of itself asleep at
-//! that exit, holding the report pipe open after the launcher itself is gone.
-//! That copy is started with `STAND_IN_LINGER_ONLY=<seconds>`, which makes it
-//! do nothing but sleep; it is internal and not for tests to set.
-//!
-//! `STAND_IN_STDOUT_WAIT_FOR=<path>` holds `STAND_IN_STDOUT` back until that file exists, so a
-//! probe's answer can arrive after something else has happened. It gives up, exiting 1, after
-//! 60 seconds. `STAND_IN_STDOUT_THEN=<text>` with `STAND_IN_STDOUT_SWITCH=<path>` prints that text
-//! instead of `STAND_IN_STDOUT` once the file exists, so a test decides which run is the first to
-//! answer differently.
-//!
-//! `STAND_IN_AT_GATE=<path>` creates that file once `STAND_IN_REPORT` is written, just before the
-//! `STAND_IN_WAIT_FOR` gate, so a test knows how far the stand-in has got before it acts.
-//!
-//! `STAND_IN_STDOUT_AFTER=<text>` is printed once the `STAND_IN_WAIT_FOR` gate opens, before
-//! `STAND_IN_REPORT_AFTER`.
-//!
-//! `STAND_IN_HOLD_MS=<milliseconds>` sleeps that long after the `STAND_IN_WAIT_FOR` gate opens,
-//! before `STAND_IN_STDOUT_AFTER` and `STAND_IN_REPORT_AFTER`, so a test can keep a launcher
-//! holding its Slot while the program acts on the others.
-//!
-//! `STAND_IN_DESCENDANT=<path>` starts a sleeping copy of itself right after the record is written
-//! and writes that copy's pid to the file, so a test can check that ending the launcher's process
-//! group left nothing behind.
-//!
-//! A launcher started by Katabatic inherits no `STAND_IN_*` variable, so the
-//! variables can come from a script file instead: when `<argv[0]>.script.json`
-//! exists (argv[0] as given, so each symlink to this binary has its own), it is
-//! read before anything else. Its `env` object applies to every run, and
-//! `runs.<verb>` is a list of such objects, keyed by the first argument: the
-//! nth start of that verb, counted across processes, takes the nth entry (the
-//! last once past the end). Its `log` names a file that gets one line per event,
-//! in order across processes: `start <verb> <pid>` once the record is written,
-//! `report <pid>` just before each report write, `signal <TERM|INT> <pid>`, and
-//! `exit <pid>` just before the process exits.
+//! Stand-in for a Project's launcher, used by the integration tests. It records what it was
+//! started with to `STAND_IN_RECORD`, then behaves as its `STAND_IN_*` variables direct. A
+//! `<argv[0]>.script.json`, when it exists, supplies those variables. "The stand-in launcher" in
+//! docs/reference.md describes the variables and the script.
 
 use std::collections::BTreeMap;
 use std::env;
@@ -67,6 +20,7 @@ use serde_json::{Value, json};
 static LOG: OnceLock<PathBuf> = OnceLock::new();
 
 fn main() {
+    // Set only by the stand-in itself, on the sleeping copies it leaves behind.
     if let Ok(seconds) = env::var("STAND_IN_LINGER_ONLY") {
         std::thread::sleep(Duration::from_secs_f64(seconds.parse().unwrap()));
         return;
@@ -225,11 +179,8 @@ fn main() {
     process::exit(code);
 }
 
-/// Applies `<argv[0]>.script.json`, if it exists, to this process's environment.
-///
-/// argv[0] as given, not `current_exe`, so a symlink per Project can each have its own script.
-/// The nth start of a verb (counted across processes) takes the nth entry of `runs.<verb>`, the
-/// last entry once past the end.
+/// Applies `<argv[0]>.script.json`, if it exists, to this process's environment. It takes argv[0]
+/// as given, not `current_exe`, so each symlink to this binary can have its own script.
 fn apply_script() {
     let Some(argv0) = env::args_os().next() else {
         return;
@@ -332,10 +283,9 @@ extern "C" fn on_signal(signal: libc::c_int) {
     };
 }
 
-/// Routes SIGTERM and SIGINT into a pipe, opens the record `path` and starts the watcher that logs
-/// what the pipe carries. Then blocks both signals in the calling thread, so only the watcher runs
-/// a handler. Handlers rather than `sigwait`, which on macOS drops a signal that arrives as the
-/// waiter wakes. The block comes once the watcher is running: on macOS a signal that no thread
+/// Routes SIGTERM and SIGINT into a pipe and starts the watcher that logs them to `path`. It uses
+/// handlers because `sigwait` on macOS drops a signal that arrives as the waiter wakes. The
+/// calling thread blocks both signals only once the watcher runs: on macOS a signal that no thread
 /// can take is parked on main.
 fn route_signals(path: String) {
     let file = fs::OpenOptions::new()

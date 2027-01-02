@@ -1,7 +1,7 @@
 //! The Events database: `katabatic.db` at the State root, one for the whole host.
 //!
-//! Readers use the published `events_v1` view only; the `events` table beneath it is the
-//! writer's own and may change shape between versions.
+//! Readers use the published views only; the tables beneath them are the writer's own and may
+//! change shape between versions.
 
 use std::path::Path;
 use std::time::Duration;
@@ -223,16 +223,13 @@ const BATCH: i64 = 1000;
 pub struct Cutoffs<'a> {
     /// Events whose `at` is before this are deleted.
     pub events_before: Option<&'a str>,
-    /// Children that ended before this are deleted. A running Child never is, and a Child that
-    /// never started has no time to compare, so it is left alone too.
+    /// Children that ended before this are deleted; one running or never started is not.
     pub children_before: Option<&'a str>,
 }
 
 /// Deletes what `cutoffs` name, returning the number of rows deleted, and gives the freed pages
-/// back to the file.
-///
-/// Each batch is its own transaction, so a long backlog never holds the write lock for long: a
-/// reader's checkpoint and the Writer's next event wait on one batch, not on the whole prune.
+/// back to the file. Each batch is its own transaction, so a reader's checkpoint and the Writer's
+/// next event wait on one batch, not on the whole prune.
 pub fn prune(db: &mut Connection, cutoffs: &Cutoffs) -> rusqlite::Result<usize> {
     let mut deleted = 0;
     if let Some(before) = cutoffs.events_before {
@@ -279,11 +276,10 @@ fn delete_in_batches(db: &mut Connection, sql: &str, before: &str) -> rusqlite::
 }
 
 /// Records `line`, an event line without its newline, under `id`, and brings the `children` table
-/// up to date with it. An `id` already present is left as it is and changes nothing else: the
-/// `limit_waits + 1` and the `pass_logs` append are not idempotent.
-///
-/// For a caller that has only the line: the line is read back into its [`Event`] and handed to
-/// [`insert_event`]. A line that does not read still gets its `events` row but touches no Child's.
+/// up to date with it. An `id` already present changes nothing: the `limit_waits + 1` and the
+/// `pass_logs` append are not idempotent. This is for a caller that has only the line, which is
+/// read back into its [`Event`]. A line that does not read still gets its `events` row but
+/// touches no Child's.
 pub fn insert(tx: &Transaction, id: &str, line: &str) -> rusqlite::Result<()> {
     let value = parse(line)?;
     let inserted = insert_row(tx, id, line, &value)?;
@@ -355,13 +351,11 @@ fn int(n: impl TryInto<i64>) -> Option<i64> {
     n.try_into().ok()
 }
 
-/// Applies one event to its Child's row, creating the row if this is the first event seen of it
-/// (a leftover event only closes a row that exists). `at` is the event's own time.
-/// An event with no `child_id` (an older line) touches no row; `recover-outcome` and a late
-/// `pr-merged`, which never have one, are the exceptions.
-///
-/// Every kind is named, and a Child's arm names every field, so a renamed field or a new kind
-/// fails to compile here rather than leaving a column empty.
+/// Applies one event to its Child's row, creating the row at the first event seen of it (a
+/// leftover event only closes a row that exists). An event with no `child_id` (an older line)
+/// touches no row, except `recover-outcome` and a late `pr-merged`, which never have one. Every
+/// kind is named, and a Child's arm names every field, so a renamed field or a new kind fails to
+/// compile here rather than leaving a column empty.
 fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Result<()> {
     match event {
         Event::ChildStarted {
@@ -420,7 +414,7 @@ fn update_children(tx: &Transaction, at: &str, event: &Event) -> rusqlite::Resul
             issue,
             started_at,
         } => {
-            // The state is left alone on a conflict: an end that arrived first must stay an end, and a
+            // A conflict leaves the state alone: an end that arrived first must stay an end, and a
             // value this record lacks never erases one an earlier event filled.
             tx.execute(
                 "INSERT INTO children (id, number, project, kind, slot, pin, spindrift_version,

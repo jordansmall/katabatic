@@ -27,7 +27,7 @@ pub struct Token(pub u64);
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Record {
     pub id: u64,
-    /// The Child's identity, minted before it started; absent in a record an earlier Katabatic wrote.
+    /// The Child's identity, minted before it started; absent in a record an earlier build wrote.
     #[serde(default)]
     pub child_id: Option<String>,
     pub project: String,
@@ -92,8 +92,8 @@ pub struct Crossing {
 
 /// `child::Claim`, which is not itself a Serde type.
 ///
-/// An issue claim serializes as `"issue":"<n>"` ahead of `at` and `record_id`, as it did when
-/// `issue` was a plain field: the previous build reads `issue` as a required String.
+/// An issue claim serializes as `"issue":"<n>"` ahead of `at` and `record_id`: the previous build
+/// reads `issue` as a required String.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClaimRecord {
     #[serde(flatten)]
@@ -258,9 +258,9 @@ impl Record {
     }
 
     /// The Child as it was released, with `pipe` as its report pipe, from the `crossing` taken out
-    /// of this record. The caller makes `pipe` from `Crossing::pipe_fd` with `OwnedFd::from_raw_fd`,
-    /// which is sound only once `Crossing::owned_by` this process and the descriptor was
-    /// inherited across its own exec; nothing here checks that.
+    /// of this record. The caller makes `pipe` from `Crossing::pipe_fd`, which is sound only once
+    /// `Crossing::owned_by` this process and the descriptor was inherited across its own exec;
+    /// nothing here checks that.
     pub fn released(&self, crossing: Crossing, pipe: OwnedFd) -> child::Released {
         child::Released {
             pid: self.launcher_pid,
@@ -384,15 +384,10 @@ fn is_inherited_pipe(fd: RawFd) -> bool {
 }
 
 /// The Children the program this one replaced, in this same process, handed over: every record
-/// whose crossing this process wrote, in id order, each with its report pipe made close-on-exec
-/// again. Each record is rewritten without its crossing, so the descriptor number it held is
-/// never taken for a pipe again. Fails on the first record it cannot supervise (its descriptor
-/// is not an inherited pipe, is another Child's, or cannot be made close-on-exec): that Child
-/// would run on unsupervised and uncounted. Its record keeps the crossing, so the next start
-/// without a Handoff finds it as a leftover.
-///
-/// The `bool` is whether the record had no identity and was given one here: that Child has no
-/// `children_v1` row yet.
+/// whose crossing this process wrote, in id order, with its report pipe close-on-exec again and
+/// its record rewritten without the crossing. Fails on the first Child it cannot supervise,
+/// whose record keeps the crossing so the next start without a Handoff finds it as a leftover.
+/// The `bool` is whether the record got its identity here, so has no `children_v1` row yet.
 pub fn take_crossed(state_root: &Path) -> io::Result<Vec<(Record, child::Released, bool)>> {
     let Some(token) = own_token() else {
         return Ok(Vec::new());
@@ -463,7 +458,7 @@ pub enum Leftover {
     Ended,
 }
 
-/// A live launcher that has been sent SIGTERM and not yet SIGINT.
+/// A leftover launcher being waited for; `aborted` once no SIGINT is still to be sent.
 struct Draining {
     file: PathBuf,
     record: Record,
@@ -497,12 +492,10 @@ fn drain_taken(_record: &Record, termed_at: Instant) -> bool {
 }
 
 /// Deal with the Children an earlier Katabatic left records of, before this one starts anything.
-/// A launcher that is gone loses its record, never a signal. One still alive gets the two stop
-/// requests a launcher counts, SIGTERM at once and SIGINT once it has taken the SIGTERM or
-/// `TAKE_BOUND` has passed, and is waited for, up to `wait`, with its record kept if it outlasts
-/// that. The wait runs past `wait` only for a SIGINT still to be sent. Reports each step in the
-/// order it happens, and returns the launchers still alive when it ends, with the file each record
-/// was read from, in id order.
+/// A launcher that is gone loses its record, never a signal. A live one gets SIGTERM at once and
+/// SIGINT once it has taken the SIGTERM or `TAKE_BOUND` has passed, then is waited for up to
+/// `wait`, or longer only for a SIGINT still to be sent. Reports each step as it happens, and
+/// returns the launchers still alive, each with the file its record was read from, in id order.
 pub fn settle_leftovers(
     state_root: &Path,
     wait: Duration,
@@ -826,7 +819,7 @@ mod tests {
         assert!(after.waiting);
     }
 
-    /// The previous build reads `issue` as a required String, so an issue claim keeps this exact shape.
+    /// The previous build reads `issue` as a required String, so this shape must not change.
     const ISSUE_CLAIM_JSON: &str = r#"{"issue":"187","at":{"secs_since_epoch":1700000050,"nanos_since_epoch":7},"record_id":"r-1"}"#;
 
     #[test]

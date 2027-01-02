@@ -33,7 +33,7 @@ pub enum Unavailable {
     Unopenable(String),
     /// Opened, but a read failed.
     Unreadable(String),
-    /// Opened, but without the published `_v1` views: not set up yet, or from a build without them.
+    /// Opened, but without the published views: not set up yet, or from a build without them.
     NoViews,
 }
 
@@ -192,7 +192,7 @@ pub struct Child {
     pub settle_reason: Option<String>,
     pub issue: Option<String>,
     pub pr_url: Option<String>,
-    /// A late `pr-merged` for its Project and issue came after it ended. Only the read model sets it.
+    /// A `pr-merged` for its Project and issue came after it ended. Only the read model sets it.
     pub merged_later: bool,
     pub child_log: Option<String>,
     /// The `at` of the newest event of this Child that names the Child log.
@@ -309,7 +309,6 @@ pub enum Reading {
 }
 
 impl Reading {
-    /// Reads `line`, parsing it once.
     fn of(line: String) -> Reading {
         let Ok(value) = serde_json::from_str::<Value>(&line) else {
             return Reading::NotJson { line };
@@ -410,17 +409,11 @@ pub struct ReadModel {
     db: Connection,
 }
 
-/// Opens the Events database of `state_root` for reading.
-///
-/// Opening a WAL database read-only creates `-wal` and `-shm` when no writer holds them, which
-/// would write under the State root. So with no `-wal` there is no live writer, and the file is
-/// opened `immutable`, which touches nothing. With one, the open is `readonly_shm`: it reads the
-/// writer's committed rows, WAL included, through the writer's `-shm` without writing it (a plain
-/// read-only open updates the read marks in it). A `-wal` with no `-shm` (a crash) fails to open
-/// and is reported unavailable rather than creating one.
-///
-/// A writer starting between the `-wal` check and the read can still change an `immutable` file
-/// under it; that window is not closed.
+/// Opens the Events database of `state_root` without writing under it. A plain read-only open of
+/// a WAL database creates `-wal` and `-shm` when no writer holds them. So with no `-wal` the file
+/// is opened `immutable`, and with one `readonly_shm`, which reads the writer's `-shm` without
+/// updating it and fails when a crash left no `-shm`. A writer that starts between the `-wal`
+/// check and the read can still change an `immutable` file; that window is not closed.
 pub fn open(state_root: &Path) -> Result<ReadModel, Unavailable> {
     let path = state_root.join(FILE_NAME);
     if !path.exists() {
@@ -534,17 +527,11 @@ fn reconciled_end() -> String {
     )
 }
 
-/// Every column `child_of` reads, in its order, of a Child `c` of `children_v2` as `reconciled`,
-/// with what `children_v2` alone cannot say:
-///
-/// - The writer closes a row on any leftover event, an ask to stop included; but the Child may
-///   still be running after that ask, so only `leftover-child-gone` and `leftover-child-ended`
-///   end it, at the first of them. With neither the row reads as running again. Old events are
-///   removed apart from the row, so with no leftover event left the row stands.
-/// - `settle_reason` is the `settleReason` of the newest `child-ended`; no column holds it.
-///
-/// Each of these is read per row by `events_child_id`, and only for a row that needs it, so the
-/// work follows the rows a query returns and not the events there are.
+/// Every column `child_of` reads, in its order, of a Child `c` of `children_v2`. The writer
+/// closes a row on any leftover event, but a Child asked to stop may still run, so only the first
+/// `leftover-child-gone` or `leftover-child-ended` ends it, and with neither the row reads as
+/// running. Once the prune has removed every leftover event the row stands. The subqueries run
+/// per row, by `events_child_id`, only for a row that needs them.
 fn reconciled_columns() -> String {
     let (state, ended_at) = (reconciled_state(), reconciled_end());
     let child_ended = kind!(ChildEnded);
@@ -633,13 +620,10 @@ fn child_sql() -> String {
     )
 }
 
-/// The ended Children no leftover event closed, newest ended first, ties by identity: the writer
-/// files UTC RFC 3339 times, which sort as text. Their end is the row's own `ended_at`, so
-/// `children_ended` is in this order, no sort is needed and a reader that stops early reads no
-/// further.
-///
-/// With `after`, only those that come after the Child `?2` ended at `?1` in that order: the key
-/// condition lets the index be entered at that key and not read from the top.
+/// The ended Children no leftover event closed, newest ended first, ties by identity. The writer
+/// files UTC RFC 3339 times, which sort as text, so `children_ended` is already in this order
+/// and a reader that stops early reads no further. With `after`, only those past the Child `?2`
+/// that ended at `?1`; the key condition enters the index there, not at the top.
 fn history_sql(after: bool) -> String {
     let (columns, ended) = (reconciled_columns(), ended_child());
     let seek = if after {
@@ -661,12 +645,10 @@ fn history_cursor_sql() -> String {
 }
 
 /// The ended Children a leftover event closed, in the order of `history_sql` by their reconciled
-/// end, which can come well after the row's `ended_at` (a first ask to stop closes the row).
-/// Read whole, by `children_leftover` (`state || ''` keeps the planner off `children_ended`,
-/// whose rows are every ended Child); `history` merges the two. The set is read on every page and
-/// refresh, with `GONE_AT` and `ASKED` run per row, so a page's cost holds at any depth only
-/// while these stay few: they are Children left running across a driver restart, and the prune
-/// removes them as it does any ended Child.
+/// end, which can come well after the row's `ended_at`. `state || ''` keeps the planner off
+/// `children_ended`, whose rows are every ended Child. `history` reads the whole set on every
+/// page, with `GONE_AT` and `ASKED` run per row, so a page stays cheap only while these are few:
+/// Children left running across a driver restart, which the prune removes like any other.
 fn history_leftovers_sql() -> String {
     let (columns, end) = (reconciled_columns(), reconciled_end());
     format!(
@@ -715,13 +697,9 @@ fn running_sql() -> String {
 }
 
 /// The Children of a Project and number that read as running, newest first: a running row, or
-/// one closed only by a leftover ask to stop, which `reconciled_columns` reads as running again.
-///
-/// The running rows are found by state and Project, whose rows are the few running ones, with
-/// the number tested after (`+ 0` keeps the planner off `children_project_number`, whose rows
-/// are every run's Child of that number). A closed one is found among the rows a leftover event
-/// closed, by `children_leftover`, and read per row of it: cheap columns first, the events only
-/// for a row `ended_by` leaves.
+/// one closed only by a leftover ask to stop. `+ 0` keeps the planner off
+/// `children_project_number`, whose rows are every run's Child of that number, so the running
+/// rows are found by state and Project. The closed ones are found by `children_leftover`.
 fn leftovers_sql() -> String {
     let columns = reconciled_columns();
     format!(
@@ -737,14 +715,9 @@ fn leftovers_sql() -> String {
 }
 
 /// The Project, start, reconciled state and reconciled end of each Child that can touch the
-/// window that begins at `?1`: one that reads as running, or one that reads as ended at or after
-/// `?1`. Three ways to those, none of them a walk of every Child:
-///
-/// - the running rows, by `children_state_project`;
-/// - the rows whose own `ended_at` is in the window, by `children_ended`;
-/// - the rows a leftover event closed before the window, by `children_leftover`: the Child may
-///   still read as running (only asked to stop), or its `leftover-child-gone` may fall in the
-///   window though the row was closed earlier.
+/// window that begins at `?1`, by three indexed reads: the running rows, the rows whose own
+/// `ended_at` is in the window, and the rows a leftover event closed before it. One of those may
+/// still read as running, or its `leftover-child-gone` may fall in the window.
 fn spans_sql() -> String {
     let (state, ended_at) = (reconciled_state(), reconciled_end());
     let select = format!(
@@ -826,7 +799,7 @@ static REQUEST_ANSWER_SQL: LazyLock<String> = LazyLock::new(|| {
     )
 });
 
-/// The pause events of a Project and the Requests to it that a Child's history shows.
+/// The pause events of a Project and the Requests to it that its History shows.
 static PROJECT_EVENTS_SQL: LazyLock<String> = LazyLock::new(|| {
     format!(
         "SELECT at, event, id FROM (
@@ -957,7 +930,7 @@ fn unreadable(error: rusqlite::Error) -> Unavailable {
 }
 
 impl ReadModel {
-    /// The rows older than `before` (all of them, for none) as id, day and reading, newest first, read
+    /// The rows older than `before` (all, for none) as id, day and reading, newest first, read
     /// lazily: each goes to `take`, and the scan stops once it returns true.
     fn recent(
         &self,
@@ -990,13 +963,9 @@ impl ReadModel {
     }
 
     /// One page of the Events feed: up to `size` rows `asked` keeps, older than `before`, newest
-    /// first, and whether an older page exists. `size` must be at least one: a page of no rows has
-    /// no last row to page on from, so it never names an older page.
-    ///
-    /// With `through`, the page instead runs down to and including that event whatever `size` is,
-    /// held to `MAX_FEED_DEPTH` rows kept (`capped` says it was). One that names no event runs the
-    /// page to that depth; one not older than `before` is no `through`. Its shape is the caller's
-    /// to check.
+    /// first. `size` must be at least one, since an empty page has no last row to name an older
+    /// page by. With `through`, the page instead runs down to and including that event, held to
+    /// `MAX_FEED_DEPTH` rows kept.
     pub fn feed<'a>(
         &self,
         asked: FeedFilter<'a>,
@@ -1010,8 +979,8 @@ impl ReadModel {
             Some(id) => self.has_event(id)?.then_some(id),
             None => None,
         };
-        // A `through` that names no event still reads deep: the rows past a pruned one are gone as
-        // well. One not older than the cursor has nothing to run down to, so the page keeps its size.
+        // A `through` naming no event still reads deep: the rows past a pruned one are gone too.
+        // One not older than the cursor has nothing to run down to, so the page keeps its size.
         let mut stop = None;
         let mut limit = size;
         let mut deep = false;
@@ -1135,7 +1104,6 @@ impl ReadModel {
         Ok(row.map_or(RequestAnswer::Pending, |(at, line)| answered(at, &line)))
     }
 
-    /// Whether an event row has the identity `id`.
     pub fn has_event(&self, id: &str) -> Result<bool, Unavailable> {
         self.any_event("SELECT 1 FROM events_v1 WHERE id = ?1", id)
     }
@@ -1244,24 +1212,11 @@ impl ReadModel {
             .or_else(|| child.started.clone()))
     }
 
-    /// The Children that have ended and `filter` keeps, newest ended first, `size` of them from
-    /// just past the Child `before` (from the newest, for none or one History does not show); and
-    /// the Projects of every ended Child, sorted, before the filter narrowed them. Children that
-    /// ended at the same moment keep start order (the identity is a UUIDv7, so it sorts by start).
-    /// When more follow the page, `older` is the identity of its last Child.
-    ///
-    /// With `through`, the page instead runs down to and including that Child whatever `size` is,
-    /// held to `MAX_HISTORY_DEPTH` Children. One that names no Child History shows (no row, or a
-    /// running Child) runs the page to that depth with no Child to stop at. One that ended later
-    /// than every Child the page would show is dropped, for a page of `size`.
-    ///
-    /// `filter` runs here rather than in the query because a Child's result is read from its
-    /// typed facts, and the page counts the Children kept. Rows are read only as far as that
-    /// takes, one more than the page to learn whether an older one exists. Only the Child `open`
-    /// names has its Child log's time looked up; it is the one whose log shows.
-    ///
-    /// For one Project, unless failures only, `events` holds its Requests and pauses within the
-    /// span of the page: up to `size` of them, or `MAX_HISTORY_DEPTH` with a `through`.
+    /// One page of History: up to `size` ended Children `filter` keeps, newest ended first, from
+    /// just past the Child `before`. With `through`, the page instead runs down to and including
+    /// that Child, held to `MAX_HISTORY_DEPTH`; one that ended later than the whole page is
+    /// dropped. `filter` runs here, not in the query, because a Child's result is read from its
+    /// typed facts. Only the Child `open` names has its Child log's time looked up.
     pub fn history(
         &self,
         filter: HistoryFilter<'_>,
@@ -1399,16 +1354,10 @@ impl ReadModel {
         })
     }
 
-    /// The Requests and pauses of `project`, newest first, from the finish of the page's oldest
-    /// Child (`from`, given when older ones follow) to the finish of the Child the page follows
-    /// (`until`, given when it follows one). At most `cap` of them (`history` passes the depth
-    /// cap for a `through` page), so a Project with many Requests does not read them all.
-    ///
-    /// A Request names its Project by the rule of `request_project`.
-    ///
-    /// At a page break, an event at exactly the finish of the page's oldest Child shows here
-    /// (`at >= from`), while other Children that finished at that moment may follow on the next
-    /// page (`at < until`): the event is not repeated there, but sits above them.
+    /// The Requests and pauses of `project`, newest first, at most `cap`, from the end of the
+    /// page's oldest Child (`from`, given when older ones follow) to the end of the Child the page
+    /// follows (`until`). An event at exactly `from` shows on this page and not the next, above
+    /// any Children that ended at that moment and fell to the next page.
     fn project_events(
         &self,
         project: &str,

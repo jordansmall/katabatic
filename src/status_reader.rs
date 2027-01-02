@@ -1,9 +1,8 @@
 //! The reading of the status file. The Dashboard reads it strictly through `read`: a file that
 //! carries another marker or lacks a field it needs is shown raw, with why. The status command's
 //! human form and Apply's wait read it through `tolerant` and `read_tolerant`, which take any
-//! marker and read each field they show on its own. Both name only the fields they show and
-//! ignore the rest, so a writer that adds a field does not break them; neither uses the
-//! writer's types (only the file's name), so the file stays the only contract between them.
+//! marker and read each field on its own. Both ignore fields they do not show, and neither uses
+//! the writer's types (only the file's name), so the file stays the only contract between them.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -105,7 +104,7 @@ pub struct Replacement {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Pool {
-    /// Always `Some` once decoded: required, as it was before the commands read it.
+    /// `read` requires it; only `tolerant` can leave it `None`.
     #[serde(deserialize_with = "present")]
     pub size: Option<u64>,
     #[serde(default)]
@@ -126,7 +125,7 @@ pub struct StartingTurn {
 
 #[derive(Debug, Deserialize)]
 pub struct Slot {
-    /// Always `Some` once decoded: required, as it was before the commands read it.
+    /// `read` requires it; only `tolerant` can leave it `None`.
     #[serde(deserialize_with = "present")]
     pub slot: Option<u64>,
     #[serde(default)]
@@ -420,8 +419,7 @@ impl<'de> Deserialize<'de> for Origin {
     }
 }
 
-/// A field the Dashboard never read: one of the wrong type reads as absent rather than turning
-/// the whole file into a raw view.
+/// A field of the wrong type reads as absent rather than turning the whole file into a raw view.
 fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
     deserializer: D,
 ) -> Result<T, D::Error> {
@@ -429,8 +427,7 @@ fn lenient<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
     Ok(T::deserialize(value).unwrap_or_default())
 }
 
-/// A field that must be there and of the right type, as the Dashboard has always required, but
-/// that the commands read as optional.
+/// A field whose wrong type fails `read`, typed `Option` because `tolerant` may find it absent.
 fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Option<T>, D::Error> {
@@ -439,7 +436,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: Deserialize<'de>>(
 
 #[derive(Debug, Deserialize)]
 pub struct OlderBuildChild {
-    /// Always `Some` once decoded: required, as it was before the commands read it.
+    /// `read` requires it; only `tolerant` can leave it `None`.
     #[serde(deserialize_with = "present")]
     pub child: Option<u64>,
     #[serde(default, deserialize_with = "lenient")]
@@ -580,9 +577,8 @@ pub fn read_tolerant_or_why(state_root: &Path) -> Result<Status, Unread> {
 
 /// Reads a status document field by field, never refusing it: another marker reads, and a field
 /// that is missing or of the wrong type is absent (`None`, false, empty) while the rest still
-/// reads. A Project with no text `name` is named `?`, as the status command has always shown it.
-/// A Leftover with no integer `slot` is left out, and a Slot or Child entry that is not an
-/// object reads as one with every field absent.
+/// reads. A Project with no text `name` is named `?`. A Leftover with no integer `slot` is left
+/// out, and a Slot or Child entry that is not an object reads as one with every field absent.
 pub fn tolerant(document: &Value) -> Status {
     let katabatic = document.get("katabatic").unwrap_or(&Value::Null);
     let pool = document.get("pool").unwrap_or(&Value::Null);

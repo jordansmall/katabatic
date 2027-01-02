@@ -78,9 +78,9 @@ pub struct Run {
     pub args: Vec<String>,
     /// A limit too large for `Instant` to represent (e.g. `Duration::MAX`) means no limit.
     pub time_limit: Duration,
-    /// File name in the state directory that receives the launcher's stdout and stderr; discarded when `None`.
+    /// File in the state directory for the launcher's stdout and stderr; discarded when `None`.
     pub output: Option<String>,
-    /// Non-secret variables Katabatic sets for this run: after the host's extra variables, before credentials.
+    /// Non-secret variables for this run, which override extra variables and credentials.
     pub env: BTreeMap<String, String>,
     /// Write end of a pipe the caller made (see `report_pipe`). The launcher gets it as
     /// `REPORT_FD`, named in `SPINDRIFT_REPORT_FD`. Start consumes it, so the caller's
@@ -160,9 +160,9 @@ impl Signaller {
         released
     }
 
-    /// Signals the launcher itself, not its process group (the time limit's kill
-    /// is the one that takes the group). Whether it was delivered: `false` once
-    /// the launcher has been reaped, so a reused pid is never signalled.
+    /// Signals the launcher itself, not its process group. Whether it was
+    /// delivered: `false` once the launcher has been reaped, so a reused pid is
+    /// never signalled.
     pub fn signal(&self, signal: i32) -> bool {
         self.signal_then(signal, || {})
     }
@@ -213,8 +213,7 @@ impl Signaller {
     }
 }
 
-/// Whether the unreaped child `pid` has already exited. WNOWAIT leaves it for the waiter's
-/// `try_wait`.
+/// Whether the unreaped child `pid` has already exited. WNOWAIT leaves it for the waiter to reap.
 fn has_exited(pid: u32) -> bool {
     // SAFETY: an all-zero siginfo_t is a valid out-parameter for waitid.
     let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
@@ -335,7 +334,6 @@ pub(crate) fn start_with(
         .env_clear()
         .envs(&env)
         .stdin(Stdio::null())
-        // Launcher output is discarded unless the run names a file to capture it in.
         .stdout(stdout)
         .stderr(stderr)
         // Own process group, so a timeout can end the launcher's descendants too.
@@ -462,10 +460,9 @@ fn reap(pid: u32, block: bool) -> io::Result<Option<ExitStatus>> {
 }
 
 /// Waits for the launcher to exit, or kills its whole process group once
-/// `limit` has passed. Polls rather than waiting on a second thread
-/// so the group is only signalled while the leader is still unreaped: its
-/// pid, and so the group id, cannot have been reused. `pid` is cleared under
-/// its lock in the same step that reaps, so a `Signaller` never sees a reaped pid.
+/// `limit` has passed. Polls so the group is only signalled while the leader
+/// is unreaped and its pid cannot have been reused. The step that reaps also
+/// clears `pid` under its lock, so a `Signaller` never sees a reaped pid.
 fn wait_until(id: u32, limit: Duration, pid: &Pid) -> io::Result<Waited> {
     // `None`: the limit is too far off to represent (e.g. Duration::MAX), so never time out.
     let deadline = Instant::now().checked_add(limit);
@@ -664,8 +661,8 @@ pub fn read_credentials(host: &Host, project: &Project) -> Credentials {
 }
 
 /// Debug builds only: stands in for a slow secret command. When `KATABATIC_TEST_CREDENTIAL_GATE`
-/// names a directory, the read touches `<dir>/<project>.reading`, then waits while `<dir>/<project>`
-/// exists.
+/// names a directory, the read touches `<dir>/<project>.reading`, then waits while
+/// `<dir>/<project>` exists.
 #[cfg(debug_assertions)]
 fn wait_at_test_gate(project: &str) {
     // The name comes from config; keep the gate files inside the gate directory.
@@ -682,14 +679,10 @@ fn wait_at_test_gate(project: &str) {
     }
 }
 
-/// The Project's declared credentials (required rules and optional names), from
-/// Secrets files read afresh now.
-/// Every alternative of a rule that a file supplies is passed on, not only the
-/// first, so a launcher can use whichever it prefers.
-/// Names a file holds that the Project declares in neither are dropped. A
-/// missing or failing optional name never holds. Every configured file is
-/// checked even when nothing is declared, so a bad file holds the Project
-/// before it ever needs a name from it.
+/// Passes on every alternative of a rule that a file supplies, so a launcher can
+/// use whichever it prefers. A missing or failing optional name never holds.
+/// Every configured file is checked even when nothing is declared, so a bad file
+/// holds the Project before it needs a name from it.
 fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String>, Hold> {
     let mut files = Vec::new();
     let mut load = |path: &Option<PathBuf>| -> (Secrets, PathBuf) {
@@ -705,7 +698,7 @@ fn credentials(host: &Host, project: &Project) -> Result<BTreeMap<String, String
     let host_wide = load(&host.secrets_file);
     let own = load(&project.secrets_file);
 
-    // A bad file makes the Hold certain, so a command run now would only have its value thrown away.
+    // A bad file makes the Hold certain, so a command's value would only be thrown away.
     let held_by_file = !files.is_empty();
     // Filled when the first command is about to run; `None` inside means the base failed.
     let mut command_env: Option<Option<BTreeMap<String, String>>> = None;
@@ -876,8 +869,7 @@ struct Stamp {
 
 /// Creates the state directory on first need and stamps it. A directory that
 /// already exists is left alone, stamp or not: an unstamped existing directory
-/// is how lost history stays distinguishable from a fresh start. Returns the
-/// directory and what was found or done.
+/// is how lost history stays distinguishable from a fresh start.
 pub fn ensure_state_dir(state_root: &Path, name: &str) -> io::Result<(PathBuf, StateDirectory)> {
     let dir = state_root::project_dir(state_root, name);
     fs::create_dir_all(dir.parent().expect("a state directory has a parent"))?;
@@ -923,10 +915,9 @@ fn read_stamp(dir: &Path) -> StateDirectory {
 
 /// A pipe for a launcher's report records: the read end for the caller, the
 /// write end for `Run.report_pipe`. Both are close-on-exec.
-// macOS cannot create a pipe and mark it close-on-exec in one step, so a launcher
-// started on another thread in between can inherit the write end, and the Child's
-// pipe would not close while that launcher lives. std takes the same risk for every
-// pipe it makes there, so launcher starts are not serialised against it.
+// macOS cannot make a pipe close-on-exec in one step, so a launcher started on
+// another thread in between can inherit the write end and hold the Child's pipe
+// open. std takes that risk for every pipe it makes there, so starts are not serialised.
 pub fn report_pipe() -> io::Result<(File, OwnedFd)> {
     let (read, write) = io::pipe()?;
     Ok((File::from(OwnedFd::from(read)), OwnedFd::from(write)))
@@ -967,7 +958,7 @@ mod tests {
     fn has_exited_sees_an_exited_child_without_reaping_it() {
         let mut child = Command::new("sh").args(["-c", "exit 3"]).spawn().unwrap();
         assert!(wait_until(|| has_exited(child.id())));
-        // Still unreaped, so the waiter's `try_wait` gets the status WNOWAIT left behind.
+        // WNOWAIT left the status behind for whoever reaps.
         let status = child.try_wait().unwrap().expect("status was left unreaped");
         assert_eq!(status.code(), Some(3));
     }

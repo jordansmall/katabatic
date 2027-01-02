@@ -1,6 +1,6 @@
-//! Pauses: a file in a Project's state directory, written and removed by the commands directly and
-//! read by whatever needs to know whether the Project is Paused. Not a Request: nothing takes it up.
-//! The format is internal; this module is the contract.
+//! Pauses: a file in a Project's state directory that the commands and the Dashboard write and
+//! remove directly, read by whatever needs to know whether the Project is Paused. It is not a
+//! Request: nothing takes it up. The format is internal; this module is the contract.
 
 use std::fmt;
 use std::fs;
@@ -192,9 +192,8 @@ pub fn resume(state_root: &Path, description: &Description, name: &str) -> Resul
     })
 }
 
-/// A length of time as `<n>s`, `<n>m`, `<n>h` or `<n>d`, or a bare number of seconds. Nothing in
-/// the codebase parses durations from text, and a pause is hours to days, so the suffix form
-/// keeps `pause demo 2h` readable. Zero is no length at all.
+/// A length of time as `<n>s`, `<n>m`, `<n>h` or `<n>d`, or a bare number of seconds. Zero is no
+/// length at all.
 pub fn parse_length(text: &str) -> Option<Duration> {
     let (digits, unit) = match text.char_indices().last()? {
         (at, 's') => (&text[..at], 1),

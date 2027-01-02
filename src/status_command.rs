@@ -42,7 +42,6 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-/// The status file of `state_root`, parsed.
 pub fn read(state_root: &Path) -> Result<Value, Error> {
     let path = status::path(state_root);
     let shown = path.display().to_string();
@@ -125,7 +124,7 @@ fn or_unknown(text: &str) -> &str {
 
 /// One hold, by the cause the reader names. A cause this command does not know is shown by its
 /// name and remaining fields (`key value`, the value as JSON) rather than dropped; the known
-/// causes that carry fields show them the same way, in key order, as the line has always read.
+/// causes that carry fields show them the same way, in key order.
 fn held(cause: &HoldCause) -> String {
     match cause {
         HoldCause::Credentials { need, files } => {

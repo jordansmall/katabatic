@@ -38,7 +38,7 @@ pub enum Started {
 pub trait Errand {
     /// What the Errand sends to whoever started it.
     type Message: Send + 'static;
-    /// The kind in the kept log's name (see [`state_root::log_name`]) and the Errand's in-flight set.
+    /// The kind in the kept log's name ([`state_root::log_name`]) and in the in-flight set's key.
     const LOG: &'static str;
     const REPLACEMENT: Replacement;
     fn args(&self) -> Vec<String>;
@@ -186,7 +186,7 @@ impl Errands {
                     }
                     Read::Nothing => {}
                     Read::Answer(message) => {
-                        // Before the send, so a core that starts again on an Answer is never refused.
+                        // Before the send, so a core starting again on an Answer is never refused.
                         drop(in_flight);
                         let _ = messages.send(message);
                         return;

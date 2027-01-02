@@ -1,7 +1,7 @@
-//! Builds the Dashboard's front end: type-checks the TypeScript app, bundles it with Preact into
-//! one file, and writes it and the stylesheet gzipped under content-hashed names, plus
-//! `assets.rs` for the Dashboard to include. Preact is the only code taken from outside this
-//! repository, and it comes from `KATABATIC_PREACT`, never from a package registry.
+//! Builds the Dashboard's front end: type-checks the TypeScript app, bundles it with Preact, and
+//! writes the bundles and the stylesheet gzipped under content-hashed names, plus `assets.rs`
+//! for the Dashboard to include. Preact is the only code taken from outside this repository, and
+//! it comes from `KATABATIC_PREACT`, never from a package registry.
 
 use std::env;
 use std::fs;
@@ -105,7 +105,7 @@ fn preact_root() -> PathBuf {
     fs::canonicalize(root).expect("KATABATIC_PREACT")
 }
 
-/// `paths` carries Preact's location, since TypeScript 7 no longer has `baseUrl` to resolve it from.
+/// `paths` carries Preact's location, since TypeScript 7 has no `baseUrl` to resolve it from.
 fn type_check(out: &Path, app: &Path, preact: &Path) {
     let (app, preact) = (app.display(), preact.display());
     let config = serde_json::json!({

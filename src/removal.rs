@@ -16,8 +16,7 @@ pub struct Removal {
     /// Events older than this are removed from the Events database, by the events Writer when a UTC
     /// day turns over. `run` leaves the database alone.
     pub events: Option<Duration>,
-    /// Children that ended longer ago are removed from the Events database, by the events Writer
-    /// when a UTC day turns over.
+    /// Children that ended longer ago are removed the same way.
     pub children: Option<Duration>,
     /// The Projects whose directories under `projects/` may be cleared of logs.
     pub projects: Vec<String>,

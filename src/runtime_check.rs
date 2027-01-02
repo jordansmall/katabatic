@@ -14,7 +14,7 @@ pub const DEFAULT_TIME_LIMIT: Duration = Duration::from_secs(2 * 60);
 
 /// Asks the Project's launcher to run `doctor --runtime-only`, with `--require-cgroup-delegation`
 /// when `require_delegation`. Started uncredentialed with no Nix on its `PATH`, so a Project whose
-/// Secrets file is missing is still checked. A replacement waits for it.
+/// Secrets file is missing is still checked.
 pub struct CheckRuntime {
     pub require_delegation: bool,
 }
@@ -74,8 +74,7 @@ pub struct RuntimeChecked {
     pub result: Outcome,
 }
 
-/// Every variant but `Passed` is a failed check: `Failed`, `TimedOut` and `NoResult` all count
-/// as failure.
+/// Every variant but `Passed` counts as a failed check.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Outcome {
     Passed,

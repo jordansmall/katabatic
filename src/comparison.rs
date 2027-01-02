@@ -119,7 +119,7 @@ pub struct Comparison {
 }
 
 /// Compares the builds at `old` and `new`, each a directory holding `description.json`. With no
-/// `old` there is no earlier build: it reads as an empty description, so everything in `new` is new.
+/// `old`, it reads as an empty description, so everything in `new` is new.
 pub fn compare(old: Option<&Path>, new: &Path) -> Result<Comparison, Error> {
     let earlier_build = old.is_some();
     let old = match old {

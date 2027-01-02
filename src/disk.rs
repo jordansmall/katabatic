@@ -21,7 +21,6 @@ const KATABATIC_PREFIX: &str = "katabatic-";
 
 #[derive(Debug)]
 pub enum Error {
-    /// There is no State root at this path.
     Missing(PathBuf),
     Read(PathBuf, io::Error),
 }
@@ -118,7 +117,6 @@ fn measure(description: &Description, state_root: &Path) -> Result<Report, Error
     })
 }
 
-/// The machine-readable report.
 pub fn machine(description: &Description, state_root: &Path) -> Result<String, Error> {
     let mut text = serde_json::to_string_pretty(&measure(description, state_root)?)
         .expect("names and integers always serialize");

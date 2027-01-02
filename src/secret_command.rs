@@ -6,8 +6,8 @@ use std::process::{Child, ChildStdout, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
-/// Absolute because the command's search path holds only Katabatic's own
-/// programs, so a bare `sh` would not resolve; the Nix build bakes in its own.
+/// Absolute because the command's search path holds only the directories the
+/// description names, so a bare `sh` may not resolve; the Nix build bakes in its own.
 const SHELL: &str = match option_env!("KATABATIC_SH") {
     Some(sh) => sh,
     None => "/bin/sh",
