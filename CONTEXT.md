@@ -26,7 +26,8 @@ _Avoid_: Consumer, managed Consumer, tenant, repo, spindrift flake (reads as
 spindrift's own flake), Jira project (a Tracker scope), per-Driver Project.
 
 **Pin**:
-The commit of a Project's Consumer flake that Katabatic's lock file records.
+The commit of a Project's Consumer flake that the Configuration flake's lock
+file records.
 A Project runs at its Pin and nowhere else. Only the operator moves it, by
 updating the lock file; Katabatic never follows a Consumer flake by itself.
 _Avoid_: tip, revision (spindrift's stamp on a harness), version.
@@ -243,8 +244,9 @@ one).
 **Events database**:
 The one SQLite database on the host, `katabatic.db` at the State root, in
 which Katabatic records every event it writes. Readers use its `events_v1`,
-`children_v1` and `children_v2` views only; the tables beneath are internal. The old Events files
-are retired: Katabatic neither writes, reads nor removes them.
+`children_v1` and `children_v2` views only; the tables beneath are internal.
+Katabatic does not write, read or remove the Events files that earlier
+versions kept.
 _Avoid_: event log, history database.
 
 **Read model**:
@@ -281,8 +283,8 @@ _Avoid_: command (the verb that writes it), action (the Dashboard's word for
 its button), order, signal.
 
 **Dashboard**:
-A view of Katabatic across every managed Consumer: the Slots and who holds
-each, the state of each Consumer's work, the recent history, and each
+A view of Katabatic across every Project: the Slots and who holds
+each, the state of each Project's work, the recent history, and each
 Child's logs. It reads only Published surfaces and, when actions are turned
 on, may make Requests and pause or resume a Project exactly as Katabatic's
 commands do. It never schedules anything itself, and it reaches Katabatic
@@ -300,9 +302,9 @@ open.
 _Avoid_: home page, overview, front page.
 
 **Live view**:
-The part of the Dashboard every page shows and keeps current: how old the
-status file is, the Pool's Slots and who holds each, the Children running,
-every Project with its state, and the last 24 hours of Slot usage. It arrives
+The part of the Dashboard every page shows and keeps current: whether the
+status file could be read, the Pool's Slots and who holds each, the Children
+running, every Project with its state, and the last 24 hours of Slot usage. It arrives
 inside every page and is then asked for again about once a second while the
 page is visible. Not a Published surface.
 _Avoid_: snapshot, state, dashboard data, status.
