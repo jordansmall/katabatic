@@ -38,6 +38,7 @@ use crate::schedule::{
 };
 use crate::secrets::FileProblem;
 use crate::status;
+use crate::subject::Subject;
 use crate::sweep::{LateMergeSweep, Swept};
 
 /// What wakes the loop: everything arrives on one channel so the core sees one event at a time.
@@ -2306,7 +2307,7 @@ impl Edge {
                     .map(|child| Event::ChildClaimed {
                         child,
                         at,
-                        issue: issue.clone(),
+                        subject: Subject::Issue(issue.clone()),
                     })
                     .into_iter()
                     .collect()

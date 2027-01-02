@@ -13,6 +13,7 @@ use katabatic::schedule::{
     FOREIGN_CLAIM_CAUSE, ForeignClaim, InProgress, Kind, ProbeCause, ProbeFailure, ProjectConfig,
     Record, RuntimeCheckResult, SettleNote, Settled, Source, Timer,
 };
+use katabatic::subject::Subject;
 
 /// Representative facts of an end that counts as `ending`.
 fn end_as(ending: Ending) -> ChildEnd {
@@ -233,8 +234,9 @@ impl Edge {
 
     fn deliver(&mut self, event: Event) -> Vec<Action> {
         match &event {
-            Event::ChildClaimed { child, at, issue } => {
-                self.children.get_mut(child).unwrap().claimed = Some((*at, issue.clone()));
+            Event::ChildClaimed { child, at, subject } => {
+                self.children.get_mut(child).unwrap().claimed =
+                    Some((*at, subject.issue().unwrap().to_string()));
             }
             Event::ChildEnded { child, at } => {
                 self.children.get_mut(child).unwrap().ended = Some(*at);
@@ -501,7 +503,11 @@ impl Edge {
                 if let Some(child) = self.random_running(true) {
                     let issue = self.rng.issue();
                     let at = self.now;
-                    self.send(Event::ChildClaimed { child, at, issue });
+                    self.send(Event::ChildClaimed {
+                        child,
+                        at,
+                        subject: Subject::Issue(issue),
+                    });
                 }
             }
             _ => {

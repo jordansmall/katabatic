@@ -28,5 +28,6 @@ pub mod state_root;
 pub mod status;
 pub mod status_command;
 pub mod status_reader;
+pub mod subject;
 pub mod sweep;
 pub mod whole_file;
