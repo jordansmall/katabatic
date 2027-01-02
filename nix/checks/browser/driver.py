@@ -2591,8 +2591,12 @@ def test_closing_again_after_taking_a_close_back_restarts_it_from_where_the_reve
     page.wait_for_timeout(600)
     page.evaluate(f"document.querySelector('{toggle}').click()")
     page.wait_for_timeout(250)
-    at = page.evaluate("window.frames.length")
-    page.evaluate(f"document.querySelector('{toggle}').click()")
+    # The mark and the click share one in-page turn: a browser round trip between them lets frames of the reversal pass.
+    at = page.evaluate(f"""(() => {{
+      const at = window.frames.length;
+      document.querySelector('{toggle}').click();
+      return at;
+    }})()""")
     page.wait_for_timeout(3000)
     frames = page.evaluate("window.frames")
     heights = [f["height"] for f in frames]
