@@ -1607,8 +1607,9 @@ STYLE_GONE = "!document.querySelector('section[data-part=\"open-child\"]').hasAt
 
 
 def settled(page, expression, seconds=3):
-    """Polls a page expression until it is truthy. Not `wait_for_function`: it evaluates its expression as a
-    string, which the app's Content-Security-Policy refuses here (`unsafe-eval` is not an allowed source)."""
+    """Polls a page expression until it is truthy. Not `wait_for_function` with a string: it evaluates the string in
+    the page on every poll after the first, which the app's CSP refuses (`script-src` has no `unsafe-eval`). Its
+    arrow-function form works, but the driver waits one way, through here."""
     for _ in range(seconds * 20):
         if page.evaluate(expression):
             return
@@ -3129,13 +3130,15 @@ def test_loading_the_ledger_with_open_draws_the_logs_in_the_first_frame_without_
     expect(page.locator('section[data-part="running"] li section[data-part="open-child"] pre[data-log]')).to_contain_text(
         "first line"
     )
-    page.wait_for_function("window.__first_running !== undefined")
+    settled(page, "window.__first_running !== undefined")
     first = page.evaluate("window.__first_running")
     assert first is True, "the open log was not in the first frame of the running section"
     # Rounds are sequential, so the first round's Child ask, which must not happen, would come before the second Live
     # request; the 5 s refresh can only come in a later round, however slow the runner.
-    page.wait_for_function(
-        "() => performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/v0/live')).length >= 2"
+    settled(
+        page,
+        "performance.getEntriesByType('resource').filter((e) => e.name.includes('/api/v0/live')).length >= 2",
+        seconds=30,
     )
     second = [i for i, kind in enumerate(asked) if kind == "live"][1]
     assert "child" not in asked[:second], asked
@@ -3268,7 +3271,7 @@ def test_a_remembered_look_and_theme_are_on_the_root_element_at_the_first_frame(
     )
     refused = watch_for_refusals(page)
     page.goto(url + "/events")
-    page.wait_for_function("window.__first_frame !== undefined")
+    settled(page, "window.__first_frame !== undefined")
     seen = page.evaluate("window.__first_frame")
     assert seen == {"look": "gruvbox", "theme": "dark", "scheme": "dark"}, seen
     assert not refused, refused
@@ -4584,7 +4587,7 @@ def test_following_the_events_link_from_the_events_page_adds_no_history_entry(ha
     page.go_forward()
     page.wait_for_url(url + "/events")
     expect(rows).to_have_count(14)
-    page.wait_for_function("scrollY === 120")
+    settled(page, "scrollY === 120")
     assert page.evaluate("window.__marker") == "same document", "the page reloaded"
 
 
@@ -4910,7 +4913,7 @@ def test_the_look_links_on_an_address_with_no_page_stay_on_this_host(harness):
     # Choosing a look rewrites the address in place, on this host.
     page.locator("#app header details[data-part='look']").evaluate("el => el.open = true")
     page.get_by_role("link", name="Dracula", exact=True).click()
-    page.wait_for_function("location.search === ''")
+    settled(page, "location.search === ''")
     assert page.url == url + "//evil.example", page.url
 
 
