@@ -478,6 +478,12 @@ struct Build {
     dispatch_runs: Option<serde_json::Value>,
     /// The recover Child runs with this environment, in place of claiming and holding.
     recover: Option<serde_json::Value>,
+    /// The Security sources the probe reports due. Empty leaves the section out of the answer, as
+    /// a launcher that reports none does.
+    security_sources: Vec<&'static str>,
+    /// The security Child runs with this environment, in place of claiming the first source,
+    /// holding until `release`, and settling it.
+    security: Option<serde_json::Value>,
     /// The Project's name, in place of `demo`.
     project: &'static str,
     /// The Secrets file's contents and mode, in place of one without `DEMO_TOKEN` at 0600.
@@ -629,6 +635,8 @@ impl Default for Build {
             dispatch: None,
             dispatch_runs: None,
             recover: None,
+            security_sources: Vec::new(),
+            security: None,
             project: "demo",
             secrets: None,
             secrets_path: SecretsPath::File,
@@ -749,8 +757,20 @@ impl Build {
         }
 
         let demand = format!(
-            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":{}}}}},"error":null}}"#,
-            self.work_demand, self.research_demand, self.recover_demand
+            r#"{{"v":1,"kinds":{{"work":{{"ready":{}}},"research":{{"ready":{}}},"recover":{{"ready":{}}}{}}},"error":null}}"#,
+            self.work_demand,
+            self.research_demand,
+            self.recover_demand,
+            if self.security_sources.is_empty() {
+                String::new()
+            } else {
+                let sources: Vec<_> = self
+                    .security_sources
+                    .iter()
+                    .map(|name| json!({ "name": name, "due": true }))
+                    .collect();
+                format!(r#","security":{}"#, json!(sources))
+            }
         );
         let recover_claim = r#"{"v":1,"event":"box","issue":"1","phase":"recover"}"#;
         let claim =
@@ -802,6 +822,18 @@ impl Build {
                 "STAND_IN_HANG": "1",
             })
         });
+        let security_claim = format!(
+            r#"{{"v":1,"event":"box","chore":"{}","key_kind":"security","phase":"initial"}}"#,
+            self.security_sources.first().copied().unwrap_or("osv")
+        );
+        let security_settled = security_claim.replace(r#""event":"box""#, r#""event":"settled""#);
+        let security = self.security.as_ref().map(at_root).unwrap_or_else(|| {
+            json!({
+                "STAND_IN_REPORT": format!("{security_claim}\n"),
+                "STAND_IN_WAIT_FOR": root.join("release"),
+                "STAND_IN_REPORT_AFTER": format!("{}\n", security_settled.replace(r#""phase":"initial""#, r#""state":"complete""#)),
+            })
+        });
         let (demand_runs, dispatch) = if self.claim_during_probe {
             let taken = demand.replace(r#""work":{"ready":1}"#, r#""work":{"ready":0}"#);
             (
@@ -848,6 +880,7 @@ impl Build {
                 "doctor": self.doctor_runs.as_ref().map_or_else(|| json!([passing_check()]), at_root),
                 "research": [child],
                 "recover": [recover],
+                "security": [security],
                 "dispatch": dispatch,
                 "late-merges": self.sweep_runs.as_ref().map_or_else(
                     || json!([self.sweep.as_ref().map_or_else(
@@ -3125,6 +3158,50 @@ fn a_child_that_outlasts_the_abort_wait_keeps_its_slot_untouched_until_it_is_gon
             format!("signal TERM {child}"),
             format!("signal INT {child}")
         ]
+    );
+}
+
+#[test]
+fn a_leftover_security_child_names_its_source_in_the_status() {
+    let held = || {
+        Some(json!({
+            "STAND_IN_REPORT": r#"{"v":1,"event":"box","chore":"osv","key_kind":"security","phase":"initial"}"#.to_string() + "\n",
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_HANG": "1",
+        }))
+    };
+    let mut first = Build {
+        pool: 1,
+        security_sources: vec!["osv"],
+        security: held(),
+        ..Build::default()
+    }
+    .start("left-security");
+    first.wait_for_event("child-claimed");
+    first.program.kill().unwrap();
+    first.program.wait().unwrap();
+    let second = Build {
+        pool: 1,
+        abort_wait: 1,
+        security_sources: vec!["osv"],
+        security: held(),
+        state_root: Some(first.state_root.clone()),
+        ..Build::default()
+    }
+    .start("left-security-restart");
+
+    let status = second.wait_for_status("the leftover", |s| s["leftovers"] != json!([]));
+    let leftover = &status["leftovers"][0];
+    assert_eq!(leftover["source"], "osv", "{status}");
+    assert_eq!(leftover["issue"], Value::Null, "{status}");
+    let log = first.log();
+    let child = pid(log
+        .iter()
+        .find(|l| l.starts_with("start security"))
+        .unwrap());
+    assert_eq!(
+        unsafe { libc::kill(child.parse().unwrap(), libc::SIGKILL) },
+        0
     );
 }
 
@@ -11126,4 +11203,101 @@ fn a_disabled_projects_pause_is_kept_for_when_it_is_enabled_again() {
         katabatic::pauses::read(&state_root, "demo").map(|p| p.ends()),
         Some(ends)
     );
+}
+
+#[test]
+fn a_project_with_due_sources_starts_one_security_child_that_claims_and_settles_a_source() {
+    let run = Build {
+        pool: 2,
+        security_sources: vec!["osv", "audit"],
+        ..Build::default()
+    }
+    .start("security-sweep");
+
+    let started = run.wait_for_event("child-started");
+    assert_eq!(started[0]["kind"], "security", "{started:?}");
+    let demand = run.wait_for_event_where("demand-changed", |e| e["security"] == 2);
+    assert_eq!(demand[0]["project"], "demo", "{demand:?}");
+    for name in ["child-claimed", "box-started"] {
+        let events = run.wait_for_event(name);
+        assert_eq!(events[0]["source"], "osv", "{name}: {events:?}");
+    }
+    let status = run.wait_for_status("the claimed source", |s| {
+        s["children"][0]["source"] == "osv"
+    });
+    assert_eq!(status["children"][0]["kind"], "security", "{status}");
+    assert_eq!(
+        status["projects"][0]["demand"]["security"]["count"], 2,
+        "{status}"
+    );
+    let log = run.log();
+    assert_eq!(count(&log, "start security"), 1, "{log:?}");
+
+    run.release();
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["source"], "osv", "{ended:?}");
+    assert_eq!(ended["outcome"], "complete", "{ended:?}");
+}
+
+#[test]
+fn an_abort_ends_a_running_security_child_as_stopped_on_request() {
+    let claim = r#"{"v":1,"event":"box","chore":"osv","key_kind":"security","phase":"initial"}"#;
+    let released = r#"{"v":1,"event":"settled","chore":"osv","key_kind":"security"}"#;
+    let run = Build {
+        pool: 1,
+        security_sources: vec!["osv"],
+        security: Some(json!({
+            "STAND_IN_REPORT": format!("{claim}\n"),
+            "STAND_IN_SIGNALS": "@ROOT@/signals",
+            "STAND_IN_EXIT_ON_SIGNAL": "2",
+            "STAND_IN_REPORT_ON_STOP": format!("{released}\n"),
+            "STAND_IN_EXIT": "7",
+            "STAND_IN_HANG": "1",
+        })),
+        ..Build::default()
+    }
+    .start("security-abort");
+    let child_id = run.wait_for_event("child-started")[0]["childId"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    run.wait_for_event("child-claimed");
+
+    let output = abort(&run.state_root, &child_id);
+
+    assert_eq!(output.status.code(), Some(0), "{output:?}");
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["stoppedOnRequest"], true, "{ended:?}");
+    assert_eq!(ended["code"], 7, "{ended:?}");
+    assert_eq!(ended["source"], "osv", "{ended:?}");
+}
+
+#[test]
+fn an_apply_during_a_sweep_hands_the_security_child_to_the_new_build_with_its_kind_and_source() {
+    let run = Build {
+        check_interval: Some(1),
+        pool: 1,
+        security_sources: vec!["osv"],
+        ..Build::default()
+    }
+    .start("security-handoff");
+    run.wait_for_event("child-claimed");
+    let before = run.events_named("child-started")[0]["childId"].clone();
+    let next = Build::default().lay_down("security-handoff-next");
+    apply(&run.state_root, &next);
+    run.wait_for_event("replaced");
+
+    let status = run.wait_for_status("the handed Child", |s| s["children"][0]["source"] == "osv");
+    let child = &status["children"][0];
+    assert_eq!(child["kind"], "security", "{status}");
+    assert_eq!(child["issue"], Value::Null, "{status}");
+    assert_eq!(status["children"].as_array().unwrap().len(), 1, "{status}");
+
+    run.release();
+    let ended = &run.wait_for_event("child-ended")[0];
+    assert_eq!(ended["childId"], before, "{ended:?}");
+    assert_eq!(ended["source"], "osv", "{ended:?}");
+    assert!(run.events_named("child-adopted").is_empty());
+    drop(run);
+    remove_build(&next);
 }
